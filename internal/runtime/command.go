@@ -23,6 +23,7 @@ type ContainerSpec struct {
 	Tenant, Owner          string
 	serviceUID, serviceGID int
 	restricted             bool
+	hostUserNS             bool
 	volumeNS               *os.File
 	ready                  *os.File
 	ID                     string
@@ -33,7 +34,7 @@ type ContainerSpec struct {
 	Memory                 string                // memory limit like "256m"; empty means no limit
 	CPU                    string                // cpu limit like "0.5" or "50%"; empty means no limit
 	Detach                 bool                  // run in background and return immediately
-	NetworkMode            string                // "bridge" (default) or "none"
+	NetworkMode            string                // "bridge" (default), "host", "none", or "egress"
 	Ports                  []network.PortMapping // host->container port forwards
 	Mounts                 []volume.Mount        // volume bind mounts
 	Args                   []string              // user command + args, e.g. ["/bin/sh", "-c", "echo hi"]
@@ -45,6 +46,7 @@ type ContainerSpec struct {
 	Stdout                 io.Writer // foreground stdout; nil uses os.Stdout
 	Stderr                 io.Writer // foreground stderr; nil uses os.Stderr
 	Privileged             bool      // trusted local host privileges and nested cgroup access
+	Capabilities           []string  // allowlisted Linux capabilities for root restricted services
 }
 
 // envSyncWait, when set on the child, tells InitMain to block on fd 3 until the
@@ -62,6 +64,8 @@ const (
 	envWorkdir             = "LIKEDOCKER_WORKDIR"
 	envPrivileged          = "LIKEDOCKER_PRIVILEGED"
 	envServicePolicy       = "LIKEDOCKER_SERVICE_POLICY"
+	envCapabilities        = "LIKEDOCKER_CAPABILITIES"
+	envHostUserNS          = "LIKEDOCKER_HOST_USERNS"
 )
 
 // buildInitCommand prepares the re-exec command, including its namespaces,
@@ -74,7 +78,7 @@ func buildInitCommand(spec ContainerSpec, rootfs string, syncRead *os.File) *exe
 	} else {
 		cmd = exec.Command("/proc/self/exe", args...)
 	}
-	setInitNamespaces(cmd)
+	setInitNamespaces(cmd, spec.NetworkMode == network.ModeHost)
 
 	cmd.Stdin = spec.Stdin
 	if cmd.Stdin == nil {
@@ -122,6 +126,13 @@ func buildInitCommand(spec ContainerSpec, rootfs string, syncRead *os.File) *exe
 	}
 	if spec.restricted {
 		env = append(env, "LIKEDOCKER_RESTRICTED=1", "LIKEDOCKER_SERVICE_SUBUID="+strconv.Itoa(spec.serviceUID), "LIKEDOCKER_SERVICE_SUBGID="+strconv.Itoa(spec.serviceGID))
+	}
+	if spec.hostUserNS {
+		env = append(env, envHostUserNS+"=1")
+	}
+	if len(spec.Capabilities) > 0 {
+		data, _ := json.Marshal(spec.Capabilities)
+		env = append(env, envCapabilities+"="+string(data))
 	}
 	if spec.Privileged {
 		env = append(env, envPrivileged+"=1")

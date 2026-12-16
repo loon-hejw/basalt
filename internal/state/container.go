@@ -26,9 +26,12 @@ type Container struct {
 	ImageEnv   []string      `json:"image_env,omitempty"`
 	Env        []string      `json:"env,omitempty"`
 	WorkingDir string        `json:"working_dir,omitempty"`
-	ServiceUID int           `json:"service_uid,omitempty"`
-	ServiceGID int           `json:"service_gid,omitempty"`
-	Restricted bool          `json:"restricted,omitempty"`
+	ServiceUID   int           `json:"service_uid,omitempty"`
+	ServiceGID   int           `json:"service_gid,omitempty"`
+	Restricted   bool          `json:"restricted,omitempty"`
+	HostUserNS   bool          `json:"host_user_ns,omitempty"`
+	NetworkMode  string        `json:"network_mode,omitempty"`
+	Capabilities []string      `json:"capabilities,omitempty"`
 	ID         string        `json:"id"`
 	Name       string        `json:"name"`
 	Image      string        `json:"image"`

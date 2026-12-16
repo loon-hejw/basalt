@@ -72,3 +72,22 @@ func TestTeardownRetainsAddressUntilPortRulesAreRemoved(t *testing.T) {
 		t.Fatalf("address still reserved after retry: %v %v", allocations, err)
 	}
 }
+
+func TestSetupHostModeNoOpAndRejectsPorts(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	res, err := Setup(t.TempDir(), Request{ContainerID: "c1", PID: 1, Mode: ModeHost})
+	if err != nil {
+		t.Fatalf("host mode setup failed: %v", err)
+	}
+	if res == nil || res.IP != "" || res.HostVeth != "" || len(res.Ports) != 0 {
+		t.Fatalf("unexpected host mode result: %+v", res)
+	}
+	if _, err := Setup(t.TempDir(), Request{
+		ContainerID: "c1",
+		PID:         1,
+		Mode:        ModeHost,
+		Ports:       []PortMapping{{Host: 8080, Container: 80}},
+	}); err == nil {
+		t.Fatal("expected host mode with published ports to be rejected")
+	}
+}

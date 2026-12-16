@@ -12,6 +12,7 @@ import (
 	"github.com/hejw/likedocker/internal/cgroups"
 	"github.com/hejw/likedocker/internal/core/storage"
 	"github.com/hejw/likedocker/internal/network"
+	"github.com/hejw/likedocker/internal/policy"
 	"github.com/hejw/likedocker/internal/state"
 )
 
@@ -20,6 +21,82 @@ func TestBuildInitCommandSetsNamespaceFlags(t *testing.T) {
 	const required = syscall.CLONE_NEWUTS | syscall.CLONE_NEWPID | syscall.CLONE_NEWNS | syscall.CLONE_NEWNET | syscall.CLONE_NEWIPC
 	if cmd.SysProcAttr == nil || cmd.SysProcAttr.Cloneflags&required != required {
 		t.Fatalf("init command missing namespaces: %+v", cmd.SysProcAttr)
+	}
+}
+
+func TestBuildInitCommandHostNetworkAndCapabilities(t *testing.T) {
+	cmd := buildInitCommand(ContainerSpec{
+		Args:        []string{"/bin/true"},
+		NetworkMode: network.ModeHost,
+		restricted:  true,
+	}, "", nil)
+	const base = syscall.CLONE_NEWUTS | syscall.CLONE_NEWPID | syscall.CLONE_NEWNS | syscall.CLONE_NEWIPC
+	if cmd.SysProcAttr == nil || cmd.SysProcAttr.Cloneflags&base != base {
+		t.Fatalf("host net init command missing base namespaces: %+v", cmd.SysProcAttr)
+	}
+	if cmd.SysProcAttr.Cloneflags&syscall.CLONE_NEWNET != 0 {
+		t.Fatalf("host net init command unexpectedly set CLONE_NEWNET: %+v", cmd.SysProcAttr)
+	}
+	for _, kv := range cmd.Env {
+		if kv == envHostUserNS+"=1" {
+			t.Fatal("host network without capabilities should keep subordinate userns")
+		}
+	}
+
+	capCmd := buildInitCommand(ContainerSpec{
+		Args:         []string{"/bin/true"},
+		NetworkMode:  network.ModeHost,
+		restricted:   true,
+		hostUserNS:   true,
+		Capabilities: []string{"CAP_NET_ADMIN", "CAP_NET_RAW"},
+	}, "", nil)
+	var hasHostUserNS, hasCaps bool
+	for _, kv := range capCmd.Env {
+		if kv == envHostUserNS+"=1" {
+			hasHostUserNS = true
+		}
+		if kv == envCapabilities+`=["CAP_NET_ADMIN","CAP_NET_RAW"]` {
+			hasCaps = true
+		}
+	}
+	if !hasHostUserNS || !hasCaps {
+		t.Fatalf("missing capability/userns env in %v", capCmd.Env)
+	}
+}
+
+func TestRunAtRejectsInvalidHostNetAndCapabilityCombinations(t *testing.T) {
+	st := state.NewStore(t.TempDir())
+	cases := []struct {
+		name string
+		spec ContainerSpec
+	}{
+		{
+			name: "host_net_with_ports",
+			spec: ContainerSpec{Image: "alpine:3.20", Args: []string{"/bin/true"}, NetworkMode: network.ModeHost, Ports: []network.PortMapping{{Host: 8080, Container: 80}}},
+		},
+		{
+			name: "privileged_with_caps",
+			spec: ContainerSpec{Args: []string{"/bin/true"}, Privileged: true, Capabilities: []string{"NET_ADMIN"}},
+		},
+		{
+			name: "policy_with_host_net",
+			spec: ContainerSpec{Image: "alpine:3.20", Args: []string{"/bin/true"}, NetworkMode: network.ModeHost, Policy: &policy.Policy{Version: 1, Network: "none"}},
+		},
+		{
+			name: "policy_with_caps",
+			spec: ContainerSpec{Image: "alpine:3.20", Args: []string{"/bin/true"}, NetworkMode: network.ModeNone, Capabilities: []string{"NET_ADMIN"}, Policy: &policy.Policy{Version: 1, Network: "none"}},
+		},
+		{
+			name: "unsupported_cap",
+			spec: ContainerSpec{Image: "alpine:3.20", Args: []string{"/bin/true"}, Capabilities: []string{"SYS_ADMIN"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := RunAt(st, tc.spec); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
 	}
 }
 

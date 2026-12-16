@@ -103,6 +103,26 @@ func allowedNSJoin(nsType, nsPath string) bool {
 }
 
 func within(p, dir string) bool { return p == dir || strings.HasPrefix(p, dir+"/") }
+
+func allowedBindSource(src, bundle string) bool {
+	if !absolute(src) {
+		return false
+	}
+	for _, root := range []string{
+		filepath.Join(bundle, "volumes"),
+		"/var/lib/kubelet/pods",
+		"/var/lib/rancher/k3s/agent/kubelet/pods",
+		"/var/lib/containerd/io.containerd.grpc.v1.cri/sandboxes",
+		"/run/containerd/io.containerd.grpc.v1.cri/sandboxes",
+		"/run/k3s/containerd/io.containerd.grpc.v1.cri/sandboxes",
+		"/var/lib/rancher/rke2/agent/containerd/io.containerd.grpc.v1.cri/sandboxes",
+	} {
+		if within(src, root) {
+			return true
+		}
+	}
+	return false
+}
 func delegated(m []Mapping) bool {
 	if len(m) == 0 {
 		return false
@@ -272,7 +292,7 @@ func (b *Bundle) validate(bundle string) error {
 			if err != nil {
 				return err
 			}
-			if !absolute(src) || !(within(src, filepath.Join(bundle, "volumes")) || within(src, "/var/lib/kubelet/pods") || within(src, "/var/lib/rancher/k3s/agent/kubelet/pods") || within(src, "/var/lib/containerd/io.containerd.grpc.v1.cri/sandboxes") || within(src, "/run/containerd/io.containerd.grpc.v1.cri/sandboxes")) {
+			if !allowedBindSource(src, bundle) {
 				return fmt.Errorf("unsupported OCI bind source %q", m.Source)
 			}
 		default:

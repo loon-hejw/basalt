@@ -35,6 +35,7 @@ const (
 	NetNone   NetworkPolicy = "none"
 	NetEgress NetworkPolicy = network.ModeEgress
 	NetBridge NetworkPolicy = "bridge"
+	NetHost   NetworkPolicy = network.ModeHost
 )
 
 const WarmPoolTenant = "@likedocker-warm-pool"
@@ -120,6 +121,7 @@ type Spec struct {
 	Storage             string                `json:"storage,omitempty"`
 	Workspace           *workspace.Ref        `json:"project,omitempty"`
 	Privileged          bool                  `json:"privileged,omitempty"`
+	Capabilities        []string              `json:"capabilities,omitempty"`
 	Rootless            bool                  `json:"rootless,omitempty"`
 	TimeoutSec          int                   `json:"timeout_seconds,omitempty"`
 }
@@ -241,6 +243,17 @@ func Validate(name string, c Capabilities, s Spec) error {
 	}
 	if s.Network != "" && !slices.Contains(c.Networks, s.Network) {
 		return fmt.Errorf("%s does not support network %q", name, s.Network)
+	}
+	if s.Network == NetHost && (name != Container || s.Mode != ModeService || s.Rootless || s.Policy != nil || len(s.Ports) > 0) {
+		return errors.New("host networking requires a local root container service without policy or published ports")
+	}
+	if len(s.Capabilities) > 0 {
+		if _, err := policy.NormalizeCapabilities(s.Capabilities); err != nil {
+			return err
+		}
+		if name != Container || s.Mode != ModeService || s.Rootless || s.Policy != nil || s.Privileged {
+			return errors.New("capabilities require a local root restricted container service without policy")
+		}
 	}
 	if s.Image != "" && (!c.SupportsOCIImages || s.Template != "") {
 		return fmt.Errorf("%s requires a supported image or template source", name)

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -18,14 +19,21 @@ import (
 	"github.com/hejw/likedocker/internal/core/storage"
 	"github.com/hejw/likedocker/internal/image"
 	"github.com/hejw/likedocker/internal/network"
+	"github.com/hejw/likedocker/internal/policy"
 	"github.com/hejw/likedocker/internal/state"
 	"github.com/hejw/likedocker/internal/volume"
 )
 
 // Set the namespace flags at construction so every init command is isolated.
-func setInitNamespaces(cmd *exec.Cmd) {
+// When hostNet is true (--network host), CLONE_NEWNET is omitted while UTS,
+// PID, mount, and IPC namespaces remain isolated.
+func setInitNamespaces(cmd *exec.Cmd, hostNet bool) {
+	flags := uintptr(syscall.CLONE_NEWUTS | syscall.CLONE_NEWPID | syscall.CLONE_NEWNS | syscall.CLONE_NEWIPC)
+	if !hostNet {
+		flags |= syscall.CLONE_NEWNET
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags: syscall.CLONE_NEWUTS | syscall.CLONE_NEWPID | syscall.CLONE_NEWNS | syscall.CLONE_NEWNET | syscall.CLONE_NEWIPC,
+		Cloneflags: flags,
 	}
 }
 
@@ -42,15 +50,38 @@ type startupOps struct {
 }
 
 func RunAt(st *state.Store, spec ContainerSpec) (string, error) {
-	if rootlessService() && spec.Privileged {
-		return "", errors.New("rootless services cannot be privileged")
+	caps, err := policy.NormalizeCapabilities(spec.Capabilities)
+	if err != nil {
+		return "", err
+	}
+	spec.Capabilities = caps
+	if rootlessService() {
+		if spec.Privileged {
+			return "", errors.New("rootless services cannot be privileged")
+		}
+		if spec.NetworkMode == network.ModeHost {
+			return "", errors.New("rootless services cannot use host networking")
+		}
+		if len(spec.Capabilities) > 0 {
+			return "", errors.New("rootless services cannot add Linux capabilities")
+		}
+	}
+	if os.Geteuid() != 0 && (spec.NetworkMode == network.ModeHost || len(spec.Capabilities) > 0) {
+		return "", errors.New("host networking and Linux capabilities require root")
+	}
+	if spec.Privileged && len(spec.Capabilities) > 0 {
+		return "", errors.New("--cap-add cannot be combined with --privileged")
+	}
+	if spec.NetworkMode == network.ModeHost && len(spec.Ports) > 0 {
+		return "", errors.New("port publishing requires bridge networking")
 	}
 	spec.restricted = !spec.Privileged
+	spec.hostUserNS = spec.restricted && len(spec.Capabilities) > 0
 	if spec.restricted && spec.Image == "" {
 		return "", errors.New("an isolated container requires --image; host filesystem access requires --privileged")
 	}
-	if spec.Policy != nil && (!spec.restricted || spec.NetworkMode != network.ModeNone && spec.NetworkMode != network.ModeEgress || len(spec.Ports) > 0) {
-		return "", errors.New("service policy requires a restricted none or egress container")
+	if spec.Policy != nil && (!spec.restricted || len(spec.Capabilities) > 0 || spec.NetworkMode != network.ModeNone && spec.NetworkMode != network.ModeEgress || len(spec.Ports) > 0) {
+		return "", errors.New("service policy requires a restricted none or egress container without extra capabilities")
 	}
 	if spec.NetworkMode == network.ModeEgress && spec.Policy == nil {
 		return "", errors.New("classic egress services require a policy")
@@ -120,7 +151,7 @@ func (s *startup) rollback() error {
 
 func (s *startup) prepare(spec *ContainerSpec, w io.Writer) error {
 	c := s.container
-	if spec.restricted {
+	if spec.restricted && !spec.hostUserNS {
 		ids, err := allocateServiceIDs(storage.ContainerDir(s.store.Root, c.ID))
 		if err != nil {
 			return err
@@ -150,7 +181,11 @@ func (s *startup) prepare(spec *ContainerSpec, w io.Writer) error {
 		if len(spec.Args) == 0 {
 			spec.Args = append(append([]string{}, m.Entrypoint...), m.Cmd...)
 		}
-		if spec.NetworkMode != network.ModeNone && spec.NetworkMode != network.ModeEgress {
+		if spec.NetworkMode == network.ModeHost {
+			if err = writeHostResolvConf(rootfs); err != nil {
+				fmt.Fprintf(w, "likedocker: warning: write resolv.conf: %v\n", err)
+			}
+		} else if spec.NetworkMode != network.ModeNone && spec.NetworkMode != network.ModeEgress {
 			if err = writeResolvConf(rootfs); err != nil {
 				fmt.Fprintf(w, "likedocker: warning: write resolv.conf: %v\n", err)
 			}
@@ -221,13 +256,13 @@ func startContainer(st *state.Store, spec ContainerSpec, ops startupOps) (string
 		if e = st.Reconcile(old); e != nil {
 			return "", e
 		}
-		if spec.restricted != old.Restricted {
+		if spec.restricted != old.Restricted || spec.hostUserNS != old.HostUserNS {
 			return "", errors.New("cannot change privilege class of an existing container")
 		}
 		if old.Status == state.StatusRunning {
 			return id, nil
 		}
-		if spec.restricted && old.Restricted {
+		if spec.restricted && !spec.hostUserNS && old.Restricted && !old.HostUserNS {
 			if (old.ServiceUID == 0 || old.ServiceGID == 0) && !old.Rootless {
 				return "", errors.New("legacy container ownership requires migration before restarting; retain its upper directory")
 			}
@@ -238,7 +273,7 @@ func startContainer(st *state.Store, spec ContainerSpec, ops startupOps) (string
 		}
 		restarting = true
 	}
-	c := &state.Container{Rootless: rootlessService(), ServiceUID: previousIDs.UID, ServiceGID: previousIDs.GID, Restricted: spec.restricted, ID: id, Name: spec.Name, Image: spec.Image, Ports: spec.Ports, Mounts: spec.Mounts, CreatedAt: time.Now().UTC()}
+	c := &state.Container{Rootless: rootlessService(), ServiceUID: previousIDs.UID, ServiceGID: previousIDs.GID, Restricted: spec.restricted, HostUserNS: spec.hostUserNS, NetworkMode: spec.NetworkMode, Capabilities: slices.Clone(spec.Capabilities), ID: id, Name: spec.Name, Image: spec.Image, Ports: spec.Ports, Mounts: spec.Mounts, CreatedAt: time.Now().UTC()}
 	if c.Name == "" {
 		c.Name = id
 	}
@@ -317,7 +352,15 @@ func (s *startup) configureNetwork(spec ContainerSpec, w io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("setup network: %w", err)
 	}
-	if c.Rootfs != "" && mode != network.ModeNone {
+	if c.Rootfs != "" && mode == network.ModeHost {
+		hostIP := ""
+		if spec.Hostname != "" && spec.Hostname != "localhost" {
+			hostIP = "127.0.0.1"
+		}
+		if err = writeHosts(c.Rootfs, hostIP, spec.Hostname); err != nil {
+			fmt.Fprintf(w, "likedocker: warning: write hosts: %v\n", err)
+		}
+	} else if c.Rootfs != "" && mode != network.ModeNone {
 		if err = writeHosts(c.Rootfs, c.IP, spec.Hostname); err != nil {
 			fmt.Fprintf(w, "likedocker: warning: write hosts: %v\n", err)
 		}
@@ -359,7 +402,7 @@ func (s *startup) launch(spec ContainerSpec, warnings io.Writer) error {
 			defer guard.Close()
 			if rootlessService() {
 				backing = rootlessIDs()
-			} else if spec.restricted {
+			} else if spec.restricted && !spec.hostUserNS {
 				backing, err = reserveIDs(volumeReservation)
 				if err == nil {
 					spec.volumeNS, err = volumeUserNS(serviceIDs{spec.serviceUID, spec.serviceGID}, backing)
@@ -371,7 +414,7 @@ func (s *startup) launch(spec ContainerSpec, warnings io.Writer) error {
 				defer spec.volumeNS.Close()
 			}
 		}
-		spec.Mounts[i].Source, err = volumes.Attach(m.Source, spec.restricted, backing.UID, backing.GID, rootlessService())
+		spec.Mounts[i].Source, err = volumes.Attach(m.Source, spec.restricted && !spec.hostUserNS, backing.UID, backing.GID, rootlessService())
 		if err != nil {
 			reader.Close()
 			return err

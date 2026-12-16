@@ -10,7 +10,7 @@ import (
 	"github.com/hejw/likedocker/internal/state"
 )
 
-func setInitNamespaces(cmd *exec.Cmd) {
+func setInitNamespaces(cmd *exec.Cmd, _ bool) {
 	cmd.Err = ErrRequiresLinux
 }
 

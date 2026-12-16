@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/hejw/likedocker/internal/cgroups"
 	"github.com/hejw/likedocker/internal/driver"
@@ -39,6 +40,7 @@ func addRunCommands(rootCmd *cobra.Command, root string) {
 		runVolumes    []string
 		runEnv        []string
 		runPrivileged bool
+		runCapAdd     []string
 		runPolicy     string
 	)
 
@@ -49,6 +51,10 @@ func addRunCommands(rootCmd *cobra.Command, root string) {
 		Args:        cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := validateRunArgs(args, runImage); err != nil {
+				return err
+			}
+			caps, err := policy.NormalizeCapabilities(runCapAdd)
+			if err != nil {
 				return err
 			}
 			var servicePolicy *policy.Policy
@@ -64,7 +70,7 @@ func addRunCommands(rootCmd *cobra.Command, root string) {
 				}
 			}
 			if runNetwork == network.ModeEgress && servicePolicy == nil {
-				if runDetach || runPrivileged || len(runPublish) > 0 || len(runVolumes) > 0 || cmd.Flags().Changed("hostname") || runName != "" {
+				if runDetach || runPrivileged || len(caps) > 0 || len(runPublish) > 0 || len(runVolumes) > 0 || cmd.Flags().Changed("hostname") || runName != "" {
 					return fmt.Errorf("egress runs are foreground sandbox jobs with a private workspace")
 				}
 				cpus, memory, err := cgroups.SandboxLimits(runCPU, runMemory)
@@ -85,8 +91,23 @@ func addRunCommands(rootCmd *cobra.Command, root string) {
 				}
 				return nil
 			}
-			if mode != "" && mode != network.ModeNone && mode != network.ModeBridge && mode != network.ModeEgress {
+			if mode != "" && mode != network.ModeNone && mode != network.ModeBridge && mode != network.ModeHost && mode != network.ModeEgress {
 				return fmt.Errorf("unknown network mode %q", runNetwork)
+			}
+			if mode == network.ModeHost && len(runPublish) > 0 {
+				return fmt.Errorf("port publishing requires bridge networking")
+			}
+			if runPrivileged && len(caps) > 0 {
+				return fmt.Errorf("--cap-add cannot be combined with --privileged")
+			}
+			if servicePolicy != nil && (mode == network.ModeHost || len(caps) > 0) {
+				return fmt.Errorf("service policy does not allow host networking or extra capabilities")
+			}
+			hostname := runHostname
+			if mode == network.ModeHost && !cmd.Flags().Changed("hostname") {
+				if h, err := os.Hostname(); err == nil && h != "" {
+					hostname = h
+				}
 			}
 			var ports []network.PortMapping
 			for _, p := range runPublish {
@@ -106,20 +127,21 @@ func addRunCommands(rootCmd *cobra.Command, root string) {
 				mounts = append(mounts, m)
 			}
 			spec := runtime.ContainerSpec{
-				Hostname: runHostname,
+				Hostname: hostname,
 				Stdin:    cmd.InOrStdin(), Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr(),
-				Name:        runName,
-				Image:       runImage,
-				Memory:      runMemory,
-				CPU:         runCPU,
-				Detach:      runDetach,
-				NetworkMode: mode,
-				Policy:      servicePolicy,
-				Ports:       ports,
-				Mounts:      mounts,
-				Args:        args,
-				Env:         runEnv,
-				Privileged:  runPrivileged,
+				Name:         runName,
+				Image:        runImage,
+				Memory:       runMemory,
+				CPU:          runCPU,
+				Detach:       runDetach,
+				NetworkMode:  mode,
+				Policy:       servicePolicy,
+				Ports:        ports,
+				Mounts:       mounts,
+				Args:         args,
+				Env:          runEnv,
+				Privileged:   runPrivileged,
+				Capabilities: caps,
 			}
 			services := container.Backend{Store: state.NewStore(root)}
 			id, err := services.RunService(cmd.Context(), spec)
@@ -141,10 +163,11 @@ func addRunCommands(rootCmd *cobra.Command, root string) {
 	runCmd.Flags().StringVar(&runCPU, "cpu", "", "cpu limit, e.g. 0.5 or 50%; empty means no limit")
 	runCmd.Flags().StringVar(&runName, "name", "", "assign a name to the container")
 	runCmd.Flags().BoolVarP(&runDetach, "detach", "d", false, "run container in background and print its id")
-	runCmd.Flags().StringVar(&runNetwork, "network", "bridge", "network mode: bridge, none or proxy-only egress")
+	runCmd.Flags().StringVar(&runNetwork, "network", "bridge", "network mode: bridge, host, none or proxy-only egress")
 	runCmd.Flags().StringArrayVarP(&runEnv, "env", "e", nil, "set a workload environment variable (NAME=value)")
 	runCmd.Flags().StringArrayVarP(&runPublish, "publish", "p", nil, "publish a container port to the host (host:container)")
 	runCmd.Flags().StringArrayVarP(&runVolumes, "volume", "v", nil, "bind mount a volume (name:/path or /host/path:/path)")
 	runCmd.Flags().BoolVar(&runPrivileged, "privileged", false, "trusted local access to host privileges, host rootfs and nested cgroups")
+	runCmd.Flags().StringSliceVar(&runCapAdd, "cap-add", nil, "add fine-grained Linux capabilities (NET_ADMIN, NET_RAW, NET_BIND_SERVICE, SETUID, SETGID, KILL)")
 	rootCmd.AddCommand(runCmd)
 }

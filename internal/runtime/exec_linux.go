@@ -60,11 +60,15 @@ func execWithIO(st *state.Store, id string, args []string, stdin io.Reader, stdo
 			return err
 		}
 		defer group.Close()
-		cmd := foregroundCommand(proc, exe, append([]string{PayloadExec}, args...))
+		cmd := foregroundCommandWithUserNS(proc, exe, !c.HostUserNS, append([]string{PayloadExec}, args...))
 		cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
 		imageEnv, _ := json.Marshal(c.ImageEnv)
 		explicitEnv, _ := json.Marshal(c.Env)
 		cmd.Env = append(cmd.Env, envImage+"="+string(imageEnv), envExplicit+"="+string(explicitEnv), envWorkdir+"="+c.WorkingDir)
+		if len(c.Capabilities) > 0 {
+			capData, _ := json.Marshal(c.Capabilities)
+			cmd.Env = append(cmd.Env, envCapabilities+"="+string(capData))
+		}
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Pdeathsig: syscall.SIGKILL, Credential: &syscall.Credential{Uid: 0, Gid: 0, Groups: []uint32{}}, UseCgroupFD: true, CgroupFD: int(group.Fd())}
 		if rootlessService() {
@@ -94,14 +98,21 @@ func execWithIO(st *state.Store, id string, args []string, stdin io.Reader, stdo
 }
 
 func foregroundCommand(proc, exe *os.File, args []string) *exec.Cmd {
+	return foregroundCommandWithUserNS(proc, exe, true, args)
+}
+
+func foregroundCommandWithUserNS(proc, exe *os.File, joinUserNS bool, args []string) *exec.Cmd {
 	// nsenter opens these paths relative to the pinned proc directory, then
 	// installs both the container root and cwd before it forks. The directory
 	// fd itself is close-on-exec and never enters the container.
-	flags := []string{
-		"--preserve-credentials", "--setuid=0", "--setgid=0",
-		"--user=ns/user", "--mount=ns/mnt", "--pid=ns/pid", "--ipc=ns/ipc", "--uts=ns/uts", "--net=ns/net",
-		"--root=root", "--wd=root", "--", "/proc/self/fd/3",
+	flags := []string{"--preserve-credentials", "--setuid=0", "--setgid=0"}
+	if joinUserNS {
+		flags = append(flags, "--user=ns/user")
 	}
+	flags = append(flags,
+		"--mount=ns/mnt", "--pid=ns/pid", "--ipc=ns/ipc", "--uts=ns/uts", "--net=ns/net",
+		"--root=root", "--wd=root", "--", "/proc/self/fd/3",
+	)
 	cmd := exec.Command("nsenter", append(flags, args...)...)
 	cmd.Dir = fmt.Sprintf("/proc/self/fd/%d", proc.Fd())
 	cmd.ExtraFiles = []*os.File{exe}

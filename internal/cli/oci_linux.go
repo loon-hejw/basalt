@@ -34,8 +34,16 @@ func configureClassic(root *cobra.Command, stateRoot string) {
 			if pol := cmd.Flags().Lookup("policy"); pol != nil && pol.Value.String() != "" {
 				return nil
 			}
-			if netFlag := cmd.Flags().Lookup("network"); netFlag != nil && netFlag.Value.String() == "egress" {
-				return nil
+			if netFlag := cmd.Flags().Lookup("network"); netFlag != nil {
+				switch netFlag.Value.String() {
+				case "egress":
+					return nil
+				case "host":
+					return errors.New("rootless classic services cannot use --network host")
+				}
+			}
+			if capFlag := cmd.Flags().Lookup("cap-add"); capFlag != nil && capFlag.Changed {
+				return errors.New("rootless classic services cannot add Linux capabilities")
 			}
 		}
 		if priv := cmd.Flags().Lookup("privileged"); priv != nil && priv.Value.String() == "true" {

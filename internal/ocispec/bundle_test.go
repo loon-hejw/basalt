@@ -140,3 +140,26 @@ func TestReadRejectsSecurityOverrides(t *testing.T) {
 		})
 	}
 }
+
+func TestAllowedBindSourceRKE2(t *testing.T) {
+	bundle := "/run/containerd/likedocker/bundles/demo"
+	for _, okPath := range []string{
+		bundle + "/volumes/data",
+		"/var/lib/kubelet/pods/abc/volumes/empty",
+		"/run/k3s/containerd/io.containerd.grpc.v1.cri/sandboxes/123/shm",
+		"/var/lib/rancher/rke2/agent/containerd/io.containerd.grpc.v1.cri/sandboxes/123/resolv.conf",
+	} {
+		if !allowedBindSource(okPath, bundle) {
+			t.Errorf("expected allowed bind source %q", okPath)
+		}
+	}
+	for _, badPath := range []string{
+		"/etc/keepalived/keepalived.conf",
+		"/run/k3s/containerd/other",
+		"/var/lib/rancher/rke2/server/tls",
+	} {
+		if allowedBindSource(badPath, bundle) {
+			t.Errorf("expected rejected bind source %q", badPath)
+		}
+	}
+}

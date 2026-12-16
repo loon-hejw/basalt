@@ -28,11 +28,14 @@ type Result struct {
 // mappings. For ModeNone it only brings up loopback inside the container netns.
 // A non-nil result belongs to the caller, including when setup fails partway.
 func Setup(root string, req Request) (*Result, error) {
-	if req.Mode != "" && req.Mode != ModeBridge && req.Mode != ModeNone {
+	if req.Mode != "" && req.Mode != ModeBridge && req.Mode != ModeHost && req.Mode != ModeNone {
 		return nil, fmt.Errorf("unsupported service network %q", req.Mode)
 	}
-	if req.Mode == ModeNone && len(req.Ports) > 0 {
+	if (req.Mode == ModeNone || req.Mode == ModeHost) && len(req.Ports) > 0 {
 		return nil, errors.New("port publishing requires bridge networking")
+	}
+	if req.Mode == ModeHost {
+		return &Result{}, nil
 	}
 	if req.Mode == ModeNone {
 		if err := BringUpLoopback(req.PID); err != nil {

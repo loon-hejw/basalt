@@ -33,7 +33,7 @@ type Backend struct {
 }
 
 func capabilities() driver.Capabilities {
-	return driver.Capabilities{Modes: []driver.Mode{driver.ModeService, driver.ModeSession, driver.ModeJob}, Networks: []driver.NetworkPolicy{driver.NetNone, driver.NetEgress, driver.NetBridge}, SupportsOCIImages: true, SupportsPortPublish: true, SupportsRootless: true, SupportsColdMigrate: true, SupportsPrivileged: true}
+	return driver.Capabilities{Modes: []driver.Mode{driver.ModeService, driver.ModeSession, driver.ModeJob}, Networks: []driver.NetworkPolicy{driver.NetNone, driver.NetEgress, driver.NetBridge, driver.NetHost}, SupportsOCIImages: true, SupportsPortPublish: true, SupportsRootless: true, SupportsColdMigrate: true, SupportsPrivileged: true}
 }
 
 func New(st *state.Store, manager *session.Manager) *Backend {
@@ -158,7 +158,7 @@ func (b *Backend) RunService(ctx context.Context, spec ctr.ContainerSpec) (strin
 			return "", err
 		}
 		s := driver.Spec{Mode: driver.ModeService, Driver: driver.Container, Image: spec.Image, Args: spec.Args,
-			Env: spec.Env, Mounts: spec.Mounts, Ports: spec.Ports, Privileged: spec.Privileged, CPUs: cpu,
+			Env: spec.Env, Mounts: spec.Mounts, Ports: spec.Ports, Privileged: spec.Privileged, Capabilities: spec.Capabilities, CPUs: cpu,
 			MemoryMiB: memory, Network: driver.NetworkPolicy(spec.NetworkMode), Policy: spec.Policy}
 		if err = driver.ApplyPolicy(&s); err != nil {
 			return "", err
@@ -326,7 +326,7 @@ func (b *Backend) Call(ctx context.Context, key string, r rpc.Request) (rpc.Resu
 }
 
 func containerSpec(s driver.Spec) ctr.ContainerSpec {
-	v := ctr.ContainerSpec{Name: s.Name, Image: s.Image, Args: s.Args, Env: s.Env, WorkingDir: s.WorkingDir, Mounts: s.Mounts, Ports: s.Ports, NetworkMode: string(s.Network), Privileged: s.Privileged, Policy: s.Policy, Tenant: s.Tenant, Owner: s.Owner}
+	v := ctr.ContainerSpec{Name: s.Name, Image: s.Image, Args: s.Args, Env: s.Env, WorkingDir: s.WorkingDir, Mounts: s.Mounts, Ports: s.Ports, NetworkMode: string(s.Network), Privileged: s.Privileged, Capabilities: s.Capabilities, Policy: s.Policy, Tenant: s.Tenant, Owner: s.Owner}
 	if s.CPUs > 0 {
 		v.CPU = strconv.FormatFloat(s.CPUs, 'f', -1, 64)
 	}

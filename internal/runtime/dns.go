@@ -67,6 +67,17 @@ func writeResolvConf(merged string) error {
 	return writeImageConfig(merged, "etc/resolv.conf", b.String())
 }
 
+// writeHostResolvConf copies the host's /etc/resolv.conf verbatim for
+// --network host containers, where loopback stubs (e.g. 127.0.0.53) remain
+// reachable. Falls back to writeResolvConf if unavailable.
+func writeHostResolvConf(merged string) error {
+	data, err := os.ReadFile("/etc/resolv.conf")
+	if err != nil || len(strings.TrimSpace(string(data))) == 0 {
+		return writeResolvConf(merged)
+	}
+	return writeImageConfig(merged, "etc/resolv.conf", string(data))
+}
+
 // writeHosts writes a minimal /etc/hosts into <merged>/etc, mapping localhost
 // and the container's own hostname to its IP.
 func writeHosts(merged, ip, hostname string) error {

@@ -36,12 +36,19 @@ func supervisePayload(args []string) error {
 	cmd.ExtraFiles = []*os.File{exe, ready}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = append(os.Environ(), "LIKEDOCKER_PAYLOAD_READY=1")
-	ids, err := serviceMapping()
-	if err != nil {
-		return err
+	if os.Getenv(envHostUserNS) == "1" {
+		cmd.SysProcAttr = &syscall.SysProcAttr{
+			Cloneflags: unix.CLONE_NEWPID | unix.CLONE_NEWNS,
+			Pdeathsig:  syscall.SIGKILL,
+		}
+	} else {
+		ids, err := serviceMapping()
+		if err != nil {
+			return err
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWUSER | unix.CLONE_NEWPID | unix.CLONE_NEWNS,
+			UidMappings: serviceMap(ids.UID), GidMappings: serviceMap(ids.GID), GidMappingsEnableSetgroups: false, Credential: &syscall.Credential{NoSetGroups: true}, Pdeathsig: syscall.SIGKILL}
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWUSER | unix.CLONE_NEWPID | unix.CLONE_NEWNS,
-		UidMappings: serviceMap(ids.UID), GidMappings: serviceMap(ids.GID), GidMappingsEnableSetgroups: false, Credential: &syscall.Credential{NoSetGroups: true}, Pdeathsig: syscall.SIGKILL}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	// Supplementary host groups survive user namespace creation. Clear them on
@@ -91,7 +98,18 @@ func Payload(args []string, init bool) error {
 	runtime.LockOSThread()
 	// fd 3 is the trusted executable pinned by the launcher.
 	unix.CloseOnExec(3)
-	drop := policy.DropPrivileges
+	var caps []string
+	if raw := os.Getenv(envCapabilities); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &caps); err != nil {
+			return fmt.Errorf("parse capabilities: %w", err)
+		}
+		var err error
+		caps, err = policy.NormalizeCapabilities(caps)
+		if err != nil {
+			return err
+		}
+	}
+	drop := func() error { return policy.DropPrivilegesWithCaps(caps) }
 	if !init {
 		if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 			return err
@@ -102,7 +120,7 @@ func Payload(args []string, init bool) error {
 		if err := unix.Setresuid(0, 0, 0); err != nil {
 			return err
 		}
-		drop = policy.DropProcessPrivileges
+		drop = func() error { return policy.DropProcessPrivilegesWithCaps(caps) }
 		unix.Close(3)
 		unix.CloseOnExec(execControlFD)
 	}
@@ -129,7 +147,7 @@ func Payload(args []string, init bool) error {
 	if err := drop(); err != nil {
 		return err
 	}
-	if err := policy.RestrictSyscalls(); err != nil {
+	if err := policy.RestrictSyscallsWithCaps(caps); err != nil {
 		return err
 	}
 	if init {

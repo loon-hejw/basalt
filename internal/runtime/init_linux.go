@@ -209,23 +209,58 @@ func execUser(userArgs []string, control *os.File) error {
 
 // openVolumeTarget pins every component to the image root while creating the mount point.
 func openVolumeTarget(rootfs, target string) (*os.File, error) {
+	return openVolumeTargetMode(rootfs, target, true)
+}
+
+func openVolumeTargetMode(rootfs, target string, isDir bool) (*os.File, error) {
 	if !filepath.IsAbs(target) || target != filepath.Clean(target) || target == "/" {
 		return nil, fmt.Errorf("invalid volume target %q", target)
 	}
 	if rootfs == "" {
 		rootfs = "/"
 	}
-	const flags = unix.O_PATH | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
-	fd, err := unix.Open(rootfs, flags, 0)
+	const dirFlags = unix.O_PATH | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	const fileFlags = unix.O_PATH | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	fd, err := unix.Open(rootfs, dirFlags, 0)
 	if err != nil {
 		return nil, err
 	}
-	for _, part := range strings.Split(strings.TrimPrefix(target, "/"), "/") {
-		next, err := unix.Openat(fd, part, flags, 0)
+	parts := strings.Split(strings.TrimPrefix(target, "/"), "/")
+	for i, part := range parts {
+		last := i == len(parts)-1
+		if last && !isDir {
+			next, err := unix.Openat(fd, part, fileFlags, 0)
+			if err == unix.ENOENT {
+				created, cerr := unix.Openat(fd, part, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0644)
+				if cerr == nil {
+					unix.Close(created)
+					next, err = unix.Openat(fd, part, fileFlags, 0)
+				} else if cerr == unix.EEXIST {
+					next, err = unix.Openat(fd, part, fileFlags, 0)
+				} else {
+					err = cerr
+				}
+			}
+			unix.Close(fd)
+			if err != nil {
+				return nil, fmt.Errorf("open mount target %s: %w", target, err)
+			}
+			var st unix.Stat_t
+			if err := unix.Fstat(next, &st); err != nil {
+				unix.Close(next)
+				return nil, fmt.Errorf("stat mount target %s: %w", target, err)
+			}
+			if st.Mode&unix.S_IFMT != unix.S_IFREG {
+				unix.Close(next)
+				return nil, fmt.Errorf("mount target %s must be a regular file", target)
+			}
+			return os.NewFile(uintptr(next), target), nil
+		}
+		next, err := unix.Openat(fd, part, dirFlags, 0)
 		if err == unix.ENOENT {
 			err = unix.Mkdirat(fd, part, 0755)
 			if err == nil || err == unix.EEXIST {
-				next, err = unix.Openat(fd, part, flags, 0)
+				next, err = unix.Openat(fd, part, dirFlags, 0)
 			}
 		}
 		unix.Close(fd)
@@ -239,14 +274,24 @@ func openVolumeTarget(rootfs, target string) (*os.File, error) {
 
 func bindVolumes(rootfs string, mounts []volume.Mount) error {
 	var ns *os.File
+	restricted := os.Getenv("LIKEDOCKER_RESTRICTED") == "1"
+	hostUserNS := os.Getenv(envHostUserNS) == "1"
 	for _, m := range mounts {
-		target, err := openVolumeTarget(rootfs, m.Target)
+		info, err := os.Stat(m.Source)
+		if err != nil {
+			return fmt.Errorf("bind mount %s: %w", m.Target, err)
+		}
+		isDir := info.IsDir()
+		if restricted && !isDir && !info.Mode().IsRegular() {
+			return fmt.Errorf("bind mount %s: source %q must be a directory or regular file", m.Target, m.Source)
+		}
+		target, err := openVolumeTargetMode(rootfs, m.Target, isDir)
 		if err != nil {
 			return err
 		}
-		if m.Named && rootlessService() {
-			err = bindRestrictedHost(m.Source, target)
-		} else if m.Named && os.Getenv("LIKEDOCKER_RESTRICTED") == "1" {
+		if m.Named && (rootlessService() || hostUserNS) {
+			err = bindRestrictedHost(m.Source, target, isDir)
+		} else if m.Named && restricted {
 			if ns == nil {
 				// FDs 3 and 4 carry startup synchronization. The parent
 				// creates fd 5 while /proc still addresses host PIDs.
@@ -254,10 +299,14 @@ func bindVolumes(rootfs string, mounts []volume.Mount) error {
 				defer ns.Close()
 			}
 			err = bindMappedVolume(m.Source, target, ns)
-		} else if os.Getenv("LIKEDOCKER_RESTRICTED") == "1" {
-			err = bindRestrictedHost(m.Source, target)
+		} else if restricted {
+			err = bindRestrictedHost(m.Source, target, isDir)
 		} else {
-			err = unix.Mount(m.Source, fmt.Sprintf("/proc/self/fd/%d", target.Fd()), "", unix.MS_BIND|unix.MS_REC, "")
+			flags := uintptr(unix.MS_BIND)
+			if isDir {
+				flags |= unix.MS_REC
+			}
+			err = unix.Mount(m.Source, fmt.Sprintf("/proc/self/fd/%d", target.Fd()), "", flags, "")
 		}
 		target.Close()
 		if err != nil {
@@ -267,14 +316,20 @@ func bindVolumes(rootfs string, mounts []volume.Mount) error {
 	return nil
 }
 
-func bindRestrictedHost(source string, target *os.File) error {
-	fd, err := unix.OpenTree(unix.AT_FDCWD, source, unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_RECURSIVE)
+func bindRestrictedHost(source string, target *os.File, isDir bool) error {
+	openFlags := uint(unix.OPEN_TREE_CLONE | unix.OPEN_TREE_CLOEXEC)
+	attrFlags := uint(unix.AT_EMPTY_PATH)
+	if isDir {
+		openFlags |= unix.AT_RECURSIVE
+		attrFlags |= unix.AT_RECURSIVE
+	}
+	fd, err := unix.OpenTree(unix.AT_FDCWD, source, openFlags)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(fd)
 	attr := unix.MountAttr{Attr_set: unix.MOUNT_ATTR_NODEV | unix.MOUNT_ATTR_NOSUID}
-	if err = unix.MountSetattr(fd, "", unix.AT_EMPTY_PATH|unix.AT_RECURSIVE, &attr); err != nil {
+	if err = unix.MountSetattr(fd, "", attrFlags, &attr); err != nil {
 		return err
 	}
 	return unix.MoveMount(fd, "", int(target.Fd()), "", unix.MOVE_MOUNT_F_EMPTY_PATH|unix.MOVE_MOUNT_T_EMPTY_PATH)
