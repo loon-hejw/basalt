@@ -12,7 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const DefaultRoot = "/var/lib/likedocker"
+const DefaultRoot = "/var/lib/basalt"
 
 func ContainerDir(root, id string) string { return filepath.Join(root, "containers", id) }
 

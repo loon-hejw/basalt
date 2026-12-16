@@ -3,7 +3,7 @@ package driver
 import (
 	"testing"
 
-	"github.com/hejw/likedocker/internal/policy"
+	"github.com/hejw/basalt/internal/policy"
 )
 
 func TestWorkspaceGuestValidatesWritableRootMasks(t *testing.T) {

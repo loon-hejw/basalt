@@ -9,13 +9,13 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/hejw/likedocker/internal/cachemount"
-	"github.com/hejw/likedocker/internal/core/filetree"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/sandbox/session"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/cachemount"
+	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/sandbox/session"
+	"github.com/hejw/basalt/internal/workspace"
 )
 
 type sessionWorker struct{ b *session.Backend }

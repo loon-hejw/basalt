@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/hejw/likedocker/internal/tracecontext"
+	"github.com/hejw/basalt/internal/tracecontext"
 	"io"
 	"io/fs"
 	"net"
@@ -18,11 +18,11 @@ import (
 	"strings"
 	"time"
 
-	taskid "github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/netutil"
-	"github.com/hejw/likedocker/internal/core/process"
-	"github.com/hejw/likedocker/internal/core/safefs"
-	"github.com/hejw/likedocker/internal/workspace"
+	taskid "github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/netutil"
+	"github.com/hejw/basalt/internal/core/process"
+	"github.com/hejw/basalt/internal/core/safefs"
+	"github.com/hejw/basalt/internal/workspace"
 )
 
 const (

@@ -21,10 +21,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hejw/likedocker/internal/cluster"
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/cluster"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/workspace"
 )
 
 func cliController(t *testing.T, handler http.HandlerFunc) (address, ca string) {
@@ -34,7 +34,7 @@ func cliController(t *testing.T, handler http.HandlerFunc) (address, ca string) 
 		t.Fatal(err)
 	}
 	now := time.Now()
-	cert := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"likedocker-server"},
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"basalt-server"},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, cert, cert, pub, key)
@@ -77,7 +77,7 @@ func invokeRemoteCLI(t *testing.T, cfg string, args ...string) (string, string, 
 }
 
 func TestRemoteSandboxConnectionOptions(t *testing.T) {
-	for _, env := range []string{"LIKEDOCKER_SERVER", "LIKEDOCKER_TOKEN", "LIKEDOCKER_CA"} {
+	for _, env := range []string{"BASALT_SERVER", "BASALT_TOKEN", "BASALT_CA"} {
 		t.Setenv(env, "")
 	}
 	auth := make(chan string, 4)
@@ -106,12 +106,12 @@ func TestRemoteSandboxConnectionOptions(t *testing.T) {
 		}
 	}
 	check(good, "from-file")
-	t.Setenv("LIKEDOCKER_SERVER", address)
-	t.Setenv("LIKEDOCKER_CA", ca)
-	t.Setenv("LIKEDOCKER_TOKEN", "from-env")
+	t.Setenv("BASALT_SERVER", address)
+	t.Setenv("BASALT_CA", ca)
+	t.Setenv("BASALT_TOKEN", "from-env")
 	check(stale, "from-env")
-	t.Setenv("LIKEDOCKER_SERVER", "https://unused.invalid")
-	t.Setenv("LIKEDOCKER_CA", "missing.pem")
+	t.Setenv("BASALT_SERVER", "https://unused.invalid")
+	t.Setenv("BASALT_CA", "missing.pem")
 	check(stale, "from-env", "--server="+address, "--ca", ca)
 	if err := os.Chmod(good, 0640); err != nil {
 		t.Fatal(err)
@@ -123,8 +123,8 @@ func TestRemoteSandboxConnectionOptions(t *testing.T) {
 }
 
 func TestRemoteSandboxHonorsExplicitLocalDriver(t *testing.T) {
-	t.Setenv("LIKEDOCKER_SERVER", "https://configured.invalid")
-	t.Setenv("LIKEDOCKER_TOKEN", "remote")
+	t.Setenv("BASALT_SERVER", "https://configured.invalid")
+	t.Setenv("BASALT_TOKEN", "remote")
 	for _, args := range [][]string{{"fork", "--driver", "chosen-local-driver"}, {"merge", "--driver=chosen-local-driver"}} {
 		cmd := NewRootCommand(t.TempDir())
 		cmd.SetArgs(append([]string{"sandbox"}, append(args, "0123456789abcdef01234567")...))
@@ -139,7 +139,7 @@ func TestRemoteSandboxCommands(t *testing.T) {
 	const sid = "0123456789abcdef01234567"
 	const execID = "123456789abcdef012345678"
 	const second = "23456789abcdef0123456789"
-	for _, env := range []string{"LIKEDOCKER_SERVER", "LIKEDOCKER_TOKEN", "LIKEDOCKER_CA"} {
+	for _, env := range []string{"BASALT_SERVER", "BASALT_TOKEN", "BASALT_CA"} {
 		t.Setenv(env, "")
 	}
 	seenKeys := make(chan string, 3)

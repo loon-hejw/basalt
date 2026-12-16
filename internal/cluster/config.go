@@ -5,11 +5,11 @@ import (
 	"os"
 	"time"
 
-	"github.com/hejw/likedocker/internal/policy"
-	"github.com/hejw/likedocker/internal/preview"
+	"github.com/hejw/basalt/internal/policy"
+	"github.com/hejw/basalt/internal/preview"
 )
 
-const controllerName = "likedocker-server"
+const controllerName = "basalt-server"
 const heartbeatEvery = 5 * time.Second
 const offlineAfter = 20 * time.Second
 

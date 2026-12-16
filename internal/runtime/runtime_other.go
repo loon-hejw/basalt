@@ -7,7 +7,7 @@ import (
 	"io"
 	"os/exec"
 
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/state"
 )
 
 func setInitNamespaces(cmd *exec.Cmd, _ bool) {

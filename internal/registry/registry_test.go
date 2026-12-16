@@ -19,8 +19,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
-	"github.com/hejw/likedocker/internal/auth"
-	"github.com/hejw/likedocker/internal/image"
+	"github.com/hejw/basalt/internal/auth"
+	"github.com/hejw/basalt/internal/image"
 )
 
 func tarLayer(t *testing.T, files map[string]string) v1.Layer {
@@ -299,7 +299,7 @@ func TestEnsureEnforcesLayerLimitsBeforePublishing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("LIKEDOCKER_IMAGE_LAYER_MAX_ENTRIES", "1")
+	t.Setenv("BASALT_IMAGE_LAYER_MAX_ENTRIES", "1")
 	if _, err := Ensure(t.Context(), store, tag.Name()); err == nil || !strings.Contains(err.Error(), "filesystem paths") {
 		t.Fatalf("cold pull: %v", err)
 	}
@@ -310,11 +310,11 @@ func TestEnsureEnforcesLayerLimitsBeforePublishing(t *testing.T) {
 		t.Fatalf("failed pull published metadata or manifest: %v", err)
 	}
 
-	t.Setenv("LIKEDOCKER_IMAGE_LAYER_MAX_ENTRIES", "2")
+	t.Setenv("BASALT_IMAGE_LAYER_MAX_ENTRIES", "2")
 	if _, err := Ensure(t.Context(), store, tag.Name()); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("LIKEDOCKER_IMAGE_LAYER_MAX_ENTRIES", "1")
+	t.Setenv("BASALT_IMAGE_LAYER_MAX_ENTRIES", "1")
 	if _, err := Ensure(t.Context(), store, tag.Name()); err != nil {
 		t.Fatalf("complete cached layer: %v", err)
 	}

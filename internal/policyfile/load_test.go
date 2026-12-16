@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/policy"
+	"github.com/hejw/basalt/internal/policy"
 )
 
 func TestPolicyFormatsAndCeiling(t *testing.T) {

@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/hejw/likedocker/internal/tracecontext"
+	"github.com/hejw/basalt/internal/tracecontext"
 	"io"
 	"net"
 	"net/http"
@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/safefs"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/core/safefs"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 func decode(r io.Reader, v any) error {

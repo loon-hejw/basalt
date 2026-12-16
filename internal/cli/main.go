@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/hejw/likedocker/internal/runtime"
+	"github.com/hejw/basalt/internal/runtime"
 )
 
 func Main() {

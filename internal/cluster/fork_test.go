@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/driver"
+	"github.com/hejw/basalt/internal/driver"
 )
 
 func TestForkReservesAnIdempotentBatchOnItsParentsNode(t *testing.T) {

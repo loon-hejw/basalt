@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/tracecontext"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/tracecontext"
 )
 
 func TestRemoteTLSIdentity(t *testing.T) {

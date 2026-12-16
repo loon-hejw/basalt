@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/hejw/likedocker/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/core/taskstate"
 )
 
 func sourceTask(t Task) Task {

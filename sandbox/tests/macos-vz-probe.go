@@ -49,7 +49,7 @@ func call(client *http.Client, request string) (result, error) {
 }
 
 func configure(kernel string, disks []string, consoleIn, consoleOut *os.File) (*vz.VirtualMachine, error) {
-	loader, err := vz.NewLinuxBootLoader(kernel, vz.WithCommandLine("console=hvc0 root=/dev/vda rw rootwait reboot=k panic=1 init=/usr/local/bin/likedocker-guest random.trust_cpu=on"))
+	loader, err := vz.NewLinuxBootLoader(kernel, vz.WithCommandLine("console=hvc0 root=/dev/vda rw rootwait reboot=k panic=1 init=/usr/local/bin/basalt-guest random.trust_cpu=on"))
 	if err != nil {
 		return nil, err
 	}

@@ -8,12 +8,12 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/hejw/likedocker/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/storage"
 )
 
 // Subnet and gateway for the default bridge network.
 const (
-	bridgeName    = "likedocker0"
+	bridgeName    = "basalt0"
 	subnetCIDR    = "172.18.0.0/16"
 	gatewayIP     = "172.18.0.1"
 	allocStart    = 2 // first host octet to hand out (.1 is the gateway)

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Restore the loopback transports and mounts of the preconfigured local lab.
 set -euo pipefail
-a=likedocker-sandbox-a
-b=likedocker-sandbox-b
-store=likedocker-sandbox-store
+a=basalt-sandbox-a
+b=basalt-sandbox-b
+store=basalt-sandbox-store
 lima_home=${LIMA_HOME:-"$HOME/.lima"}
 
 for node in "$a" "$b" "$store"; do
@@ -12,8 +12,8 @@ for node in "$a" "$b" "$store"; do
     exit 1
   fi
 done
-local-pg guard likedocker-sandbox
-eval "$(local-pg env likedocker-sandbox --target host --format shell)"
+local-pg guard basalt-sandbox
+eval "$(local-pg env basalt-sandbox --target host --format shell)"
 for node in "$store" "$a" "$b"; do
   if [[ $(limactl list --format '{{.Status}}' "$node") != Running ]]; then
     limactl start -y "$node"
@@ -38,7 +38,7 @@ tunnel "$a" -R "$pg" -R "$nfs" -L 127.0.0.1:38333:127.0.0.1:8333
 tunnel "$b" -R "$pg" -R "$nfs" -R 127.0.0.1:8333:127.0.0.1:38333
 
 limactl shell --workdir=/ "$store" -- sudo systemctl start nfs-server
-limactl shell --workdir=/ "$a" -- sudo systemctl start likedocker-lab-object
+limactl shell --workdir=/ "$a" -- sudo systemctl start basalt-lab-object
 meta="postgres://${LOCAL_PG_USER}:@127.0.0.1:55433/${LOCAL_PG_DATABASE}?sslmode=disable"
 for node in "$a" "$b"; do
   printf 'export META_URL=%q META_PASSWORD=%q\n' "$meta" "$LOCAL_PG_PASSWORD" |

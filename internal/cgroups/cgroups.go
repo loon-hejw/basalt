@@ -6,7 +6,7 @@ import "path/filepath"
 const DefaultPidsMax = 512
 
 // defaultRoot is the parent cgroup under which per-container cgroups live.
-const defaultRoot = "/sys/fs/cgroup/likedocker"
+const defaultRoot = "/sys/fs/cgroup/basalt"
 
 // Cgroup is a single container's cgroup v2 directory.
 type Cgroup struct {
@@ -14,7 +14,7 @@ type Cgroup struct {
 	id   string
 }
 
-// path returns the cgroup directory, e.g. /sys/fs/cgroup/likedocker/<id>.
+// path returns the cgroup directory, e.g. /sys/fs/cgroup/basalt/<id>.
 func (c *Cgroup) path() string {
 	return filepath.Join(c.root, c.id)
 }

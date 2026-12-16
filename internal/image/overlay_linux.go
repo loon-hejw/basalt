@@ -12,8 +12,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
-	"github.com/hejw/likedocker/internal/core/userns"
+	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/core/userns"
 	"golang.org/x/sys/unix"
 )
 
@@ -44,7 +44,7 @@ func MountLowers(lowers []string, upper, work, merged string, ns *os.File, userX
 		if len(lowers) > os.Getpagesize()/len("/proc/self/fd/0:") {
 			return fmt.Errorf("too many mapped image layers for the kernel mount data page: %w", unix.E2BIG)
 		}
-		dir, err := os.MkdirTemp("", "likedocker-lowers-")
+		dir, err := os.MkdirTemp("", "basalt-lowers-")
 		if err != nil {
 			return err
 		}

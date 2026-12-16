@@ -4,16 +4,16 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/hejw/likedocker/internal/cgroups"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/driver/container"
-	"github.com/hejw/likedocker/internal/driver/local"
-	"github.com/hejw/likedocker/internal/network"
-	"github.com/hejw/likedocker/internal/policy"
-	"github.com/hejw/likedocker/internal/policyfile"
-	"github.com/hejw/likedocker/internal/runtime"
-	"github.com/hejw/likedocker/internal/state"
-	"github.com/hejw/likedocker/internal/volume"
+	"github.com/hejw/basalt/internal/cgroups"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/driver/container"
+	"github.com/hejw/basalt/internal/driver/local"
+	"github.com/hejw/basalt/internal/network"
+	"github.com/hejw/basalt/internal/policy"
+	"github.com/hejw/basalt/internal/policyfile"
+	"github.com/hejw/basalt/internal/runtime"
+	"github.com/hejw/basalt/internal/state"
+	"github.com/hejw/basalt/internal/volume"
 	"github.com/spf13/cobra"
 )
 
@@ -156,7 +156,7 @@ func addRunCommands(rootCmd *cobra.Command, root string) {
 		},
 	}
 
-	runCmd.Flags().StringVar(&runHostname, "hostname", "likedocker", "hostname inside the container")
+	runCmd.Flags().StringVar(&runHostname, "hostname", "basalt", "hostname inside the container")
 	runCmd.Flags().StringVar(&runImage, "image", "", "image to use as the container rootfs (name:tag); required unless --privileged uses the host rootfs")
 	runCmd.Flags().StringVar(&runPolicy, "policy", "", "apply a versioned JSON or YAML service policy")
 	runCmd.Flags().StringVar(&runMemory, "memory", "", "memory limit, e.g. 256m or 1g; empty means no limit")

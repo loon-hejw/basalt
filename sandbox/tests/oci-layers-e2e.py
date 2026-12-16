@@ -117,7 +117,7 @@ def fixture_registry(busybox):
 
 def verify(binary, busybox, scratch):
     state = scratch / "store"
-    env = {**os.environ, "LIKEDOCKER_ROOT": str(state)}
+    env = {**os.environ, "BASALT_ROOT": str(state)}
 
     def cli(*args):
         result = subprocess.run([binary, *args], env=env, text=True, capture_output=True, timeout=45)
@@ -130,7 +130,7 @@ def verify(binary, busybox, scratch):
 
     # This process runs in its own mount and network namespaces.
     subprocess.run(["mount", "-t", "tmpfs", "tmpfs", "/var/lib"], check=True)
-    (Path("/var/lib") / "likedocker").mkdir(mode=0o700)
+    (Path("/var/lib") / "basalt").mkdir(mode=0o700)
     delegated = scratch / "subids"
     delegated.write_text("root:262144:524288\n")
     for target in ("/etc/subuid", "/etc/subgid"):
@@ -194,7 +194,7 @@ def verify(binary, busybox, scratch):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=Path("./likedocker"))
+    parser.add_argument("--binary", type=Path, default=Path("./basalt"))
     parser.add_argument("--busybox", type=Path, default=Path("/usr/bin/busybox"), help="static BusyBox for the node architecture")
     parser.add_argument("--large-fixture", type=Path, help="only write the reproducible 1 GiB benchmark input")
     args = parser.parse_args()
@@ -206,5 +206,5 @@ if __name__ == "__main__":
         if ctypes.CDLL(None, use_errno=True).unshare(0x00020000 | 0x40000000) < 0:
             raise OSError(ctypes.get_errno(), "create private mount and network namespaces")
         subprocess.run(["mount", "--make-rprivate", "/"], check=True)
-        with tempfile.TemporaryDirectory(prefix="likedocker-oci-e2e-") as temp:
+        with tempfile.TemporaryDirectory(prefix="basalt-oci-e2e-") as temp:
             verify(args.binary.resolve(), args.busybox.resolve(), Path(temp))

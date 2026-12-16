@@ -14,8 +14,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/hejw/likedocker/internal/cgroups"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/cgroups"
+	"github.com/hejw/basalt/internal/state"
 	"golang.org/x/sys/unix"
 )
 
@@ -75,7 +75,7 @@ func execWithIO(st *state.Store, id string, args []string, stdin io.Reader, stdo
 			cmd.SysProcAttr.Credential.NoSetGroups = true
 		}
 		if tty {
-			cmd.Env = append(cmd.Env, "LIKEDOCKER_EXEC_TTY=1")
+			cmd.Env = append(cmd.Env, "BASALT_EXEC_TTY=1")
 		}
 		return runForegroundExec(cmd)
 	}
@@ -133,15 +133,15 @@ func sealedForegroundHelper() (*os.File, error) {
 		return nil, err
 	}
 	const flags = unix.MFD_ALLOW_SEALING | unix.MFD_CLOEXEC
-	fd, err := unix.MemfdCreate("likedocker-exec", flags|unix.MFD_EXEC)
+	fd, err := unix.MemfdCreate("basalt-exec", flags|unix.MFD_EXEC)
 	if errors.Is(err, unix.EINVAL) {
 		// Kernels predating MFD_EXEC create executable memfds by default.
-		fd, err = unix.MemfdCreate("likedocker-exec", flags)
+		fd, err = unix.MemfdCreate("basalt-exec", flags)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("create executable memfd: %w", err)
 	}
-	f := os.NewFile(uintptr(fd), "likedocker-exec")
+	f := os.NewFile(uintptr(fd), "basalt-exec")
 	defer f.Close()
 	if _, err := io.Copy(f, exe); err != nil {
 		return nil, err

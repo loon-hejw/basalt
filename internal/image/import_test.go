@@ -200,7 +200,7 @@ func TestLayerUncompressedByteLimit(t *testing.T) {
 	}
 	data = append(data, make([]byte, 512)...) // Padding after the tar end marker is part of the DiffID.
 	store := NewStore(t.TempDir())
-	t.Setenv("LIKEDOCKER_IMAGE_LAYER_MAX_BYTES", strconv.Itoa(len(data)))
+	t.Setenv("BASALT_IMAGE_LAYER_MAX_BYTES", strconv.Itoa(len(data)))
 	want := fmt.Sprintf("sha256:%x", sha256.Sum256(data))
 	if id, err := store.StoreLayer(bytes.NewReader(data)); err != nil || id != want {
 		t.Fatalf("exact fit: got %q, %v; want %s", id, err, want)
@@ -208,14 +208,14 @@ func TestLayerUncompressedByteLimit(t *testing.T) {
 	if _, err := store.StoreLayer(bytes.NewReader(append(data, 0))); err == nil || !strings.Contains(err.Error(), "uncompressed bytes") {
 		t.Fatalf("extra padding: %v", err)
 	}
-	t.Setenv("LIKEDOCKER_IMAGE_LAYER_MAX_BYTES", "511")
+	t.Setenv("BASALT_IMAGE_LAYER_MAX_BYTES", "511")
 	if err := ExtractTar(bytes.NewReader(data), t.TempDir()); err == nil || !strings.Contains(err.Error(), "uncompressed bytes") {
 		t.Fatalf("partial header at byte limit: %v", err)
 	}
 }
 
 func TestLayerEntryLimits(t *testing.T) {
-	t.Setenv("LIKEDOCKER_IMAGE_LAYER_MAX_ENTRIES", "2")
+	t.Setenv("BASALT_IMAGE_LAYER_MAX_ENTRIES", "2")
 	for _, tc := range []struct {
 		name    string
 		headers []tar.Header
@@ -276,7 +276,7 @@ func TestLayerLogicalFileBytes(t *testing.T) {
 }
 
 func TestLayerLimitsRejectInvalidConfiguration(t *testing.T) {
-	for _, key := range []string{"LIKEDOCKER_IMAGE_LAYER_MAX_BYTES", "LIKEDOCKER_IMAGE_LAYER_MAX_ENTRIES"} {
+	for _, key := range []string{"BASALT_IMAGE_LAYER_MAX_BYTES", "BASALT_IMAGE_LAYER_MAX_ENTRIES"} {
 		for _, value := range []string{"0", "-1", "invalid"} {
 			t.Run(key+"/"+value, func(t *testing.T) {
 				t.Setenv(key, value)

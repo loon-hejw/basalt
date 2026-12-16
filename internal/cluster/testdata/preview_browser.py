@@ -13,7 +13,7 @@ with sync_playwright() as playwright:
     page = context.new_page()
     entry = f"{control}/v1/sandboxes/{sandbox}/preview/8080/"
     page.goto(entry + "report?project=demo")
-    assert page.url.startswith(control + "/_likedocker/preview/login?")
+    assert page.url.startswith(control + "/_basalt/preview/login?")
     page.get_by_label("Controller bearer token").fill("red-alice")
     with page.expect_response(lambda res: res.request.method == "POST") as submitted:
         page.get_by_role("button", name="Open preview").click()
@@ -23,7 +23,7 @@ with sync_playwright() as playwright:
     assert final.hostname == f"8080-{sandbox}.apps.preview.test"
     assert (final.path, final.query) == ("/report", "project=demo")
     cookies = context.cookies()
-    session = next(c for c in cookies if c["name"] == "__Host-Likedocker-Preview-Session")
+    session = next(c for c in cookies if c["name"] == "__Host-Basalt-Preview-Session")
     assert session["httpOnly"] and session["secure"] and session["domain"] == final.hostname
     assert "__Host-" not in page.evaluate("document.cookie")
     assert all(c["domain"] == final.hostname for c in cookies)

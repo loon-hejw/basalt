@@ -3,8 +3,8 @@ package cli
 import (
 	"fmt"
 
-	"github.com/hejw/likedocker/internal/runtime"
-	"github.com/hejw/likedocker/internal/volume"
+	"github.com/hejw/basalt/internal/runtime"
+	"github.com/hejw/basalt/internal/volume"
 	"github.com/spf13/cobra"
 )
 

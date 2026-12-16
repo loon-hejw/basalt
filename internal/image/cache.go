@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/hejw/likedocker/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/storage"
 )
 
 // BindRoot records the task metadata that owns a lower directory. The caller holds

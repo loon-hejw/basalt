@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/storage"
 )
 
 func TestCachePruneHonorsManifestAndTaskLifetime(t *testing.T) {

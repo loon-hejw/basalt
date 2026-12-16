@@ -61,7 +61,7 @@ test("invalid base64 is an unknown execution outcome", async () => {
 test("claim source, conflict reports and error response headers", async () => {
   const calls = [];
   const replies = [
-    Response.json({id}, {headers: {"X-Likedocker-Claim": "warm"}}),
+    Response.json({id}, {headers: {"X-Basalt-Claim": "warm"}}),
     Response.json({status: "conflict"}, {status: 409}),
     new Response("Unavailable", {status: 503, headers: {"Retry-After": "3"}}),
   ];
@@ -140,7 +140,7 @@ test("checkpoints, rewind, memory fork, and local client transport", async () =>
   assert.deepEqual(seen[2], ["POST", `https://controller.test/v1/sandboxes/${id}/rewind`, {checkpoint_id: cp}]);
   assert.deepEqual(seen[3], ["POST", `https://controller.test/v1/sandboxes/${id}/fork`, {count: 2, from_checkpoint: cp, mode: "memory"}]);
 
-  const local = Client.local({socketPath: "/tmp/test-likedocker.sock", transport});
+  const local = Client.local({socketPath: "/tmp/test-basalt.sock", transport});
   assert.equal((await local.listCheckpoints(id))[0].id, cp);
   assert.equal(seen[4][1], `http://localhost/v1/sandboxes/${id}/checkpoints`);
 

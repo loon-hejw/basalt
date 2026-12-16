@@ -36,7 +36,7 @@ def fixture_image(directory, binary, node):
             image.addfile(entry)
     store = directory / "fixture-store"
     subprocess.run([binary, "image", "import", archive, "phase2:local"], check=True,
-                   env={**os.environ, "LIKEDOCKER_ROOT": str(store)})
+                   env={**os.environ, "BASALT_ROOT": str(store)})
     bundle = directory / "phase2-store.tar.gz"
     with tarfile.open(bundle, "w:gz") as cache:
         for entry in sorted(store.iterdir()):
@@ -117,12 +117,12 @@ def mcp(api, client, sid):
 
 def exercise_clients(apis, ca, binary, tracked):
     sys.path.insert(0, str(ROOT / "sdk/python"))
-    from likedocker import APIError, Client
+    from basalt import APIError, Client
     from playwright.sync_api import sync_playwright
 
     api = apis[0]
     client = Client(api.url, api.token, tls=api.ssl, timeout=45)
-    env = {**os.environ, "LIKEDOCKER_SERVER": api.url, "LIKEDOCKER_TOKEN": api.token, "LIKEDOCKER_CA": str(ca),
+    env = {**os.environ, "BASALT_SERVER": api.url, "BASALT_TOKEN": api.token, "BASALT_CA": str(ca),
            "NODE_EXTRA_CA_CERTS": str(ca), "NO_PROXY": "127.0.0.1,localhost,.preview.test"}
 
     def cli(*args, raw=False):
@@ -137,7 +137,7 @@ def exercise_clients(apis, ca, binary, tracked):
         else:
             raise AssertionError("expected the controller to refuse this operation")
 
-    public_key = subprocess.check_output(["openssl", "x509", "-in", ca.with_name("likedocker-server.pem"), "-pubkey", "-noout"])
+    public_key = subprocess.check_output(["openssl", "x509", "-in", ca.with_name("basalt-server.pem"), "-pubkey", "-noout"])
     spki = subprocess.check_output(["openssl", "pkey", "-pubin", "-outform", "DER"], input=public_key)
     fingerprint = base64.b64encode(hashlib.sha256(spki).digest()).decode("ascii")
     with sync_playwright() as pw:

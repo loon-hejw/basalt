@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
+	"github.com/hejw/basalt/internal/core/filetree"
 )
 
 // Directory is a private session workspace without a published revision.
@@ -32,7 +32,7 @@ func (d Directory) Install(_ context.Context, in *os.File, _ string) error {
 // MergeFork applies the child's changes since the immutable fork point to the
 // parent's current draft. It consumes and closes forkPoint after indexing the baseline.
 func MergeFork(ctx context.Context, forkPoint io.ReadCloser, child, parent View) (*Report, error) {
-	tmp, err := os.MkdirTemp("", "likedocker-fork-merge-")
+	tmp, err := os.MkdirTemp("", "basalt-fork-merge-")
 	if err != nil {
 		return nil, errors.Join(err, forkPoint.Close())
 	}

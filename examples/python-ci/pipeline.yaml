@@ -1,4 +1,4 @@
-# likedocker CI example (Python): test a Python app, then build an image with
+# basalt CI example (Python): test a Python app, then build an image with
 # kaniko. Dependency-free (stdlib unittest), so no pip/network needed.
 image: python:3-alpine
 workdir: /workspace

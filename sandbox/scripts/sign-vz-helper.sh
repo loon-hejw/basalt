@@ -7,7 +7,7 @@ helper=${1:?usage: sign-vz-helper.sh PATH}
 dir=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-codesign --force --options runtime --timestamp --entitlements "$dir/cmd/likedocker-vz-helper/entitlements.plist" --sign "$APPLE_SIGNING_IDENTITY" "$helper"
+codesign --force --options runtime --timestamp --entitlements "$dir/cmd/basalt-vz-helper/entitlements.plist" --sign "$APPLE_SIGNING_IDENTITY" "$helper"
 codesign --verify --strict "$helper"
 codesign -d --entitlements - --xml "$helper" > "$work/entitlements.plist"
 test "$(plutil -extract com.apple.security.virtualization raw -expect bool "$work/entitlements.plist")" = true

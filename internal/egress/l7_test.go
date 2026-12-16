@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/policy"
+	"github.com/hejw/basalt/internal/policy"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

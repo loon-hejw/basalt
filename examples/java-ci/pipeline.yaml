@@ -1,4 +1,4 @@
-# likedocker CI example (Java): compile with javac, run a dependency-free test,
+# basalt CI example (Java): compile with javac, run a dependency-free test,
 # then build an image with kaniko.
 image: eclipse-temurin:21-jdk-alpine
 workdir: /workspace

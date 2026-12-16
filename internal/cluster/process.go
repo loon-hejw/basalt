@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/rpc"
 	"golang.org/x/net/websocket"
 )
 

@@ -8,8 +8,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
-	taskid "github.com/hejw/likedocker/internal/core/id"
+	"github.com/hejw/basalt/internal/core/filetree"
+	taskid "github.com/hejw/basalt/internal/core/id"
 )
 
 func unpackTree(r io.Reader, tmp string) (tree, error) {
@@ -45,7 +45,7 @@ func revisionTree(ctx context.Context, p Revisions, id, tmp string) (tree, error
 // CAS rereads HEAD and reevaluates the same draft, including path conflicts.
 func Update(ctx context.Context, p Revisions, view View, req Change) (*Report, error) {
 	var result *Report
-	tmp, err := os.MkdirTemp("", "likedocker-project-")
+	tmp, err := os.MkdirTemp("", "basalt-project-")
 	if err != nil {
 		return result, err
 	}

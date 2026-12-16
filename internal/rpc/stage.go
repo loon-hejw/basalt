@@ -15,15 +15,15 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
-	"github.com/hejw/likedocker/internal/core/safefs"
+	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/core/safefs"
 )
 
 const StagePath = "/pipeline-stage"
-const StageFormat = "likedocker-stage-v1"
+const StageFormat = "basalt-stage-v1"
 
-const stdinContentType = "application/vnd.likedocker.stage-stdin"
-const StageLimitHeader = "X-Likedocker-Stage-Bytes"
+const stdinContentType = "application/vnd.basalt.stage-stdin"
+const StageLimitHeader = "X-Basalt-Stage-Bytes"
 
 type StageCommand struct {
 	Stdin       io.Reader `json:"-"`

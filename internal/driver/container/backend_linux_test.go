@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/storage"
-	"github.com/hejw/likedocker/internal/driver"
-	ctr "github.com/hejw/likedocker/internal/runtime"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/core/storage"
+	"github.com/hejw/basalt/internal/driver"
+	ctr "github.com/hejw/basalt/internal/runtime"
+	"github.com/hejw/basalt/internal/state"
 )
 
 func TestMain(m *testing.M) {
@@ -30,7 +30,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestClassicJobPublishesAfterCleanupDeadline(t *testing.T) {
-	if os.Getenv("LIKEDOCKER_TEST_JOB_WORKSPACE") != "1" || os.Geteuid() != 0 {
+	if os.Getenv("BASALT_TEST_JOB_WORKSPACE") != "1" || os.Geteuid() != 0 {
 		t.Skip("requires root in a disposable network namespace")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -56,7 +56,7 @@ func TestClassicJobPublishesAfterCleanupDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ready.Close()
-	target, err := os.MkdirTemp("/", "likedocker-job-test-")
+	target, err := os.MkdirTemp("/", "basalt-job-test-")
 	if err != nil {
 		t.Fatal(err)
 	}

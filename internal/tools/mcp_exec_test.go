@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/rpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -110,12 +110,12 @@ func TestMCPProgressBeforeExitAndScopedResources(t *testing.T) {
 				t.Fatalf("resources: %v %v", listed, err)
 			}
 			for suffix, want := range map[string]string{"workspace": "pkg", "workspace?path=pkg": "main.go", "logs": out.ExecutionID, "logs/" + out.ExecutionID: "warning"} {
-				r, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "likedocker://sandbox/" + sid + "/" + suffix})
+				r, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "basalt://sandbox/" + sid + "/" + suffix})
 				if err != nil || len(r.Contents) == 0 || !strings.Contains(r.Contents[0].Text, want) {
 					t.Fatalf("resource %s = %v %v", suffix, r, err)
 				}
 			}
-			if _, err = cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "likedocker://sandbox/other/logs/" + out.ExecutionID}); err == nil {
+			if _, err = cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "basalt://sandbox/other/logs/" + out.ExecutionID}); err == nil {
 				t.Fatal("other sandbox resource was available")
 			}
 			v, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "exec", Arguments: map[string]any{"args": []string{"test"}}})

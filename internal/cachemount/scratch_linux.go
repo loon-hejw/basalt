@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
-	"github.com/hejw/likedocker/internal/diskquota"
+	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/diskquota"
 	"golang.org/x/sys/unix"
 )
 

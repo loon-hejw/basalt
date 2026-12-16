@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/hejw/likedocker/internal/driver/container"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/driver/container"
+	"github.com/hejw/basalt/internal/state"
 	"github.com/spf13/cobra"
 )
 

@@ -10,8 +10,8 @@ chroot "$root" passwd --lock root >/dev/null
 install -d -o 1000 -g 1000 -m 0750 "$root/workspace"
 chroot --userspec=1000:1000 "$root" /usr/bin/env HOME=/home/sandbox \
   /usr/bin/python3 -m venv /workspace/.venv
-install -m 0755 "$guest" "$root/usr/local/bin/likedocker-guest"
-ln -sfn /usr/local/bin/likedocker-guest "$root/sbin/init"
+install -m 0755 "$guest" "$root/usr/local/bin/basalt-guest"
+ln -sfn /usr/local/bin/basalt-guest "$root/sbin/init"
 printf 'sandbox\n' >"$root/etc/hostname"
 printf '127.0.0.1 localhost sandbox\n::1 localhost\n' >"$root/etc/hosts"
 rm -f "$root/etc/resolv.conf"

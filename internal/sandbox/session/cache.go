@@ -5,8 +5,8 @@ import (
 	"errors"
 	"path/filepath"
 
-	"github.com/hejw/likedocker/internal/cachemount"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/cachemount"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 func (m *Manager) run(ctx context.Context, dir string, t Task, opts execution, r rpc.Request) (result rpc.Result, err error) {

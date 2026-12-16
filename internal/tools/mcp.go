@@ -5,7 +5,7 @@ import (
 	"errors"
 	"unicode/utf8"
 
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/rpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -33,7 +33,7 @@ type workspaceArgs struct {
 }
 
 func Server(call rpc.Handler, projectEnabled bool, sandboxID string) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "likedocker-sandbox", Version: "1.0.0"}, nil)
+	s := mcp.NewServer(&mcp.Implementation{Name: "basalt-sandbox", Version: "1.0.0"}, nil)
 	addResources(s, call, sandboxID)
 	execTool := &mcp.Tool{
 		Name:        "exec",

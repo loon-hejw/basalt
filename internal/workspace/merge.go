@@ -10,10 +10,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
+	"github.com/hejw/basalt/internal/core/filetree"
 )
 
-const FilesFormat = "likedocker-project-files-v1"
+const FilesFormat = "basalt-project-files-v1"
 
 // Private components are local even inside nested packages.
 func Private(name string) bool {

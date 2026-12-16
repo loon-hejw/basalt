@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 func TestInteractiveAdmissionChecksWorkerAndGuest(t *testing.T) {

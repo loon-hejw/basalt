@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/hejw/likedocker/internal/tracecontext"
+	"github.com/hejw/basalt/internal/tracecontext"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
@@ -37,9 +37,9 @@ func Open(ctx context.Context, service string) (func() error, error) {
 	if err != nil {
 		return nil, err
 	}
-	provider := sdk.NewTracerProvider(sdk.WithBatcher(ex), sdk.WithResource(resource.NewSchemaless(attribute.String("service.name", "likedocker-"+service))))
+	provider := sdk.NewTracerProvider(sdk.WithBatcher(ex), sdk.WithResource(resource.NewSchemaless(attribute.String("service.name", "basalt-"+service))))
 	tc := propagation.TraceContext{}
-	tracer := provider.Tracer("likedocker")
+	tracer := provider.Tracer("basalt")
 	var start tracecontext.Starter = func(ctx context.Context, op string) (context.Context, func()) {
 		if p := tracecontext.Value(ctx); p != "" {
 			ctx = tc.Extract(ctx, propagation.MapCarrier{"traceparent": p})

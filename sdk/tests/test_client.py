@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
-from likedocker import APIError, Client
+from basalt import APIError, Client
 
 
 class ClientTests(unittest.TestCase):
@@ -63,7 +63,7 @@ class ClientTests(unittest.TestCase):
 
     def test_claim_metadata_and_request(self):
         response = io.BytesIO(json.dumps({"id": self.key}).encode())
-        response.headers = {"X-Likedocker-Claim": "warm"}
+        response.headers = {"X-Basalt-Claim": "warm"}
         self.client._http.open = Mock(return_value=response)
         got = self.client.claim_with_info("python", workspace="project", idempotency_key="batch")
         self.assertEqual(got, {"task": {"id": self.key}, "source": "warm"})
@@ -162,7 +162,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(seen[2], ("POST", f"https://controller.test/v1/sandboxes/{self.key}/rewind", {"checkpoint_id": cp}))
         self.assertEqual(seen[3], ("POST", f"https://controller.test/v1/sandboxes/{self.key}/fork", {"count": 2, "from_checkpoint": cp, "mode": "memory"}))
 
-        local_client = Client.local("/tmp/test-likedocker.sock")
+        local_client = Client.local("/tmp/test-basalt.sock")
         local_client._http.open = transport
         self.assertEqual(local_client.list_checkpoints(self.key)[0]["id"], cp)
         self.assertEqual(seen[-1][1], f"http://localhost/v1/sandboxes/{self.key}/checkpoints")

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/rpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

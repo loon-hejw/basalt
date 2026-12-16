@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hejw/likedocker/internal/cachemount"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/cachemount"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/workspace"
 	"golang.org/x/sys/unix"
 )
 

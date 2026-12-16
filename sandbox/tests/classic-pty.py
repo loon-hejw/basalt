@@ -46,16 +46,16 @@ def main():
         os.execvp("unshare", ["unshare", "--mount", "--propagation", "private", "--",
                               sys.executable, __file__, binary, "--private-mounts"])
 
-    with tempfile.TemporaryDirectory(prefix="likedocker-classic-pty-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="basalt-classic-pty-") as scratch:
         root = Path(scratch)
         store = root / "state"
         store.mkdir(mode=0o700)
-        subprocess.run(["mount", "--bind", str(store), "/var/lib/likedocker"], check=True)
+        subprocess.run(["mount", "--bind", str(store), "/var/lib/basalt"], check=True)
         ids = root / "subids"
         ids.write_text("root:1000000:131072\n")
         for target in ("/etc/subuid", "/etc/subgid"):
             subprocess.run(["mount", "--bind", ids, target], check=True)
-        env = dict(os.environ, LIKEDOCKER_ROOT="/var/lib/likedocker")
+        env = dict(os.environ, BASALT_ROOT="/var/lib/basalt")
         archive = root / "fs.tar"
         with tarfile.open(archive, "w") as tar:
             tar.add("/bin/busybox", arcname="bin/busybox")

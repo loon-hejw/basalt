@@ -5,25 +5,25 @@ import (
 )
 
 func TestStorePaths(t *testing.T) {
-	s := NewStore("/var/lib/likedocker")
+	s := NewStore("/var/lib/basalt")
 
-	if got := s.ImageDir("alpine", "latest"); got != "/var/lib/likedocker/images/alpine/latest" {
+	if got := s.ImageDir("alpine", "latest"); got != "/var/lib/basalt/images/alpine/latest" {
 		t.Errorf("ImageDir = %q", got)
 	}
-	if got := s.ImageManifestPath("alpine", "latest"); got != "/var/lib/likedocker/images/alpine/latest/manifest.json" {
+	if got := s.ImageManifestPath("alpine", "latest"); got != "/var/lib/basalt/images/alpine/latest/manifest.json" {
 		t.Errorf("ImageManifestPath = %q", got)
 	}
-	if got := s.LayerPath("sha256:abc123"); got != "/var/lib/likedocker/layers/sha256/abc123" {
+	if got := s.LayerPath("sha256:abc123"); got != "/var/lib/basalt/layers/sha256/abc123" {
 		t.Errorf("LayerPath = %q", got)
 	}
-	if got := s.LayerPath("abc123"); got != "/var/lib/likedocker/layers/sha256/abc123" {
+	if got := s.LayerPath("abc123"); got != "/var/lib/basalt/layers/sha256/abc123" {
 		t.Errorf("LayerPath bare hex = %q", got)
 	}
 }
 
 func TestDefaultStoreRoot(t *testing.T) {
-	if s := DefaultStore(); s.Root != "/var/lib/likedocker" {
-		t.Errorf("DefaultStore root = %q, want /var/lib/likedocker", s.Root)
+	if s := DefaultStore(); s.Root != "/var/lib/basalt" {
+		t.Errorf("DefaultStore root = %q, want /var/lib/basalt", s.Root)
 	}
 }
 

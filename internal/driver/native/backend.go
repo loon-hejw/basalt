@@ -1,8 +1,8 @@
 package native
 
 import (
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/sandbox/session"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/sandbox/session"
 )
 
 func New(m *session.Manager) *session.Backend {

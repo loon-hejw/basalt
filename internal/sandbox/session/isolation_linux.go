@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/driver/container/isolation"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/driver/container/isolation"
 )
 
 func (m *Manager) platformIsolation(ctx context.Context) (string, error) {

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/hejw/likedocker/internal/cachemount"
-	"github.com/hejw/likedocker/internal/core/safefs"
+	"github.com/hejw/basalt/internal/cachemount"
+	"github.com/hejw/basalt/internal/core/safefs"
 	"gopkg.in/yaml.v3"
 )
 

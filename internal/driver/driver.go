@@ -11,14 +11,14 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/hejw/likedocker/internal/cachemount"
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/safefs"
-	"github.com/hejw/likedocker/internal/network"
-	"github.com/hejw/likedocker/internal/policy"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/volume"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/cachemount"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/safefs"
+	"github.com/hejw/basalt/internal/network"
+	"github.com/hejw/basalt/internal/policy"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/volume"
+	"github.com/hejw/basalt/internal/workspace"
 )
 
 type Mode string
@@ -38,7 +38,7 @@ const (
 	NetHost   NetworkPolicy = network.ModeHost
 )
 
-const WarmPoolTenant = "@likedocker-warm-pool"
+const WarmPoolTenant = "@basalt-warm-pool"
 const (
 	Container = "container"
 	MicroVM   = "microvm"
@@ -77,7 +77,7 @@ func ValidateImageVolumes(vols []ImageVolume) error {
 		if !filepath.IsAbs(v.MountPath) || filepath.Clean(v.MountPath) != v.MountPath || v.MountPath == "/" || strings.ContainsRune(v.MountPath, 0) {
 			return fmt.Errorf("invalid image_volume mount_path %q", v.MountPath)
 		}
-		for _, reserved := range []string{"/proc", "/sys", "/dev", "/run/likedocker-trust"} {
+		for _, reserved := range []string{"/proc", "/sys", "/dev", "/run/basalt-trust"} {
 			if v.MountPath == reserved || strings.HasPrefix(v.MountPath, reserved+"/") {
 				return fmt.Errorf("image_volume mount_path %q conflicts with system path", v.MountPath)
 			}

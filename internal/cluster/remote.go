@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/safefs"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/safefs"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 // Remote submits one scheduled job per Pipeline stage. The coordinator owns

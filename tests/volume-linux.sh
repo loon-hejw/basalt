@@ -5,7 +5,7 @@ if [[ ${1:-} != --private ]]; then
     exec unshare --mount --propagation private -- "$0" --private "$@"
 fi
 binary=$(realpath "$2")
-root=/var/lib/likedocker
+root=/var/lib/basalt
 mount -t tmpfs -o mode=0700,size=256m tmpfs "$root"
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
@@ -89,7 +89,7 @@ printf 'original\n' > "$root/volumes/old/file"
 ln "$root/volumes/old/file" "$root/volumes/old/other"
 ln -s file "$root/volumes/old/link"
 if "$binary" volume migrate old; then exit 1; fi
-(cd / && LIKEDOCKER_ROOT=var/lib/likedocker "$binary" volume migrate old --legacy-nobody)
+(cd / && BASALT_ROOT=var/lib/basalt "$binary" volume migrate old --legacy-nobody)
 "$binary" volume migrate old --legacy-nobody
 new="$root/volumes/.v2/old/data"
 test "$(stat -c %a "$new/tmp")" = 1777

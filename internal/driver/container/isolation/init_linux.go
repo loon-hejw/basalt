@@ -10,11 +10,11 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/hejw/likedocker/internal/core/netutil"
-	"github.com/hejw/likedocker/internal/core/safefs"
-	"github.com/hejw/likedocker/internal/image"
-	"github.com/hejw/likedocker/internal/policy"
-	"github.com/hejw/likedocker/internal/procman"
+	"github.com/hejw/basalt/internal/core/netutil"
+	"github.com/hejw/basalt/internal/core/safefs"
+	"github.com/hejw/basalt/internal/image"
+	"github.com/hejw/basalt/internal/policy"
+	"github.com/hejw/basalt/internal/procman"
 	"golang.org/x/sys/unix"
 )
 
@@ -24,7 +24,7 @@ func Init() error {
 		return errors.New("sandbox init requires a private PID and user namespace")
 	}
 	var c Config
-	if err := json.Unmarshal([]byte(os.Getenv("LIKEDOCKER_SANDBOX_INIT")), &c); err != nil {
+	if err := json.Unmarshal([]byte(os.Getenv("BASALT_SANDBOX_INIT")), &c); err != nil {
 		return err
 	}
 	if err := safefs.WorkspaceTarget(c.WorkspaceTarget); err != nil {
@@ -127,7 +127,7 @@ func enterWorkload(c Config) error {
 		}
 	}
 	if c.ProxySocket != "" && !c.Resident {
-		args := []string{"/run/likedocker-proxy"}
+		args := []string{"/run/basalt-proxy"}
 		c.Args = append(args, c.Args...)
 	}
 	if len(c.Args) == 0 {
@@ -312,7 +312,7 @@ func (c Config) rootfs() error {
 		}
 	}
 	if c.CAFile != "" {
-		if err := bind(root, c.CAFile, "/run/likedocker-trust/ca.pem", true); err != nil {
+		if err := bind(root, c.CAFile, "/run/basalt-trust/ca.pem", true); err != nil {
 			return err
 		}
 	}
@@ -320,7 +320,7 @@ func (c Config) rootfs() error {
 		if err := bind(root, c.ProxySocket, netutil.NativeProxySocket, true); err != nil {
 			return err
 		}
-		if err := bind(root, c.ProxyBinary, "/run/likedocker-proxy", true); err != nil {
+		if err := bind(root, c.ProxyBinary, "/run/basalt-proxy", true); err != nil {
 			return err
 		}
 	}

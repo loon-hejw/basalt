@@ -7,7 +7,7 @@ import "fmt"
 const version = "1.0.0"
 
 func greeting() string {
-	return "hello from likedocker CI v" + version
+	return "hello from basalt CI v" + version
 }
 
 func main() {

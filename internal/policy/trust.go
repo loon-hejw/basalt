@@ -6,7 +6,7 @@ import (
 	"os"
 )
 
-const GuestCA = "/run/likedocker-trust/ca.pem"
+const GuestCA = "/run/basalt-trust/ca.pem"
 
 // WriteTrustBundle preserves public registry trust for clients that replace their CA file.
 func WriteTrustBundle(dest string, certificate []byte) error {
@@ -43,7 +43,7 @@ func (p *Policy) TrustEnv(env []string, caFile string) []string {
 		env = append(env, key+"="+caFile)
 	}
 	for _, name := range p.Secrets {
-		env = append(env, name+"=LIKEDOCKER_SECRET_"+name)
+		env = append(env, name+"=BASALT_SECRET_"+name)
 	}
 	return env
 }

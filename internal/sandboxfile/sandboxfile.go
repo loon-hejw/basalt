@@ -14,9 +14,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/hejw/likedocker/internal/cachemount"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/policy"
+	"github.com/hejw/basalt/internal/cachemount"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/policy"
 	"gopkg.in/yaml.v3"
 )
 
@@ -282,26 +282,26 @@ func (f *File) ToK8sTemplateYAML(namespace, version string) ([]byte, error) {
 	if version == "" {
 		version = "v1"
 	}
-	runtimeClass := "likedocker-microvm"
+	runtimeClass := "basalt-microvm"
 	if f.Driver == driver.Container {
-		runtimeClass = "likedocker-container"
+		runtimeClass = "basalt-container"
 	}
 	annotations := map[string]string{
-		"likedocker.io/template-version": version,
+		"basalt.io/template-version": version,
 	}
 	if f.Policy != nil {
 		if raw, err := json.Marshal(f.Policy); err == nil {
-			annotations["likedocker.io/policy"] = string(raw)
+			annotations["basalt.io/policy"] = string(raw)
 		}
 	}
 	if len(f.PreviewPorts) > 0 {
 		if raw, err := json.Marshal(f.PreviewPorts); err == nil {
-			annotations["likedocker.io/preview-ports"] = string(raw)
+			annotations["basalt.io/preview-ports"] = string(raw)
 		}
 	}
 	if len(f.CacheMounts) > 0 {
 		if raw, err := json.Marshal(f.CacheMounts); err == nil {
-			annotations["likedocker.io/cache-mounts"] = string(raw)
+			annotations["basalt.io/cache-mounts"] = string(raw)
 		}
 	}
 	img := f.Image

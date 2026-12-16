@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/hejw/likedocker/internal/core/process"
+	"github.com/hejw/basalt/internal/core/process"
 	"golang.org/x/sys/unix"
 )
 
@@ -107,7 +107,7 @@ func RunLandlock(ctx context.Context, c Config, group *os.File, stdin io.Reader,
 		return process.Result{}, errors.New("Landlock process mode requires an unprivileged offline bundle without mounts")
 	}
 	if group == nil {
-		if value := os.Getenv("LIKEDOCKER_LANDLOCK_UID_PIDS"); value != "" {
+		if value := os.Getenv("BASALT_LANDLOCK_UID_PIDS"); value != "" {
 			n, err := strconv.ParseUint(value, 10, 32)
 			if err != nil || n == 0 {
 				return process.Result{}, errors.New("invalid Landlock OS-user process budget")
@@ -120,7 +120,7 @@ func RunLandlock(ctx context.Context, c Config, group *os.File, stdin io.Reader,
 		return process.Result{}, err
 	}
 	sub := exec.CommandContext(ctx, "/proc/self/exe", LandlockCommand)
-	sub.Env = []string{"LIKEDOCKER_SANDBOX_INIT=" + string(data)}
+	sub.Env = []string{"BASALT_SANDBOX_INIT=" + string(data)}
 	sub.Stdin, sub.Stdout, sub.Stderr = stdin, stdout, stderr
 	sub.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Pdeathsig: syscall.SIGKILL}
 	if group != nil {
@@ -146,7 +146,7 @@ func LandlockInit() error {
 		return errors.New("Landlock offline tasks require an unprivileged account")
 	}
 	var c Config
-	if err := json.Unmarshal([]byte(os.Getenv("LIKEDOCKER_SANDBOX_INIT")), &c); err != nil {
+	if err := json.Unmarshal([]byte(os.Getenv("BASALT_SANDBOX_INIT")), &c); err != nil {
 		return err
 	}
 	if len(c.Args) == 0 || c.ImageRoot != "" || c.ProxySocket != "" {

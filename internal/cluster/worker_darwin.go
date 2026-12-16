@@ -6,11 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/hejw/likedocker/internal/core/filetree"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver/microvm"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver/microvm"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/workspace"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,8 +18,8 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/driver/local"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/driver/local"
 	"golang.org/x/sys/unix"
 )
 
@@ -31,10 +31,10 @@ type vzWorker struct {
 func defaultDrivers(cfg WorkerConfig) []string {
 	names := []string{driver.Native}
 	if runtime.GOARCH == "arm64" {
-		hasVZ := cfg.VMConfig != "" || os.Getenv("LIKEDOCKER_VM_CONFIG") != ""
+		hasVZ := cfg.VMConfig != "" || os.Getenv("BASALT_VM_CONFIG") != ""
 		if !hasVZ {
 			if dir, err := os.UserConfigDir(); err == nil {
-				if _, err := os.Stat(filepath.Join(dir, "likedocker", "vz.json")); err == nil {
+				if _, err := os.Stat(filepath.Join(dir, "basalt", "vz.json")); err == nil {
 					hasVZ = true
 				}
 			}

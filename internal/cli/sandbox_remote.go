@@ -14,11 +14,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/hejw/likedocker/internal/cluster"
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/cluster"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/workspace"
 )
 
 type clientConfig struct {
@@ -93,13 +93,13 @@ func remoteSandbox(ctx context.Context, args []string, streams driver.JobIO) (bo
 		if err != nil {
 			return true, err
 		}
-		path = filepath.Join(dir, "likedocker", "client.json")
+		path = filepath.Join(dir, "basalt", "client.json")
 	}
 	settings, err := readClientConfig(path, *config != "")
 	if err != nil {
 		return true, err
 	}
-	for key, dest := range map[string]*string{"LIKEDOCKER_SERVER": &settings.Server, "LIKEDOCKER_TOKEN": &settings.Token, "LIKEDOCKER_CA": &settings.CA} {
+	for key, dest := range map[string]*string{"BASALT_SERVER": &settings.Server, "BASALT_TOKEN": &settings.Token, "BASALT_CA": &settings.CA} {
 		if v := os.Getenv(key); v != "" {
 			*dest = v
 		}

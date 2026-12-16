@@ -11,7 +11,7 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/hejw/likedocker/internal/cachemount"
+	"github.com/hejw/basalt/internal/cachemount"
 	"golang.org/x/sys/unix"
 )
 
@@ -203,7 +203,7 @@ func sendCheckoutMounts(ctx context.Context, peer *net.UnixConn, entries []cache
 		return err
 	}
 	cmd := exec.CommandContext(ctx, "/proc/self/exe", CacheMountCommand)
-	cmd.Env = []string{"LIKEDOCKER_CACHE_MOUNTS=" + string(args)}
+	cmd.Env = []string{"BASALT_CACHE_MOUNTS=" + string(args)}
 	cmd.ExtraFiles = []*os.File{f}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWUSER | unix.CLONE_NEWNS, UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Geteuid(), Size: 1}}, GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getegid(), Size: 1}}, GidMappingsEnableSetgroups: false}
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -216,7 +216,7 @@ func CacheMountInit() error {
 		return errors.New("expected checkout user namespace")
 	}
 	var entries []cachemount.Lease
-	if err := json.Unmarshal([]byte(os.Getenv("LIKEDOCKER_CACHE_MOUNTS")), &entries); err != nil {
+	if err := json.Unmarshal([]byte(os.Getenv("BASALT_CACHE_MOUNTS")), &entries); err != nil {
 		return err
 	}
 	f := os.NewFile(3, "checkout channel")

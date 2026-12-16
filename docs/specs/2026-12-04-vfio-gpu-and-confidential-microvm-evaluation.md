@@ -8,7 +8,7 @@
 
 ## 1. 背景与目标
 
-`likedocker` 的容器驱动已通过 [internal/driver/cdi](../../internal/driver/cdi/cdi.go) 支持非特权 CDI GPU 挂载与集群排他配额调度。对于需要**硬件虚拟化内核隔离 + GPU 算力**或**防宿主机/云厂商窥探内存与模型权重（Confidential Computing）**的高安全场景，本评估梳理 MicroVM 层引入 VFIO GPU 与硬件 TEE（AMD SEV-SNP / Intel TDX）的技术路径与约束边界。
+`basalt` 的容器驱动已通过 [internal/driver/cdi](../../internal/driver/cdi/cdi.go) 支持非特权 CDI GPU 挂载与集群排他配额调度。对于需要**硬件虚拟化内核隔离 + GPU 算力**或**防宿主机/云厂商窥探内存与模型权重（Confidential Computing）**的高安全场景，本评估梳理 MicroVM 层引入 VFIO GPU 与硬件 TEE（AMD SEV-SNP / Intel TDX）的技术路径与约束边界。
 
 ---
 
@@ -23,7 +23,7 @@
 
 ### 架构结论
 1. **标准多租户 AI 沙箱继续以 Firecracker 为主力**：保持最小攻击面与亚 150ms UFFD 内存恢复优势；
-2. **VFIO GPU 与 TEE 采用独立 VMM 后端扩展，不破坏 Firecracker 路径**：通过 [hardware.go](../../internal/driver/microvm/hardware.go) 预留的 `PCIDevice`、`ConfidentialConfig` 与 `ConfidentialBackend` 接口，未来在需要 VFIO/TEE 的节点上可插拔接入 Cloud Hypervisor 或 QEMU 后端，共享同一套 `likedocker-guest`、vsock RPC 与宿主 `egress` 代理。
+2. **VFIO GPU 与 TEE 采用独立 VMM 后端扩展，不破坏 Firecracker 路径**：通过 [hardware.go](../../internal/driver/microvm/hardware.go) 预留的 `PCIDevice`、`ConfidentialConfig` 与 `ConfidentialBackend` 接口，未来在需要 VFIO/TEE 的节点上可插拔接入 Cloud Hypervisor 或 QEMU 后端，共享同一套 `basalt-guest`、vsock RPC 与宿主 `egress` 代理。
 
 ---
 

@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/hejw/likedocker/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/storage"
 )
 
 // logPath returns the combined stdout/stderr log file path for a container.

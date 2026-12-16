@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	taskid "github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/rpc"
+	taskid "github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/rpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -66,11 +66,11 @@ func (c client) success(script string) error {
 func test(phase, id string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	command := exec.Command("likedocker", "sandbox", "--driver", "microvm", "mcp", id)
-	if node := os.Getenv("LIKEDOCKER_LIMA_NODE"); node != "" {
-		command = exec.Command("limactl", "shell", "--workdir=/", node, "--", "/usr/local/bin/likedocker", "sandbox", "--driver", "microvm", "mcp", id)
+	command := exec.Command("basalt", "sandbox", "--driver", "microvm", "mcp", id)
+	if node := os.Getenv("BASALT_LIMA_NODE"); node != "" {
+		command = exec.Command("limactl", "shell", "--workdir=/", node, "--", "/usr/local/bin/basalt", "sandbox", "--driver", "microvm", "mcp", id)
 	}
-	clientInfo := &mcp.Implementation{Name: "likedocker-acceptance", Version: "1"}
+	clientInfo := &mcp.Implementation{Name: "basalt-acceptance", Version: "1"}
 	s, e := mcp.NewClient(clientInfo, nil).Connect(ctx, &mcp.CommandTransport{Command: command}, nil)
 	if e != nil {
 		return e
@@ -126,9 +126,9 @@ sync marker
 test -z "$(ip route show default)"
 grep -Eq '^NoNewPrivs:[[:space:]]+1$' /proc/self/status
 git --version >/dev/null
-test -z "${LIKEDOCKER_HOST_CANARY:-}${SSH_AUTH_SOCK:-}${AWS_SECRET_ACCESS_KEY:-}${META_PASSWORD:-}"
+test -z "${BASALT_HOST_CANARY:-}${SSH_AUTH_SOCK:-}${AWS_SECRET_ACCESS_KEY:-}${META_PASSWORD:-}"
 test ! -S /var/run/docker.sock
-test ! -e /etc/likedocker-sandbox/config.json
+test ! -e /etc/basalt-sandbox/config.json
 test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 http://169.254.169.254/)" = 403
 test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 http://10.0.0.1/)" = 403
 .venv/bin/pip -q --disable-pip-version-check install six==1.17.0

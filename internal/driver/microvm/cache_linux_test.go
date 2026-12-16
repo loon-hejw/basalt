@@ -13,16 +13,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hejw/likedocker/internal/cachemount"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/cachemount"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 func TestCompletedCachedExecSurvivesLostDelete(t *testing.T) {
-	if os.Getenv("LIKEDOCKER_TEST_CACHE_MOUNT") != "1" {
+	if os.Getenv("BASALT_TEST_CACHE_MOUNT") != "1" {
 		t.Skip("requires a disposable Linux scratch mount")
 	}
-	t.Setenv("LIKEDOCKER_CACHE_ENTRY_BYTES", "8388608")
+	t.Setenv("BASALT_CACHE_ENTRY_BYTES", "8388608")
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -133,10 +133,10 @@ func TestCompletedCachedExecSurvivesLostDelete(t *testing.T) {
 // Exercise the background checkout; a detached tool must stay controllable while
 // it owns the machine mutation lock, and its exit includes host-side cleanup.
 func TestBackgroundCacheSurvivesDetachAndDrains(t *testing.T) {
-	if os.Getenv("LIKEDOCKER_TEST_CACHE_MOUNT") != "1" {
+	if os.Getenv("BASALT_TEST_CACHE_MOUNT") != "1" {
 		t.Skip("requires a disposable Linux scratch mount")
 	}
-	t.Setenv("LIKEDOCKER_CACHE_ENTRY_BYTES", "8388608")
+	t.Setenv("BASALT_CACHE_ENTRY_BYTES", "8388608")
 	for _, cancelProcess := range []bool{false, true} {
 		name := "signal"
 		if cancelProcess {

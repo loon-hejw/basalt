@@ -1,6 +1,6 @@
 openapi: "3.1.1"
 info:
-  title: likedocker cluster API
+  title: basalt cluster API
   version: "1"
   description: Public HTTPS controller API. Access is scoped to the authenticated tenant and owner. A configured identity gateway may attest a principal over mutual TLS.
 security:
@@ -104,7 +104,7 @@ paths:
         '200':
           description: Session ready for tools
           headers:
-            X-Likedocker-Resume:
+            X-Basalt-Resume:
               schema: {type: string, enum: [memory, disk]}
           content:
             application/json:
@@ -169,7 +169,7 @@ paths:
         '200':
           description: Session rewound and ready for tools.
           headers:
-            X-Likedocker-Resume:
+            X-Basalt-Resume:
               schema: {type: string, enum: [memory]}
           content:
             application/json:
@@ -202,7 +202,7 @@ paths:
           headers:
             Location:
               schema: {type: string}
-            X-Likedocker-Claim:
+            X-Basalt-Claim:
               schema:
                 type: string
                 enum: [warm, cold]
@@ -214,7 +214,7 @@ paths:
           headers:
             Location:
               schema: {type: string}
-            X-Likedocker-Claim:
+            X-Basalt-Claim:
               schema:
                 type: string
                 enum: [warm, cold]
@@ -336,7 +336,7 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/ToolResult"}
-            application/vnd.likedocker.exec-ndjson:
+            application/vnd.basalt.exec-ndjson:
               schema: {type: string}
         default: {$ref: "#/components/responses/Error"}
   /v1/sandboxes/{id}/mcp:
@@ -389,9 +389,9 @@ paths:
         '204':
           description: Transfer mode and byte limit.
           headers:
-            X-Likedocker-Stage-Bytes:
+            X-Basalt-Stage-Bytes:
               schema: {type: integer}
-            X-Likedocker-Stage-Sync:
+            X-Basalt-Stage-Sync:
               schema: {type: string}
         default: {$ref: "#/components/responses/Error"}
     get:
@@ -429,7 +429,7 @@ paths:
               schema:
                 type: [array, "null"]
                 items: {type: string, pattern: "^[0-9a-f]{64}$"}
-            application/vnd.likedocker.stage-delta+gzip:
+            application/vnd.basalt.stage-delta+gzip:
               schema: {type: string, format: binary}
             application/octet-stream:
               schema: {type: string, format: binary}
@@ -449,7 +449,7 @@ paths:
         content:
           application/json:
             schema: {$ref: "#/components/schemas/StageCommand"}
-          application/vnd.likedocker.stage-stdin:
+          application/vnd.basalt.stage-stdin:
             schema:
               type: string
               format: binary
@@ -476,7 +476,7 @@ paths:
         '200':
           description: Per-sandbox allocations, ordered by sandbox ID
           headers:
-            X-Likedocker-Next:
+            X-Basalt-Next:
               schema: {type: string}
           content:
             application/json:
@@ -694,7 +694,7 @@ components:
         minLength: 1
         maxLength: 128
     StageSync:
-      name: X-Likedocker-Stage-Sync
+      name: X-Basalt-Stage-Sync
       in: header
       schema: {type: string, enum: [manifest-v1, offer, apply, download]}
   responses:

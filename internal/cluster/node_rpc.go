@@ -1,7 +1,7 @@
 package cluster
 
 import (
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 type command struct {

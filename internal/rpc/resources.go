@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/safefs"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/safefs"
 	"golang.org/x/sys/unix"
 )
 

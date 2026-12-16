@@ -29,7 +29,7 @@ func TestSaveLoadAndResolve(t *testing.T) {
 	}
 
 	// env override wins over config when no flags
-	env := map[string]string{"LIKEDOCKER_REGISTRY_USER": "envuser", "LIKEDOCKER_REGISTRY_PASS": "envpass"}
+	env := map[string]string{"BASALT_REGISTRY_USER": "envuser", "BASALT_REGISTRY_PASS": "envpass"}
 	got = Resolve(path, "ghcr.io", Credentials{}, env)
 	if got.Username != "envuser" {
 		t.Errorf("env override = %+v, want envuser", got)

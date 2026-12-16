@@ -10,8 +10,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/hejw/likedocker/internal/core/storage"
-	"github.com/hejw/likedocker/internal/core/userns"
+	"github.com/hejw/basalt/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/userns"
 	"golang.org/x/sys/unix"
 )
 

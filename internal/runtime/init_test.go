@@ -36,10 +36,10 @@ func TestIsInitProcess(t *testing.T) {
 	if !IsInitProcess([]string{"/proc/self/exe", "__init", "/bin/sh"}) {
 		t.Error("expected IsInitProcess=true when argv[1] is __init")
 	}
-	if IsInitProcess([]string{"likedocker", "run", "alpine"}) {
+	if IsInitProcess([]string{"basalt", "run", "alpine"}) {
 		t.Error("expected IsInitProcess=false for normal CLI invocation")
 	}
-	if IsInitProcess([]string{"likedocker"}) {
+	if IsInitProcess([]string{"basalt"}) {
 		t.Error("expected IsInitProcess=false when only one arg")
 	}
 }

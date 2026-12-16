@@ -14,10 +14,10 @@ import (
 	"runtime"
 	"slices"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/workspace"
 	"golang.org/x/sys/unix"
 )
 

@@ -7,7 +7,7 @@ import (
 	"github.com/vishvananda/netlink"
 )
 
-// EnsureBridge makes sure the likedocker0 bridge exists with the gateway IP,
+// EnsureBridge makes sure the basalt0 bridge exists with the gateway IP,
 // is up, and that IP forwarding is enabled. It is idempotent — safe to call on
 // every container start.
 func EnsureBridge() error {

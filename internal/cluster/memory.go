@@ -8,9 +8,9 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/rpc"
 	"github.com/lib/pq"
 )
 
@@ -181,7 +181,7 @@ func (s *server) memoryAction(op string) authorizedHandler {
 			if t.ResumeMode != "disk" && t.ResumeMode != "memory" {
 				return conflict(t.State)
 			}
-			w.Header().Set("X-Likedocker-Resume", t.ResumeMode)
+			w.Header().Set("X-Basalt-Resume", t.ResumeMode)
 		}
 		return s.show(w, ctx, 200, t)
 	}

@@ -1,8 +1,8 @@
 package cli
 
 import (
-	"github.com/hejw/likedocker/internal/runtime"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/runtime"
+	"github.com/hejw/basalt/internal/state"
 	"github.com/spf13/cobra"
 )
 

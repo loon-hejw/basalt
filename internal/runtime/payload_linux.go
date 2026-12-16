@@ -13,7 +13,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/hejw/likedocker/internal/policy"
+	"github.com/hejw/basalt/internal/policy"
 	"golang.org/x/sys/unix"
 )
 
@@ -35,7 +35,7 @@ func supervisePayload(args []string) error {
 	cmd := exec.Command("/proc/self/fd/3", append([]string{PayloadInit}, args...)...)
 	cmd.ExtraFiles = []*os.File{exe, ready}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.Env = append(os.Environ(), "LIKEDOCKER_PAYLOAD_READY=1")
+	cmd.Env = append(os.Environ(), "BASALT_PAYLOAD_READY=1")
 	if os.Getenv(envHostUserNS) == "1" {
 		cmd.SysProcAttr = &syscall.SysProcAttr{
 			Cloneflags: unix.CLONE_NEWPID | unix.CLONE_NEWNS,

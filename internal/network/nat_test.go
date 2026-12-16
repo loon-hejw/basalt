@@ -40,7 +40,7 @@ func TestMasqueradeRuleArgs(t *testing.T) {
 	got := masqueradeRuleArgs()
 	want := []string{
 		"-t", "nat", "POSTROUTING",
-		"-s", "172.18.0.0/16", "!", "-o", "likedocker0",
+		"-s", "172.18.0.0/16", "!", "-o", "basalt0",
 		"-j", "MASQUERADE",
 	}
 	if !reflect.DeepEqual(got, want) {

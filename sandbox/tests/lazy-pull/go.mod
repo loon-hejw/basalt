@@ -1,11 +1,11 @@
-module github.com/hejw/likedocker/sandbox/tests/lazy-pull
+module github.com/hejw/basalt/sandbox/tests/lazy-pull
 
 go 1.25.0
 
 require (
 	github.com/google/go-containerregistry v0.20.1
 	github.com/hanwen/go-fuse/v2 v2.8.0
-	github.com/hejw/likedocker v0.0.0
+	github.com/hejw/basalt v0.0.0
 )
 
 require (
@@ -25,4 +25,4 @@ require (
 	golang.org/x/sys v0.41.0 // indirect
 )
 
-replace github.com/hejw/likedocker => ../../..
+replace github.com/hejw/basalt => ../../..

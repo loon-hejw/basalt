@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/driver"
+	"github.com/hejw/basalt/internal/driver"
 )
 
 func TestParseValidateAndConvert(t *testing.T) {
@@ -72,7 +72,7 @@ policy:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(k8sYAML), "runtimeClassName: likedocker-microvm") || !strings.Contains(string(k8sYAML), "namespace: tenant-a") {
+	if !strings.Contains(string(k8sYAML), "runtimeClassName: basalt-microvm") || !strings.Contains(string(k8sYAML), "namespace: tenant-a") {
 		t.Fatalf("unexpected k8s yaml:\n%s", k8sYAML)
 	}
 }

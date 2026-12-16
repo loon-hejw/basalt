@@ -21,7 +21,7 @@ func TestResidentPrivilegeDrop(t *testing.T) {
 	if _, _, errno := syscall.AllThreadsSyscall(unix.SYS_GETPID, 0, 0, 0); errno != 0 {
 		t.Skip("requires the static helper build")
 	}
-	const child = "LIKEDOCKER_TEST_RESIDENT_CHILD"
+	const child = "BASALT_TEST_RESIDENT_CHILD"
 	if os.Getenv(child) != "1" {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestResidentPrivilegeDrop$")
 		cmd.Env = append(os.Environ(), child+"=1")
@@ -45,7 +45,7 @@ func TestResidentPrivilegeDrop(t *testing.T) {
 
 func TestSeccompDefaultAction(t *testing.T) {
 	// Install the irreversible filter in a child dedicated to this test.
-	const helper = "LIKEDOCKER_TEST_SECCOMP_CHILD"
+	const helper = "BASALT_TEST_SECCOMP_CHILD"
 	if os.Getenv(helper) != "1" {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestSeccompDefaultAction$")
 		cmd.Env = append(os.Environ(), helper+"=1")
@@ -120,7 +120,7 @@ func TestDropPrivilegesWithCapsAndSeccomp(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires root")
 	}
-	const helper = "LIKEDOCKER_TEST_CAP_SECCOMP_CHILD"
+	const helper = "BASALT_TEST_CAP_SECCOMP_CHILD"
 	if os.Getenv(helper) != "1" {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestDropPrivilegesWithCapsAndSeccomp$")
 		cmd.Env = append(os.Environ(), helper+"=1")

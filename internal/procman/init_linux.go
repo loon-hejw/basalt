@@ -11,7 +11,7 @@ import (
 )
 
 func InitReadyFile() (*os.File, error) {
-	fd, err := strconv.Atoi(os.Getenv("LIKEDOCKER_PROCESS_READY_FD"))
+	fd, err := strconv.Atoi(os.Getenv("BASALT_PROCESS_READY_FD"))
 	if err != nil || fd < 3 {
 		return nil, errors.New("missing process readiness descriptor")
 	}

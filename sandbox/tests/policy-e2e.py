@@ -15,10 +15,10 @@ parser.add_argument("--driver", choices=("native", "container"), required=True)
 parser.add_argument("--expect-isolation", choices=("landlock", "seatbelt", "userns"), required=True)
 options = parser.parse_args()
 
-with tempfile.TemporaryDirectory(prefix="likedocker-policy-") as directory:
+with tempfile.TemporaryDirectory(prefix="basalt-policy-") as directory:
     base = Path(directory).resolve()
-    env = dict(os.environ, LIKEDOCKER_ROOT=str(base / "state"),
-               LIKEDOCKER_BUNDLE=str(options.bundle.resolve()))
+    env = dict(os.environ, BASALT_ROOT=str(base / "state"),
+               BASALT_BUNDLE=str(options.bundle.resolve()))
     entry = [str(options.binary.resolve()), "sandbox", "--driver", options.driver]
 
     def call(*args, check=True):
@@ -78,16 +78,16 @@ print('x' * 500)
                                             host="api.github.com", file=str(secret))]))
         secret.chmod(0o600)
         catalog.chmod(0o600)
-        env["LIKEDOCKER_CREDENTIALS"] = str(catalog)
+        env["BASALT_CREDENTIALS"] = str(catalog)
         policy.write_text(json.dumps(dict(version=1, allow_domains=["api.github.com"], secrets=["GITHUB_TOKEN"])))
         call("run", "--policy", str(policy), "--", "python3", "-c",
-             "import os, pathlib; assert os.environ['GITHUB_TOKEN'] == 'LIKEDOCKER_SECRET_GITHUB_TOKEN'; "
+             "import os, pathlib; assert os.environ['GITHUB_TOKEN'] == 'BASALT_SECRET_GITHUB_TOKEN'; "
              "assert 'BEGIN CERTIFICATE' in pathlib.Path(os.environ['SSL_CERT_FILE']).read_text(); "
-             "assert 'LIKEDOCKER_CREDENTIALS' not in os.environ")
+             "assert 'BASALT_CREDENTIALS' not in os.environ")
         (base / "source").mkdir()
         pipeline = base / "pipeline.yaml"
         pipeline.write_text(json.dumps(dict(context="source", policy=policy.name, stages=[
-            dict(name="policy", steps=['test "$GITHUB_TOKEN" = LIKEDOCKER_SECRET_GITHUB_TOKEN && printf ok'])
+            dict(name="policy", steps=['test "$GITHUB_TOKEN" = BASALT_SECRET_GITHUB_TOKEN && printf ok'])
         ])))
         ceiling = base / "limits.yaml"
         ceiling.write_text("version: 1\nmax_output_bytes: 16\n")

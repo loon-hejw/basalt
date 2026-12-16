@@ -3,7 +3,7 @@ package cluster
 import (
 	"testing"
 
-	"github.com/hejw/likedocker/internal/driver"
+	"github.com/hejw/basalt/internal/driver"
 )
 
 func vmReport(live ...string) Report {

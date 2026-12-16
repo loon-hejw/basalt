@@ -7,11 +7,11 @@ import (
 	"os"
 	"path/filepath"
 
-	taskid "github.com/hejw/likedocker/internal/core/id"
+	taskid "github.com/hejw/basalt/internal/core/id"
 )
 
-const RunDir = "/run/likedocker-sandbox"
-const NativeProxySocket = "/run/likedocker-proxy.sock"
+const RunDir = "/run/basalt-sandbox"
+const NativeProxySocket = "/run/basalt-proxy.sock"
 
 func ToolsSocket(id string) (string, error) {
 	if !taskid.Valid(id) {

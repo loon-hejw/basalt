@@ -1,12 +1,12 @@
-# likedocker M1: 项目骨架 + re-exec 自举 + 基础 namespace Implementation Plan
+# basalt M1: 项目骨架 + re-exec 自举 + 基础 namespace Implementation Plan
 
-**Goal:** 搭建 Lima Linux 开发环境与 Go 项目骨架，实现 re-exec 自举机制，让 `likedocker run` 能在 PID/UTS/Mount namespace 隔离的环境中执行一个进程。
+**Goal:** 搭建 Lima Linux 开发环境与 Go 项目骨架，实现 re-exec 自举机制，让 `basalt run` 能在 PID/UTS/Mount namespace 隔离的环境中执行一个进程。
 
 **Architecture:** 单一 Go 二进制。父进程用 `exec.Command("/proc/self/exe", "__init", ...)` 重新执行自己，通过 `SysProcAttr.Cloneflags` 带上 namespace flags 创建隔离环境；子进程检测到 `__init` argv 后进入容器初始化（设置 hostname、私有化挂载、挂载新 /proc），再 exec 用户命令成为容器内 PID 1。本里程碑暂不做 rootfs 切换（pivot_root 留给 M2），先用宿主 rootfs 验证 namespace 隔离本身。
 
 **Tech Stack:** Go 1.25、Linux 内核 namespaces（CLONE_NEWUTS/NEWPID/NEWNS）、Lima（macOS 上的 Linux VM）、标准库 `os/exec`、`syscall`、`spf13/cobra`（CLI 框架）。
 
-**运行约定：** 代码在 macOS 主机用编辑器修改（Lima 自动把宿主目录挂载进 VM）。所有 `go build` / `go test` / 运行 `likedocker` 的命令都在 **Lima VM 内以 root** 执行。约定一个进入 VM 的快捷方式：`limactl shell likedocker` 进入 VM，VM 内项目路径与宿主一致（`/Users/hejw/likedocker`）。涉及 namespace 的命令需 `sudo`。
+**运行约定：** 代码在 macOS 主机用编辑器修改（Lima 自动把宿主目录挂载进 VM）。所有 `go build` / `go test` / 运行 `basalt` 的命令都在 **Lima VM 内以 root** 执行。约定一个进入 VM 的快捷方式：`limactl shell basalt` 进入 VM，VM 内项目路径与宿主一致（`/Users/hejw/basalt`）。涉及 namespace 的命令需 `sudo`。
 
 ---
 
@@ -16,7 +16,7 @@
 
 | 文件 | 职责 |
 |------|------|
-| `lima-likedocker.yaml` | Lima VM 配置（Ubuntu，挂载项目目录，预装 Go） |
+| `lima-basalt.yaml` | Lima VM 配置（Ubuntu，挂载项目目录，预装 Go） |
 | `go.mod` | Go module 定义 |
 | `main.go` | 二进制入口，分流 `__init` 自举路径与正常 CLI 路径 |
 | `cmd/root.go` | cobra 根命令定义 |
@@ -33,7 +33,7 @@
 ## Task 1: 搭建 Lima Linux 开发环境
 
 **Files:**
-- Create: `lima-likedocker.yaml`
+- Create: `lima-basalt.yaml`
 
 本任务为环境搭建，不涉及 Go 代码，无 TDD 循环。所有后续任务的构建/测试都在此 VM 内进行。
 
@@ -55,10 +55,10 @@ Expected: 打印版本号（如 `limactl version 1.x.x`）。
 
 - [ ] **Step 2: 写 Lima VM 配置文件**
 
-Create `lima-likedocker.yaml`（在宿主项目根目录 `/Users/hejw/likedocker`）：
+Create `lima-basalt.yaml`（在宿主项目根目录 `/Users/hejw/basalt`）：
 
 ```yaml
-# Lima VM for likedocker development.
+# Lima VM for basalt development.
 # Ubuntu provides cgroup v2 + overlayfs + iptables out of the box.
 images:
   - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-arm64.img"
@@ -73,7 +73,7 @@ disk: "20GiB"
 # Mount the project directory into the VM at the SAME path as the host,
 # so file paths in commands match between host and VM.
 mounts:
-  - location: "/Users/hejw/likedocker"
+  - location: "/Users/hejw/basalt"
     writable: true
 
 # Install Go and tools needed for namespace/cgroup/overlay/network work.
@@ -100,7 +100,7 @@ probes:
 在 **macOS 主机**执行：
 
 ```bash
-limactl start --name=likedocker lima-likedocker.yaml --tty=false
+limactl start --name=basalt lima-basalt.yaml --tty=false
 ```
 
 Expected: 下载镜像 + 启动 + 运行 provision，最终输出 `READY`。首次启动较慢（下载镜像）。
@@ -108,7 +108,7 @@ Expected: 下载镜像 + 启动 + 运行 provision，最终输出 `READY`。首�
 - [ ] **Step 4: 验证 VM 内环境**
 
 ```bash
-limactl shell likedocker -- bash -lc 'go version && uname -a && ls /sys/fs/cgroup/cgroup.controllers && cat /Users/hejw/likedocker/lima-likedocker.yaml | head -1'
+limactl shell basalt -- bash -lc 'go version && uname -a && ls /sys/fs/cgroup/cgroup.controllers && cat /Users/hejw/basalt/lima-basalt.yaml | head -1'
 ```
 
 Expected:
@@ -122,7 +122,7 @@ Expected:
 在主机执行：
 
 ```bash
-git add lima-likedocker.yaml
+git add lima-basalt.yaml
 git commit -m "chore: add Lima Linux dev environment config"
 ```
 
@@ -139,13 +139,13 @@ git commit -m "chore: add Lima Linux dev environment config"
 
 - [ ] **Step 1: 初始化 go module**
 
-在 **VM 内**（`limactl shell likedocker`，cd 到 `/Users/hejw/likedocker`）执行：
+在 **VM 内**（`limactl shell basalt`，cd 到 `/Users/hejw/basalt`）执行：
 
 ```bash
-go mod init github.com/hejw/likedocker
+go mod init github.com/hejw/basalt
 ```
 
-Expected: 生成 `go.mod`，内容含 `module github.com/hejw/likedocker` 和 `go 1.xx`。
+Expected: 生成 `go.mod`，内容含 `module github.com/hejw/basalt` 和 `go 1.xx`。
 
 - [ ] **Step 2: 添加 cobra 依赖**
 
@@ -168,10 +168,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// rootCmd is the base "likedocker" command.
+// rootCmd is the base "basalt" command.
 var rootCmd = &cobra.Command{
-	Use:   "likedocker",
-	Short: "likedocker - a mini container runtime built on Linux namespaces",
+	Use:   "basalt",
+	Short: "basalt - a mini container runtime built on Linux namespaces",
 }
 
 // Execute runs the root command. Called from main on the normal CLI path.
@@ -191,7 +191,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/hejw/likedocker/cmd"
+	"github.com/hejw/basalt/cmd"
 )
 
 func main() {
@@ -207,10 +207,10 @@ func main() {
 VM 内执行：
 
 ```bash
-go build -o likedocker . && ./likedocker --help
+go build -o basalt . && ./basalt --help
 ```
 
-Expected: 编译成功，打印 likedocker 的帮助信息（Usage / Available Commands）。
+Expected: 编译成功，打印 basalt 的帮助信息（Usage / Available Commands）。
 
 - [ ] **Step 6: 提交**
 
@@ -337,7 +337,7 @@ func buildInitCommand(spec ContainerSpec) *exec.Cmd {
 
 	// Pass the hostname to the child via an environment variable so the
 	// __init path can read it without re-parsing argv.
-	cmd.Env = append(os.Environ(), "LIKEDOCKER_HOSTNAME="+spec.Hostname)
+	cmd.Env = append(os.Environ(), "BASALT_HOSTNAME="+spec.Hostname)
 
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags: syscall.CLONE_NEWUTS | // hostname isolation
@@ -457,10 +457,10 @@ func TestIsInitProcess(t *testing.T) {
 	if !isInitProcess([]string{"/proc/self/exe", "__init", "/bin/sh"}) {
 		t.Error("expected isInitProcess=true when argv[1] is __init")
 	}
-	if isInitProcess([]string{"likedocker", "run", "alpine"}) {
+	if isInitProcess([]string{"basalt", "run", "alpine"}) {
 		t.Error("expected isInitProcess=false for normal CLI invocation")
 	}
-	if isInitProcess([]string{"likedocker"}) {
+	if isInitProcess([]string{"basalt"}) {
 		t.Error("expected isInitProcess=false when only one arg")
 	}
 }
@@ -515,7 +515,7 @@ func InitMain() error {
 	}
 
 	// 1. Set hostname (UTS namespace is already isolated by the parent).
-	if hn := os.Getenv("LIKEDOCKER_HOSTNAME"); hn != "" {
+	if hn := os.Getenv("BASALT_HOSTNAME"); hn != "" {
 		if err := syscall.Sethostname([]byte(hn)); err != nil {
 			return err
 		}
@@ -591,8 +591,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/hejw/likedocker/cmd"
-	"github.com/hejw/likedocker/internal/runtime"
+	"github.com/hejw/basalt/cmd"
+	"github.com/hejw/basalt/internal/runtime"
 )
 
 func main() {
@@ -638,10 +638,10 @@ func TestIsInitProcess(t *testing.T) {
 	if !IsInitProcess([]string{"/proc/self/exe", "__init", "/bin/sh"}) {
 		t.Error("expected IsInitProcess=true when argv[1] is __init")
 	}
-	if IsInitProcess([]string{"likedocker", "run", "alpine"}) {
+	if IsInitProcess([]string{"basalt", "run", "alpine"}) {
 		t.Error("expected IsInitProcess=false for normal CLI invocation")
 	}
-	if IsInitProcess([]string{"likedocker"}) {
+	if IsInitProcess([]string{"basalt"}) {
 		t.Error("expected IsInitProcess=false when only one arg")
 	}
 }
@@ -657,7 +657,7 @@ package cmd
 import (
 	"errors"
 
-	"github.com/hejw/likedocker/internal/runtime"
+	"github.com/hejw/basalt/internal/runtime"
 	"github.com/spf13/cobra"
 )
 
@@ -680,7 +680,7 @@ var runCmd = &cobra.Command{
 }
 
 func init() {
-	runCmd.Flags().StringVar(&runHostname, "hostname", "likedocker", "hostname inside the container")
+	runCmd.Flags().StringVar(&runHostname, "hostname", "basalt", "hostname inside the container")
 	rootCmd.AddCommand(runCmd)
 }
 ```
@@ -690,7 +690,7 @@ func init() {
 VM 内执行：
 
 ```bash
-go build -o likedocker . && go test ./... 
+go build -o basalt . && go test ./... 
 ```
 
 Expected: 编译成功；所有单测 PASS（确认导出改名没破坏测试）。
@@ -700,7 +700,7 @@ Expected: 编译成功；所有单测 PASS（确认导出改名没破坏测试�
 VM 内以 root 执行（namespace 操作需要权限）：
 
 ```bash
-sudo ./likedocker run --hostname testbox -- /bin/sh -c 'echo "PID=$$"; hostname'
+sudo ./basalt run --hostname testbox -- /bin/sh -c 'echo "PID=$$"; hostname'
 ```
 
 Expected:
@@ -712,7 +712,7 @@ Expected:
 VM 内以 root 执行：
 
 ```bash
-sudo ./likedocker run -- /bin/sh -c 'ps -e | wc -l; ls /proc | grep -E "^[0-9]+$" | wc -l'
+sudo ./basalt run -- /bin/sh -c 'ps -e | wc -l; ls /proc | grep -E "^[0-9]+$" | wc -l'
 ```
 
 Expected: 进程数很少（个位数），证明挂载了新 /proc、PID namespace 内只能看到容器内进程，而非宿主上的全部进程。
@@ -725,7 +725,7 @@ VM 内执行（不加 sudo 运行容器后，检查 VM 自身 hostname 没变）
 hostname
 ```
 
-Expected: 显示 VM 的原 hostname（如 `lima-likedocker`），**不是** `testbox`，证明 UTS 隔离没有泄漏到宿主。
+Expected: 显示 VM 的原 hostname（如 `lima-basalt`），**不是** `testbox`，证明 UTS 隔离没有泄漏到宿主。
 
 - [ ] **Step 8: 提交**
 

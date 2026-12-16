@@ -9,11 +9,11 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/cgroups"
-	"github.com/hejw/likedocker/internal/core/storage"
-	"github.com/hejw/likedocker/internal/network"
-	"github.com/hejw/likedocker/internal/policy"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/cgroups"
+	"github.com/hejw/basalt/internal/core/storage"
+	"github.com/hejw/basalt/internal/network"
+	"github.com/hejw/basalt/internal/policy"
+	"github.com/hejw/basalt/internal/state"
 )
 
 func TestBuildInitCommandSetsNamespaceFlags(t *testing.T) {
@@ -102,7 +102,7 @@ func TestRunAtRejectsInvalidHostNetAndCapabilityCombinations(t *testing.T) {
 
 // The helper stands in for init in an unprivileged test. Its only input is the readiness pipe.
 func TestStartupChild(t *testing.T) {
-	marker := os.Getenv("TEST_LIKEDOCKER_STARTUP_MARKER")
+	marker := os.Getenv("TEST_BASALT_STARTUP_MARKER")
 	if marker == "" {
 		return
 	}
@@ -129,7 +129,7 @@ func TestStartupRollsBackBeforeRelease(t *testing.T) {
 			var ops startupOps
 			ops.command = func(_ ContainerSpec, _ string, pipe *os.File) *exec.Cmd {
 				child = exec.Command(os.Args[0], "-test.run=^TestStartupChild$")
-				child.Env = append(os.Environ(), "TEST_LIKEDOCKER_STARTUP_MARKER="+marker)
+				child.Env = append(os.Environ(), "TEST_BASALT_STARTUP_MARKER="+marker)
 				child.ExtraFiles = []*os.File{pipe}
 				return child
 			}

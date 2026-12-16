@@ -10,7 +10,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/image"
+	"github.com/hejw/basalt/internal/image"
 )
 
 func TestUsrmergeLinksAndMountPoints(t *testing.T) {

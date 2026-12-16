@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"reflect"
 
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/egress"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/egress"
+	"github.com/hejw/basalt/internal/rpc"
 	"golang.org/x/sys/unix"
 )
 

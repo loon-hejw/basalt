@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/hejw/likedocker/internal/cachemount"
+	"github.com/hejw/basalt/internal/cachemount"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,12 +13,12 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/hejw/likedocker/internal/cgroups"
-	"github.com/hejw/likedocker/internal/core/process"
-	"github.com/hejw/likedocker/internal/core/userns"
-	"github.com/hejw/likedocker/internal/driver/container/isolation"
-	"github.com/hejw/likedocker/internal/policy"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/cgroups"
+	"github.com/hejw/basalt/internal/core/process"
+	"github.com/hejw/basalt/internal/core/userns"
+	"github.com/hejw/basalt/internal/driver/container/isolation"
+	"github.com/hejw/basalt/internal/policy"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 func (m *Manager) toolBin() string { return filepath.Join(m.runtimeDir, "rootfs", "usr", "bin") }
@@ -117,13 +117,13 @@ func (m *Manager) runCommand(ctx context.Context, dir string, t Task, opts execu
 			}
 			c.Env = p.TrustEnv(c.Env, policy.GuestCA)
 		}
-		c.ProxyBinary = filepath.Join(c.BundleRoot, "usr/local/bin/likedocker-proxy")
+		c.ProxyBinary = filepath.Join(c.BundleRoot, "usr/local/bin/basalt-proxy")
 		if m.runtimeDir == "" {
 			exe, err := os.Executable()
 			if err != nil {
 				return rpc.Result{}, err
 			}
-			c.ProxyBinary = filepath.Join(filepath.Dir(exe), "likedocker-proxy")
+			c.ProxyBinary = filepath.Join(filepath.Dir(exe), "basalt-proxy")
 		}
 	default:
 		return rpc.Result{}, fmt.Errorf("unknown network policy %q", t.Network)
@@ -180,14 +180,14 @@ func (m *Manager) probeImageIsolation(ctx context.Context) error {
 }
 
 func quotaRoot() (string, error) {
-	if root := os.Getenv("LIKEDOCKER_CGROUP_ROOT"); root != "" {
+	if root := os.Getenv("BASALT_CGROUP_ROOT"); root != "" {
 		if !filepath.IsAbs(root) {
-			return "", errors.New("LIKEDOCKER_CGROUP_ROOT must be an absolute delegated cgroup v2 directory")
+			return "", errors.New("BASALT_CGROUP_ROOT must be an absolute delegated cgroup v2 directory")
 		}
 		return root, nil
 	}
 	if os.Geteuid() == 0 {
-		return "/sys/fs/cgroup/likedocker", nil
+		return "/sys/fs/cgroup/basalt", nil
 	}
 	data, err := os.ReadFile("/proc/self/cgroup")
 	if err != nil {
@@ -195,7 +195,7 @@ func quotaRoot() (string, error) {
 	}
 	for line := range strings.SplitSeq(string(data), "\n") {
 		if path, ok := strings.CutPrefix(line, "0::"); ok {
-			return filepath.Join("/sys/fs/cgroup", path, "likedocker"), nil
+			return filepath.Join("/sys/fs/cgroup", path, "basalt"), nil
 		}
 	}
 	return "", errors.New("resource limits require a delegated cgroup v2 directory")

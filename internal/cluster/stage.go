@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/safefs"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/core/safefs"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 // A terminal result may be lost after exec. Persist the claim before forwarding

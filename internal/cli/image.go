@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/hejw/likedocker/internal/core/storage"
-	"github.com/hejw/likedocker/internal/driver/local"
-	"github.com/hejw/likedocker/internal/image"
+	"github.com/hejw/basalt/internal/core/storage"
+	"github.com/hejw/basalt/internal/driver/local"
+	"github.com/hejw/basalt/internal/image"
 	"github.com/spf13/cobra"
 )
 
@@ -25,7 +25,7 @@ func openImageStore(root string) (*image.Store, error) {
 		if err != nil {
 			return nil, err
 		}
-		root = filepath.Join(dir, "likedocker")
+		root = filepath.Join(dir, "basalt")
 	}
 	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
 		if err := storage.PrivateStateRoot(root); err != nil {

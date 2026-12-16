@@ -104,8 +104,8 @@ func installDevNodes(devices []*os.File) error {
 }
 
 // maybeMountCgroup2 mounts cgroup2 at /sys/fs/cgroup when the container is
-// privileged (LIKEDOCKER_PRIVILEGED=1) and it is not already mounted. This lets
-// an inner likedocker create cgroups inside an image-based (pivoted) container.
+// privileged (BASALT_PRIVILEGED=1) and it is not already mounted. This lets
+// an inner basalt create cgroups inside an image-based (pivoted) container.
 // Idempotent: a host-rootfs container already inherits the host cgroup2 mount
 // and is skipped.
 func maybeMountCgroup2() error {

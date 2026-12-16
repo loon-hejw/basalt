@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 // Older clients consume an ordinary JSON response for synchronous tools. Only

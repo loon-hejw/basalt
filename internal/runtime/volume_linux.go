@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/hejw/likedocker/internal/state"
-	"github.com/hejw/likedocker/internal/volume"
+	"github.com/hejw/basalt/internal/state"
+	"github.com/hejw/basalt/internal/volume"
 	"golang.org/x/sys/unix"
 )
 

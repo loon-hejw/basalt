@@ -156,7 +156,7 @@ export class Client {
 
   async claimWithInfo(template: string, workspace?: string, key: string = crypto.randomUUID()) {
     const response = await this.send("POST", "/sandboxclaims", { template, workspace_id: workspace }, key);
-    return {task: await response.json() as Task, source: response.headers.get("X-Likedocker-Claim")};
+    return {task: await response.json() as Task, source: response.headers.get("X-Basalt-Claim")};
   }
 
   release(id: string) { return this.request<Task>("DELETE", "/sandboxclaims/" + this.id(id)); }
@@ -272,7 +272,7 @@ export class Client {
   async execStream(id: string, args: string[], onOutput: (channel: "stdout" | "stderr", bytes: Uint8Array) => void, options: number | ExecOptions = 0, signal?: AbortSignal): Promise<ExecResult> {
     if (typeof options === "object") signal = options.signal ?? signal;
     const response = await this.send("POST", this.task(id) + "/call", command(args, options), undefined,
-      signal, "application/vnd.likedocker.exec-ndjson").catch(err => {
+      signal, "application/vnd.basalt.exec-ndjson").catch(err => {
         if (err instanceof APIError) throw err;
         throw new APIError(502, "exec outcome unknown after disconnect", true);
       });

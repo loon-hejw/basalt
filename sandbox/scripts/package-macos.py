@@ -11,7 +11,7 @@ from go_notices import copy_go_notices
 BASE = Path(__file__).resolve().parents[1]
 WORK = BASE / "bin/macos-build"
 STAGE = WORK / "stage"
-NAME = "likedocker-sandbox-darwin-arm64"
+NAME = "basalt-sandbox-darwin-arm64"
 LOCK = BASE / "scripts/macos-sources.lock"
 MACH = {bytes.fromhex(h) for h in ("cffaedfe", "feedfacf", "cafebabe", "bebafeca")}
 
@@ -114,7 +114,7 @@ def package():
         root = Path(tmp) / NAME
         root.mkdir()
         copy_runtime(root / "runtime")
-        packages = ["./cmd/likedocker"]
+        packages = ["./cmd/basalt"]
         env = {**os.environ, "GOOS": "darwin", "GOARCH": "arm64", "CGO_ENABLED": "0"}
         subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-ldflags=-s -w", "-o",
                         str(root) + "/", *packages], cwd=BASE.parent, check=True, env=env)

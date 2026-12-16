@@ -1,6 +1,6 @@
 # go-ci example
 
-A complete CI pipeline for a Go app, run entirely by likedocker: **build → test →
+A complete CI pipeline for a Go app, run entirely by basalt: **build → test →
 container image build** as ordered stages sharing one workspace. The image stage
 uses [kaniko](https://github.com/GoogleContainerTools/kaniko) to build an OCI
 image with no Docker daemon.
@@ -8,9 +8,9 @@ image with no Docker daemon.
 This example exercises the M9 runtime/pipeline features:
 
 - **image ENV/PATH** — the `build`/`test` stages call `go` directly (no full
-  path); the image stage's `ls` works too, because likedocker now applies the
+  path); the image stage's `ls` works too, because basalt now applies the
   image's configured `PATH`.
-- **/dev nodes** — `go build` needs `/dev/null`; likedocker now creates the
+- **/dev nodes** — `go build` needs `/dev/null`; basalt now creates the
   standard device nodes in every container.
 - **Network** — the build runs offline after the toolchain images are pulled. A public registry push uses the workload's filtered HTTP(S) proxy with `--network egress`.
 - **per-stage shell** — kaniko's image has no `/bin/sh`, so the `image` stage
@@ -29,10 +29,10 @@ This example exercises the M9 runtime/pipeline features:
 ```sh
 # In the Lima VM, from the repo root. Pull the toolchain + kaniko images first
 # (add HTTPS_PROXY=... before the command if your registry access needs a proxy):
-sudo likedocker pull golang:alpine
-sudo likedocker pull gcr.io/kaniko-project/executor:debug
+sudo basalt pull golang:alpine
+sudo basalt pull gcr.io/kaniko-project/executor:debug
 
-sudo likedocker pipeline run examples/go-ci/pipeline.yaml
+sudo basalt pipeline run examples/go-ci/pipeline.yaml
 ```
 
 The workspace is seeded from the `context:` directory (`examples/go-ci/` — this
@@ -41,7 +41,7 @@ stage runs. To use a different source directory, pass `--context <dir>` on the
 command line:
 
 ```sh
-sudo likedocker pipeline run examples/go-ci/pipeline.yaml --context /path/to/src
+sudo basalt pipeline run examples/go-ci/pipeline.yaml --context /path/to/src
 ```
 
 Add `--keep-workspace` to retain `app-bin` and `image.tar` under the run's `workspace/` directory.
@@ -55,5 +55,5 @@ The image stage writes `/workspace/image.tar`. With no registry credentials in t
 3. Run the pipeline with filtered outbound HTTP(S) enabled.
 
    ```sh
-   sudo likedocker pipeline run --network egress --context /path/to/private-context /path/to/pipeline.yaml
+   sudo basalt pipeline run --network egress --context /path/to/private-context /path/to/pipeline.yaml
    ```

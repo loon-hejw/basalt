@@ -1,4 +1,4 @@
-"""Exercise Podman and BuildKit with likedocker OCI archive import and export."""
+"""Exercise Podman and BuildKit with basalt OCI archive import and export."""
 import argparse
 import contextlib
 import json
@@ -12,12 +12,12 @@ import uuid
 
 
 def exercise(binary, engines, drivers):
-    with tempfile.TemporaryDirectory(prefix="likedocker-interop-") as tmp, contextlib.ExitStack() as cleanup:
+    with tempfile.TemporaryDirectory(prefix="basalt-interop-") as tmp, contextlib.ExitStack() as cleanup:
         d = Path(tmp)
         ctx = d / "build"
         ctx.mkdir()
         engine = "localhost/lksb-interop-" + uuid.uuid4().hex[:12]
-        env = {**os.environ, "LIKEDOCKER_ROOT": str(d / "state")}
+        env = {**os.environ, "BASALT_ROOT": str(d / "state")}
         def run(*args, capture=False):
             return subprocess.run(args, check=True, env=env, text=True,
                                   stdout=subprocess.PIPE if capture else None).stdout
@@ -60,8 +60,8 @@ def exercise(binary, engines, drivers):
                 (target/"Dockerfile").write_text("FROM upstream AS input\nFROM scratch\nCOPY --from=input /hard /proof\n")
                 output = d / (source+"-result")
                 run("buildctl","build","--frontend","dockerfile.v0","--local","context="+str(target),
-                    "--local","dockerfile="+str(target),"--oci-layout","likedocker="+str(layout),
-                    "--opt","context:upstream=oci-layout://likedocker@"+digest,"--output","type=local,dest="+str(output))
+                    "--local","dockerfile="+str(target),"--oci-layout","basalt="+str(layout),
+                    "--opt","context:upstream=oci-layout://basalt@"+digest,"--output","type=local,dest="+str(output))
                 assert (output/"proof").read_text()=="carried\n"
             print(f"{source} OCI archive passed for {', '.join(drivers)}", flush=True)
 

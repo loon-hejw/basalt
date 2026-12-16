@@ -168,7 +168,7 @@ func TestFailedBatchKeepsBothHeads(t *testing.T) {
 }
 
 func TestMountedCacheCapacity(t *testing.T) {
-	if os.Getenv("LIKEDOCKER_TEST_CACHE_MOUNT") == "" {
+	if os.Getenv("BASALT_TEST_CACHE_MOUNT") == "" {
 		t.Skip("requires a configured host cache filesystem")
 	}
 	const budget = int64(64 << 20)

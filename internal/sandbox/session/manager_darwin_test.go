@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/snapshot"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/snapshot"
 )
 
 func TestMacRequiresItsOwnRuntime(t *testing.T) {

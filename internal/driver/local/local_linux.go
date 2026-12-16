@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/driver/container"
-	"github.com/hejw/likedocker/internal/driver/microvm"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/driver/container"
+	"github.com/hejw/basalt/internal/driver/microvm"
+	"github.com/hejw/basalt/internal/state"
 )
 
 func useSystemStore() bool { return os.Geteuid() == 0 }
@@ -22,7 +22,7 @@ func open(name string, o Options, root string) (driver.Backend, error) {
 	case driver.MicroVM:
 		path := o.VMConfig
 		if path == "" {
-			path = os.Getenv("LIKEDOCKER_VM_CONFIG")
+			path = os.Getenv("BASALT_VM_CONFIG")
 		}
 		return microvm.OpenBackend(path, root, o.Executable)
 	default:

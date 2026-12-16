@@ -17,13 +17,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/storage"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/driver/local"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/sandboxfile"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/driver/local"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/sandboxfile"
 )
 
 type localProjectState struct {
@@ -53,10 +53,10 @@ func detectHostCapabilities() (hasKVM, hasVZ bool) {
 		}
 	}
 	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
-		if os.Getenv("LIKEDOCKER_VM_CONFIG") != "" {
+		if os.Getenv("BASALT_VM_CONFIG") != "" {
 			hasVZ = true
 		} else if dir, err := os.UserConfigDir(); err == nil {
-			if _, err := os.Stat(filepath.Join(dir, "likedocker", "vz.json")); err == nil {
+			if _, err := os.Stat(filepath.Join(dir, "basalt", "vz.json")); err == nil {
 				hasVZ = true
 			}
 		}
@@ -242,9 +242,9 @@ func sandboxBuildTemplate(args []string, streams driver.JobIO) error {
 
 func defaultLocalSocketPath() string {
 	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" && filepath.IsAbs(dir) {
-		return filepath.Join(dir, "likedocker-local.sock")
+		return filepath.Join(dir, "basalt-local.sock")
 	}
-	return filepath.Join("/tmp", "likedocker-local-"+strconv.Itoa(os.Getuid())+".sock")
+	return filepath.Join("/tmp", "basalt-local-"+strconv.Itoa(os.Getuid())+".sock")
 }
 
 // sandboxServeLocal runs a lightweight, zero-DB, zero-TLS HTTP/1.1 v1 bridge
@@ -284,7 +284,7 @@ func sandboxServeLocal(ctx context.Context, driverName string, opts local.Option
 		defer cancel()
 		_ = srv.Shutdown(stop)
 	}()
-	fmt.Fprintf(streams.Stderr, "likedocker local v1 bridge listening on unix://%s (driver=%s)\n", *sock, driverName)
+	fmt.Fprintf(streams.Stderr, "basalt local v1 bridge listening on unix://%s (driver=%s)\n", *sock, driverName)
 	err = srv.Serve(l)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil

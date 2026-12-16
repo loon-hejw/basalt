@@ -1,4 +1,4 @@
-# likedocker Phase 5–6 演进架构与技术设计
+# basalt Phase 5–6 演进架构与技术设计
 
 - **日期**：2026-12-04
 - **架构决策依据**：[ADR-0002：Phase 5–6 演进决策](../adr/0002-phase5-to-phase6-agent-substrate-evolution.md) · [ADR-0001：云原生与 AI 沙箱共同基础底座](../adr/0001-cloud-native-and-ai-sandbox-substrate.md)
@@ -14,8 +14,8 @@
 | 维度 | 当前基线现状 | 关键缺口 | 目标阶段 |
 | :--- | :--- | :--- | :--- |
 | **MicroVM 内存恢复与分支** | `File` 后端 256 MiB 恢复至首条 Python 命令 P50 `1,509.32 ms`（`passed: false`），仅支持单代 `pause/resume` | 未达 `< 150 ms` 门禁；缺少 WarmPool 内存基线、多代命名检查点、`Rewind` 与内存级 `Fork` | **Phase 5.1** |
-| **本地—云端开发体验** | 已有本地 CLI 与远程 HTTPS SDK，但两者配置和调用路径割裂 | 缺少声明式 `Sandboxfile`、`likedocker sandbox up`、SDK 本地直连模式与一站式 MCP Tool Bundle | **Phase 5.2** |
-| **K8s 强隔离运行时** | `containerd-shim-likedocker-v2` 已打通容器路径并预留 `likedocker-microvm-oci` | 缺少实际的 Firecracker Pod VM 二进制（CNI TAP/virtio-net + 多容器 Guest + CSI Block） | **Phase 5.3** |
+| **本地—云端开发体验** | 已有本地 CLI 与远程 HTTPS SDK，但两者配置和调用路径割裂 | 缺少声明式 `Sandboxfile`、`basalt sandbox up`、SDK 本地直连模式与一站式 MCP Tool Bundle | **Phase 5.2** |
+| **K8s 强隔离运行时** | `containerd-shim-basalt-v2` 已打通容器路径并预留 `basalt-microvm-oci` | 缺少实际的 Firecracker Pod VM 二进制（CNI TAP/virtio-net + 多容器 Guest + CSI Block） | **Phase 5.3** |
 | **多模态 Agent 工作负载** | 具备 `procman` 异步进程/PTY 与认证 `preview` 网关 | 缺少官方有状态 Code Interpreter、Browser-Use（CDP）与 Desktop（noVNC）标准套件 | **Phase 6.1** |
 | **嵌套测试栈与大模型卷** | 具备 `LayerProvider`、`lazylayer` 与 `CacheMounts` | 缺少 MicroVM 内安全嵌套子容器（Safe DinD）与多实例共享只读 OCI Image Volumes | **Phase 6.2** |
 | **企业治理与异构硬件** | 具备域名/SNI 出口代理与 `internal/driver/cdi` 解析核心 | 缺少 L7 方法/路径策略与 Vault 动态凭据、容器实机 CDI GPU 挂载与 MicroVM VFIO/TEE 接口 | **Phase 6.3** |
@@ -25,7 +25,7 @@ flowchart TB
   subgraph P5["Phase 5：状态速度 · 同构体验 · K8s 强隔离闭环"]
     T51["5.1 UFFD &lt;150ms + WarmPool 内存基线<br/>Checkpoint / Rewind / Memory Fork"]
     T52["5.2 Sandboxfile + Local-First CLI<br/>统一 Local/Cluster SDK + MCP Bundle"]
-    T53["5.3 likedocker-microvm-oci Pod VM<br/>containerd-shim + CNI + CSI Block"]
+    T53["5.3 basalt-microvm-oci Pod VM<br/>containerd-shim + CNI + CSI Block"]
   end
 
   subgraph P6["Phase 6：多模态套件 · 嵌套容器 · 企业治理"]
@@ -47,11 +47,11 @@ flowchart TB
 ### 2.1 内存快照工程化：UFFD `< 150 ms`、WarmPool 内存基线与 `Checkpoint / Rewind / Memory Fork`
 
 #### 恢复延迟优化（`< 150 ms` 门禁）
-- **热页预取（Working-Set Hinting）**：在 `pause` 阶段记录 Guest 活跃工作集页表索引（`hotpages.bin`，基于 `mincore` 或 UFFD 首次恢复热点页追踪），在 `loadMemory()` 启动 `pageServer`（[uffd_linux.go](../../internal/driver/microvm/uffd_linux.go)）后异步批量 `UFFDIO_COPY` 预填充内核态与 `likedocker-guest` 关键页，减少恢复后前 5 秒同步缺页阻塞。
+- **热页预取（Working-Set Hinting）**：在 `pause` 阶段记录 Guest 活跃工作集页表索引（`hotpages.bin`，基于 `mincore` 或 UFFD 首次恢复热点页追踪），在 `loadMemory()` 启动 `pageServer`（[uffd_linux.go](../../internal/driver/microvm/uffd_linux.go)）后异步批量 `UFFDIO_COPY` 预填充内核态与 `basalt-guest` 关键页，减少恢复后前 5 秒同步缺页阻塞。
 - **本地 NVMe 只读缓存钉选**：强化 `JailBase/.checkpoints/<id>/<gen>` 的本地缓存命中与 SHA-256 校验（[snapshot_linux.go](../../internal/driver/microvm/snapshot_linux.go)），避免同节点恢复走 NFS 远程读取 `memory`/`state`。
 - **WarmPool 内存基线（`snapshot_memory: true`）**：
   - 在 `SandboxTemplate`（[pool.go](../../internal/cluster/pool.go)）新增 `snapshot_memory: bool`；
-  - 模板发布或预热时在中性租户 `@likedocker-warm-pool` 下创建无密钥、无租户数据的通用内存基线快照；
+  - 模板发布或预热时在中性租户 `@basalt-warm-pool` 下创建无密钥、无租户数据的通用内存基线快照；
   - `POST /v1/sandboxclaims` 认领时，直接从该内存基线通过 UFFD 恢复，并在暴露 `tools.sock` 之前强制执行 `OpPostRestore`（注入 256-bit 新熵 `RNDADDENTROPY` + `RNDRESEEDCRNG` + 校时 + 全新临时 CA + 挂载租户 Workspace）。
 
 #### 多代命名检查点、`Rewind` 与内存级 `Fork`
@@ -86,31 +86,31 @@ flowchart TB
     - { tool: pip, mode: readonly, lockfile: requirements.txt }
   preview_ports: [3000, 8080]
   ```
-- 提供两个零差异转换函数：`ToDriverSpec()`（供本地 `likedocker sandbox up` 直接驱动本机后端）与 `ToClusterTemplate()`（供 `likedocker sandbox build-template` 推送至集群控制面或生成 K8s `SandboxTemplate` YAML）。
+- 提供两个零差异转换函数：`ToDriverSpec()`（供本地 `basalt sandbox up` 直接驱动本机后端）与 `ToClusterTemplate()`（供 `basalt sandbox build-template` 推送至集群控制面或生成 K8s `SandboxTemplate` YAML）。
 
 #### 本地直连 CLI 与统一 SDK 传输层
-- **CLI**：新增 `likedocker sandbox up [Sandboxfile]`、`down`、`status`、`build-template`，本机按目录项目哈希管理本地沙箱生命周期，无需启动 PostgreSQL 或配置 TLS 证书。
-- **Python & TypeScript SDK**：抽象 `Transport` 接口，新增 `LocalTransport`（通过本地 `likedocker` 二进制的私有 Unix socket 或 JSON-RPC stdio 桥接），支持 `Client.local(driver="auto")` / `LIKEDOCKER_SERVER=local://` 与现有 `https://` 远程控制面**100% 相同的方法签名与返回结构**。
-- **MCP Tool Bundle**：在既有 MCP Server 上提供 `likedocker sandbox mcp --from Sandboxfile` 一键启动命令，按最小权限集暴露 `exec`、`process_*`、`fs_*`、`preview`、`checkpoint`、`rewind`、`fork` 工具集与 `sandbox://` 资源，开箱接入 Claude Code、Cursor 与自研 Agent。
+- **CLI**：新增 `basalt sandbox up [Sandboxfile]`、`down`、`status`、`build-template`，本机按目录项目哈希管理本地沙箱生命周期，无需启动 PostgreSQL 或配置 TLS 证书。
+- **Python & TypeScript SDK**：抽象 `Transport` 接口，新增 `LocalTransport`（通过本地 `basalt` 二进制的私有 Unix socket 或 JSON-RPC stdio 桥接），支持 `Client.local(driver="auto")` / `BASALT_SERVER=local://` 与现有 `https://` 远程控制面**100% 相同的方法签名与返回结构**。
+- **MCP Tool Bundle**：在既有 MCP Server 上提供 `basalt sandbox mcp --from Sandboxfile` 一键启动命令，按最小权限集暴露 `exec`、`process_*`、`fs_*`、`preview`、`checkpoint`、`rewind`、`fork` 工具集与 `sandbox://` 资源，开箱接入 Claude Code、Cursor 与自研 Agent。
 
 ---
 
-### 2.3 `likedocker-microvm-oci` Pod VM 与 K8s 双 `RuntimeClass` 闭环
+### 2.3 `basalt-microvm-oci` Pod VM 与 K8s 双 `RuntimeClass` 闭环
 
 #### 架构边界
-- 新增 Linux 专用入口 **`cmd/likedocker-microvm-oci/`**（或独立子包供 `cmd/containerd-shim-likedocker-v2` 调用，通过 `Makefile` `build-linux` 与 `containerd-shim` 一并构建），将 Kubernetes Pod 生命周期映射为“**一 Pod 一 Firecracker MicroVM，VM 内托管多容器工作负载组**”。
+- 新增 Linux 专用入口 **`cmd/basalt-microvm-oci/`**（或独立子包供 `cmd/containerd-shim-basalt-v2` 调用，通过 `Makefile` `build-linux` 与 `containerd-shim` 一并构建），将 Kubernetes Pod 生命周期映射为“**一 Pod 一 Firecracker MicroVM，VM 内托管多容器工作负载组**”。
 - 复用 `internal/ocispec` 的 fail-closed `config.json` 校验与 `internal/driver/microvm` 的 Jailer/Firecracker 生命周期原语，**不向共享运行时引入 `containerd` 或 `k8s.io` 依赖**。
 
 #### 关键子系统映射
 1. **CRI PodSandbox 与多容器组**：
-   - 收到 `io.kubernetes.cri.container-type=sandbox` 的 `create` 请求时启动 Firecracker Pod VM 与 `likedocker-guest`；
-   - 收到同 Pod 内 `container` 请求时，通过 Pod VM 的 vsock 控制面在 `likedocker-guest` 内创建独立子 cgroup v2、独立 mount/pid/uts 命名空间与只读/可写 rootfs，共享同一 Pod 网络命名空间与 IPC。
+   - 收到 `io.kubernetes.cri.container-type=sandbox` 的 `create` 请求时启动 Firecracker Pod VM 与 `basalt-guest`；
+   - 收到同 Pod 内 `container` 请求时，通过 Pod VM 的 vsock 控制面在 `basalt-guest` 内创建独立子 cgroup v2、独立 mount/pid/uts 命名空间与只读/可写 rootfs，共享同一 Pod 网络命名空间与 IPC。
 2. **CNI 网络桥接（TAP + `virtio-net`）**：
    - 在 containerd 预先创建好的 Pod netns（`/proc/<pid>/ns/net` 或 `/var/run/netns/...`）内创建 TAP 设备并通过 `tc` / 轻量 L2 桥接或 MACVTAP 接入 CNI veth，将 TAP fd 传入 Firecracker `virtio-net`，自动同步 Pod IP、默认路由与 `/etc/resolv.conf`，实现与现有 Calico/Cilium/Flannel CNI 零侵入兼容。
 3. **CSI 存储映射**：
-   - `volumeMode: Block` 的 PVC（已由 [cmd/likedocker-k8s-controller/main.go](../../cmd/likedocker-k8s-controller/main.go) 强制校验）直接以 `virtio-blk` 挂载入 Pod VM；
+   - `volumeMode: Block` 的 PVC（已由 [cmd/basalt-k8s-controller/main.go](../../cmd/basalt-k8s-controller/main.go) 强制校验）直接以 `virtio-blk` 挂载入 Pod VM；
    - `emptyDir` 与 `projected`（ConfigMap/Secret）通过受限只读镜像盘或 vsock 同步挂载至目标容器路径，严禁 `hostPath`。
-4. **注解与策略贯通**：读取 `cmd/likedocker-k8s-controller` 校验透传的 `likedocker.io/policy`、`likedocker.io/cache-mounts`、`likedocker.io/preview-ports` 注解，使 K8s Pod 与独立控制面具备一致的默认断网和出口白名单治理。
+4. **注解与策略贯通**：读取 `cmd/basalt-k8s-controller` 校验透传的 `basalt.io/policy`、`basalt.io/cache-mounts`、`basalt.io/preview-ports` 注解，使 K8s Pod 与独立控制面具备一致的默认断网和出口白名单治理。
 
 ---
 
@@ -118,7 +118,7 @@ flowchart TB
 
 ### 3.1 多模态沙箱套件（模板 + 协议网关，内核零污染）
 
-所有多模态能力均位于 `templates/` 与可选协议适配层，**严禁向 `internal/core/*`、`internal/driver/*` 或 `cmd/likedocker-guest` 引入任何浏览器、GUI 或语言运行时依赖**：
+所有多模态能力均位于 `templates/` 与可选协议适配层，**严禁向 `internal/core/*`、`internal/driver/*` 或 `cmd/basalt-guest` 引入任何浏览器、GUI 或语言运行时依赖**：
 
 1. **Stateful Code Interpreter（`templates/code-interpreter/`）**：
    - 基于标准 Python/Node OCI 镜像内置轻量常驻执行内核（REPL daemon），由现有 `internal/procman` 启动并保活；
@@ -134,7 +134,7 @@ flowchart TB
 ### 3.2 MicroVM 内受控容器（Safe DinD）与 OCI Image Volumes
 
 #### Safe DinD（MicroVM 内运行受控子容器）
-- 利用 `likedocker` 自带纯 Go 容器运行时的优势，在 Firecracker / macOS `Go vz` 模板镜像中预置静态编译的 `likedocker`（Linux arm64/amd64），使 Agent 能够在 MicroVM 内部通过 `likedocker run` / `likedocker pipeline run` 安全拉起 PostgreSQL、Redis、MinIO 等集成测试依赖。
+- 利用 `basalt` 自带纯 Go 容器运行时的优势，在 Firecracker / macOS `Go vz` 模板镜像中预置静态编译的 `basalt`（Linux arm64/amd64），使 Agent 能够在 MicroVM 内部通过 `basalt run` / `basalt pipeline run` 安全拉起 PostgreSQL、Redis、MinIO 等集成测试依赖。
 - **安全边界**：完全不暴露宿主机任何 socket 或特权；子容器嵌套在 MicroVM 独立 Guest 内核之内，所有外网拉取与出向请求仍经过宿主 `egress` 代理，磁盘受 MicroVM 根盘容量与 XFS/ext4 上限硬约束。
 
 #### 只读 OCI Image Volumes（基于 `LayerProvider`）
@@ -161,6 +161,6 @@ flowchart TB
 
 - **持续扩展 [tests/depguard_test.go](../../tests/depguard_test.go)**：
   - `internal/sandboxfile/...` 必须纳入 `TestSharedRuntimeDependencyBoundaries`，严禁依赖 `internal/cluster`、`k8s.io/*`、`containerd`、`otel`、`vz`；
-  - `cmd/likedocker-microvm-oci`（Linux）严禁依赖 `k8s.io/*`、`sigs.k8s.io/controller-runtime`、`github.com/lib/pq`、`github.com/Code-Hex/vz`；
-  - `cmd/likedocker-guest` 与 `cmd/likedocker-proxy` 继续严禁引入 `otel`、浏览器/GUI 或任何重量级第三方 SDK。
+  - `cmd/basalt-microvm-oci`（Linux）严禁依赖 `k8s.io/*`、`sigs.k8s.io/controller-runtime`、`github.com/lib/pq`、`github.com/Code-Hex/vz`；
+  - `cmd/basalt-guest` 与 `cmd/basalt-proxy` 继续严禁引入 `otel`、浏览器/GUI 或任何重量级第三方 SDK。
 - **向后兼容**：所有 Phase 5–6 新增 API 字段（`snapshot_memory`、`from_checkpoint`、`image_volumes`、`http_rules`）均保持可选默认值，不破坏既有 Phase 1–4 OpenAPI v1 客户端、Python/TS SDK 及离线发行包。

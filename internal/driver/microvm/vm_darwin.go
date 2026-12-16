@@ -19,16 +19,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/netutil"
-	"github.com/hejw/likedocker/internal/core/storage"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/egress"
-	"github.com/hejw/likedocker/internal/image"
-	"github.com/hejw/likedocker/internal/image/ext4"
-	"github.com/hejw/likedocker/internal/registry"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/netutil"
+	"github.com/hejw/basalt/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/egress"
+	"github.com/hejw/basalt/internal/image"
+	"github.com/hejw/basalt/internal/image/ext4"
+	"github.com/hejw/basalt/internal/registry"
+	"github.com/hejw/basalt/internal/rpc"
 	"golang.org/x/sys/unix"
 )
 
@@ -52,14 +52,14 @@ type vzTask struct {
 
 func OpenVZ(config, root, exe string) (*VZBackend, error) {
 	if config == "" {
-		config = os.Getenv("LIKEDOCKER_VM_CONFIG")
+		config = os.Getenv("BASALT_VM_CONFIG")
 	}
 	if config == "" {
 		dir, err := os.UserConfigDir()
 		if err != nil {
 			return nil, err
 		}
-		config = filepath.Join(dir, "likedocker", "vz.json")
+		config = filepath.Join(dir, "basalt", "vz.json")
 	}
 	var c VZConfig
 	if err := storage.ReadJSON(config, &c); err != nil {
@@ -76,7 +76,7 @@ func OpenVZ(config, root, exe string) (*VZBackend, error) {
 				return nil, err
 			}
 		}
-		c.Helper = filepath.Join(filepath.Dir(exe), "likedocker-vz-helper")
+		c.Helper = filepath.Join(filepath.Dir(exe), "basalt-vz-helper")
 	}
 	if !filepath.IsAbs(c.Helper) || !filepath.IsAbs(root) {
 		return nil, errors.New("VZ helper and state root must be absolute")
@@ -230,7 +230,7 @@ func (b *VZBackend) Create(ctx context.Context, s driver.Spec) (driver.Instance,
 			mounts = append(mounts, s.WorkingDir)
 		}
 		if s.Policy != nil && len(s.Policy.Secrets) > 0 {
-			mounts = append(mounts, "/run/likedocker-trust")
+			mounts = append(mounts, "/run/basalt-trust")
 		}
 		src, err := ext4.Materialize(ctx, b.images, m, b.config.Version, mounts...)
 		if err != nil {
@@ -251,7 +251,7 @@ func (b *VZBackend) Create(ctx context.Context, s driver.Spec) (driver.Instance,
 	return v, os.Rename(dir, b.dir(s.ID))
 }
 func vzSockets(key string) (string, error) {
-	base := filepath.Join("/tmp", "likedocker-vz-"+strconv.Itoa(os.Geteuid()))
+	base := filepath.Join("/tmp", "basalt-vz-"+strconv.Itoa(os.Geteuid()))
 	if err := storage.PrivateDirectory(base); err != nil {
 		return "", err
 	}
@@ -551,18 +551,18 @@ func SuperviseVZ(config, root, key, sockets string, ready *os.File, launch func(
 		}
 	}()
 	spec := t.Instance.Spec
-	boot := VZBoot{b.config.Kernel, "console=hvc0 root=/dev/vda rw rootwait reboot=k panic=1 init=/usr/local/bin/likedocker-guest random.trust_cpu=on", int(spec.CPUs), spec.MemoryMiB, []string{disk.Name()}}
+	boot := VZBoot{b.config.Kernel, "console=hvc0 root=/dev/vda rw rootwait reboot=k panic=1 init=/usr/local/bin/basalt-guest random.trust_cpu=on", int(spec.CPUs), spec.MemoryMiB, []string{disk.Name()}}
 	if t.ImageDisk != "" {
 		boot.Disks = append(boot.Disks, filepath.Join(dir, t.ImageDisk))
 	}
 	if spec.WritableRoot {
-		boot.Args += " likedocker.writable-root=1"
+		boot.Args += " basalt.writable-root=1"
 	}
 	if spec.AllowPackageInstall {
-		boot.Args += " likedocker.package-install=1"
+		boot.Args += " basalt.package-install=1"
 	}
 	if spec.Network == driver.NetEgress {
-		boot.Args += " likedocker.egress=1"
+		boot.Args += " basalt.egress=1"
 	}
 	vm, err := launch(boot)
 	if err != nil {

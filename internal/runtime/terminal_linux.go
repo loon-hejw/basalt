@@ -7,8 +7,8 @@ import (
 	"os/signal"
 	"time"
 
-	"github.com/hejw/likedocker/internal/procman"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/procman"
+	"github.com/hejw/basalt/internal/state"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )

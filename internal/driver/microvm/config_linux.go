@@ -12,10 +12,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/hejw/likedocker/internal/snapshot"
+	"github.com/hejw/basalt/internal/snapshot"
 )
 
-const ConfigPath = "/etc/likedocker-sandbox/config.json"
+const ConfigPath = "/etc/basalt-sandbox/config.json"
 
 type Profile struct {
 	WorkspaceStorage *snapshot.Profile `json:"workspace_storage,omitempty"`
@@ -68,7 +68,7 @@ func LoadConfigAt(path string, launch func(string, string, int, ...string) error
 		return c, errors.New("unsupported guest_console")
 	}
 	if c.CacheRoot == "" {
-		c.CacheRoot = "/var/lib/likedocker/dependency-caches"
+		c.CacheRoot = "/var/lib/basalt/dependency-caches"
 	}
 	if !filepath.IsAbs(c.CacheRoot) {
 		return c, errors.New("cache_root must be absolute")

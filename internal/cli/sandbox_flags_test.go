@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/driver/local"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/driver/local"
 )
 
 func TestSandboxFlagsBeforeOpeningBackend(t *testing.T) {

@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/hejw/likedocker/internal/auth"
+	"github.com/hejw/basalt/internal/auth"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hejw/likedocker/internal/policy"
+	"github.com/hejw/basalt/internal/policy"
 )
 
 var errL7Denied = errors.New("request denied by L7 egress policy")

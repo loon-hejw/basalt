@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 )
 
-var pilotEnabled = os.Getenv("LIKEDOCKER_PILOT_METRICS") == "1"
+var pilotEnabled = os.Getenv("BASALT_PILOT_METRICS") == "1"
 var activeReconciles atomic.Int64
 
 var totalReconciles atomic.Uint64

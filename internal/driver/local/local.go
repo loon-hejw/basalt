@@ -6,9 +6,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/hejw/likedocker/internal/core/storage"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/sandbox/session"
+	"github.com/hejw/basalt/internal/core/storage"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/sandbox/session"
 )
 
 type Options struct{ StateRoot, Bundle, VMConfig, Executable, SessionDir string }
@@ -20,9 +20,9 @@ func (o Options) Root() (string, error) {
 		}
 		return o.StateRoot, nil
 	}
-	if configured := os.Getenv("LIKEDOCKER_ROOT"); configured != "" {
+	if configured := os.Getenv("BASALT_ROOT"); configured != "" {
 		if !filepath.IsAbs(configured) {
-			return "", errors.New("LIKEDOCKER_ROOT must be absolute")
+			return "", errors.New("BASALT_ROOT must be absolute")
 		}
 		return configured, nil
 	}
@@ -42,7 +42,7 @@ func (o Options) Root() (string, error) {
 func (o Options) bundlePath() (string, error) {
 	bundle := o.Bundle
 	if bundle == "" {
-		bundle = os.Getenv("LIKEDOCKER_BUNDLE")
+		bundle = os.Getenv("BASALT_BUNDLE")
 	}
 	if bundle != "" {
 		return bundle, nil

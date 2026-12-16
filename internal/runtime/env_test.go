@@ -39,11 +39,11 @@ func TestMergeEnvPrecedence(t *testing.T) {
 }
 
 func TestMergeEnvStripsInternalVars(t *testing.T) {
-	host := []string{"PATH=/usr/bin", "LIKEDOCKER_ROOTFS=/x", "LIKEDOCKER_IMAGE_ENV=[]", "FOO=bar"}
+	host := []string{"PATH=/usr/bin", "BASALT_ROOTFS=/x", "BASALT_IMAGE_ENV=[]", "FOO=bar"}
 	got := mergeEnv(host)
 	for _, kv := range got {
-		if strings.HasPrefix(kv, "LIKEDOCKER_") {
-			t.Errorf("LIKEDOCKER_ var leaked: %q", kv)
+		if strings.HasPrefix(kv, "BASALT_") {
+			t.Errorf("BASALT_ var leaked: %q", kv)
 		}
 	}
 	if _, ok := envVal(got, "FOO"); !ok {

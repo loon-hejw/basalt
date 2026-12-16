@@ -2,8 +2,8 @@ package cli
 
 import (
 	"errors"
-	"github.com/hejw/likedocker/internal/ocispec"
-	ctr "github.com/hejw/likedocker/internal/runtime"
+	"github.com/hejw/basalt/internal/ocispec"
+	ctr "github.com/hejw/basalt/internal/runtime"
 	"github.com/spf13/cobra"
 	"os"
 )

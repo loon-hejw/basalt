@@ -1,15 +1,15 @@
-# likedocker CI example: build + test a Go app, build a container image with
+# basalt CI example: build + test a Go app, build a container image with
 # kaniko, then push it to a registry — all as ordered pipeline stages sharing
 # one workspace.
 #
 # To build locally, pull the toolchain images and run with the default network:
-#   sudo likedocker pull golang:alpine
-#   sudo likedocker pull gcr.io/kaniko-project/executor:debug
-#   sudo likedocker pipeline run examples/go-ci/pipeline.yaml
+#   sudo basalt pull golang:alpine
+#   sudo basalt pull gcr.io/kaniko-project/executor:debug
+#   sudo basalt pipeline run examples/go-ci/pipeline.yaml
 #
 # To enable the optional push, configure its destination and supply a Docker
 # config in a private copy of the context. The README describes the setup.
-#   sudo likedocker pipeline run --network egress --context /path/to/private-context examples/go-ci/pipeline.yaml
+#   sudo basalt pipeline run --network egress --context /path/to/private-context examples/go-ci/pipeline.yaml
 #
 # The workspace is seeded from `context:` (this directory), so app/ and
 # Dockerfile are present without any scaffold step. Override the source dir

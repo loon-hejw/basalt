@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 func TestWritableImagePlacementRequiresMatchingCapabilities(t *testing.T) {

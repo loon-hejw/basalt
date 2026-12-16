@@ -4,8 +4,8 @@ import (
 	"context"
 	"io"
 
-	"github.com/hejw/likedocker/internal/image"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/image"
+	"github.com/hejw/basalt/internal/workspace"
 )
 
 func (b *Backend) pinFork(ids []string) (io.Closer, error) {

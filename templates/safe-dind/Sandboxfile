@@ -1,6 +1,6 @@
 version: 1
 name: safe-dind
-image: ghcr.io/likedocker/safe-dind:latest
+image: ghcr.io/basalt/safe-dind:latest
 driver: microvm
 writable_root: true
 working_dir: /workspace

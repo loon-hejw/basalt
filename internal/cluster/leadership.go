@@ -78,7 +78,7 @@ func (l *leadership) handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		term := l.term.Load()
 		if term == nil || (*term).Err() != nil {
-			w.Header().Set("X-Likedocker-Role", "standby")
+			w.Header().Set("X-Basalt-Role", "standby")
 			if r.URL.Path == "/healthz" {
 				next.ServeHTTP(w, r)
 				return
@@ -87,7 +87,7 @@ func (l *leadership) handler(next http.Handler) http.Handler {
 			http.Error(w, "standby", http.StatusServiceUnavailable)
 			return
 		}
-		w.Header().Set("X-Likedocker-Role", "active")
+		w.Header().Set("X-Basalt-Role", "active")
 		ctx, cancel := context.WithCancel(r.Context())
 		stop := context.AfterFunc(*term, cancel)
 		defer stop()

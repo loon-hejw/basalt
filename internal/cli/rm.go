@@ -3,8 +3,8 @@ package cli
 import (
 	"fmt"
 
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/driver/local"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/driver/local"
 	"github.com/spf13/cobra"
 )
 

@@ -14,16 +14,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
-	taskid "github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/netutil"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/driver/cdi"
-	"github.com/hejw/likedocker/internal/driver/local"
-	"github.com/hejw/likedocker/internal/driver/microvm"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/core/filetree"
+	taskid "github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/netutil"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/driver/cdi"
+	"github.com/hejw/basalt/internal/driver/local"
+	"github.com/hejw/basalt/internal/driver/microvm"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/workspace"
 	"golang.org/x/sys/unix"
 )
 
@@ -50,7 +50,7 @@ func defaultDrivers(cfg WorkerConfig) []string {
 	if os.Geteuid() == 0 && microvm.KVM() == nil {
 		path := cfg.VMConfig
 		if path == "" {
-			path = os.Getenv("LIKEDOCKER_VM_CONFIG")
+			path = os.Getenv("BASALT_VM_CONFIG")
 		}
 		if path == "" {
 			path = microvm.ConfigPath

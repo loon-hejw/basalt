@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/image"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/image"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 type member struct {

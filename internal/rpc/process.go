@@ -5,8 +5,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/procman"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/procman"
 )
 
 const (

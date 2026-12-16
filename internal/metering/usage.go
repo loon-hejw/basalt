@@ -25,7 +25,7 @@ CREATE OR REPLACE TRIGGER usage_no_truncate BEFORE TRUNCATE ON lksb_usage_events
 CREATE OR REPLACE FUNCTION lksb_usage_transition() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE event text; running boolean; held boolean; prev_event text;
 BEGIN
- IF NEW.tenant='@likedocker-warm-pool' OR (OLD.state=NEW.state AND OLD.tenant=NEW.tenant) THEN RETURN NULL; END IF;
+ IF NEW.tenant='@basalt-warm-pool' OR (OLD.state=NEW.state AND OLD.tenant=NEW.tenant) THEN RETURN NULL; END IF;
  SELECT event_type INTO prev_event FROM lksb_usage_events
   WHERE tenant=NEW.tenant AND owner=NEW.owner AND sandbox_id=NEW.id ORDER BY seq DESC LIMIT 1;
  CASE

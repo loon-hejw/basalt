@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hejw/likedocker/internal/policy"
-	"github.com/hejw/likedocker/internal/preview"
+	"github.com/hejw/basalt/internal/policy"
+	"github.com/hejw/basalt/internal/preview"
 )
 
 const previewID = "aaaaaaaaaaaabbbbbbbbbbbb"
@@ -70,7 +70,7 @@ func previewFixture(t *testing.T, port string) (*server, *previewStore) {
 		cfg.Credentials[hex.EncodeToString(h[:])] = Principal{Tenant: pair[0], Owner: pair[1], Permissions: []string{permissionExecute, permissionManage}}
 	}
 	app := previewTransport(func(r *http.Request) (*http.Response, error) {
-		for _, name := range []string{"Authorization", preview.TenantHeader, preview.OwnerHeader, preview.PathHeader, "X-Likedocker-Owner", "X-Forwarded-Host"} {
+		for _, name := range []string{"Authorization", preview.TenantHeader, preview.OwnerHeader, preview.PathHeader, "X-Basalt-Owner", "X-Forwarded-Host"} {
 			if r.Header.Get(name) != "" {
 				t.Errorf("app received control header %s", name)
 			}
@@ -79,7 +79,7 @@ func previewFixture(t *testing.T, port string) (*server, *previewStore) {
 			t.Errorf("invalid app cookie or host")
 		}
 		w := httptest.NewRecorder()
-		w.Header().Set("X-Likedocker-Owner", "from-app")
+		w.Header().Set("X-Basalt-Owner", "from-app")
 		w.Header().Add("Set-Cookie", "app=ok; Domain=apps.preview.test; Path=/")
 		w.Header().Add("Set-Cookie", preview.CookiePrefix+"Session=forged; Secure; Path=/")
 		if r.URL.Path == "/asset.js" {
@@ -147,9 +147,9 @@ func TestPreviewBrowserGrant(t *testing.T) {
 	// Existing deployments can authenticate this request at their mTLS gateway.
 	proxyRequest := httptest.NewRequest("GET", login, nil)
 	proxyRequest.TLS.VerifiedChains = [][]*x509.Certificate{{{DNSNames: []string{"identity.test"}}}}
-	proxyRequest.Header.Set("X-Likedocker-Tenant", "red")
-	proxyRequest.Header.Set("X-Likedocker-Owner", "alice")
-	proxyRequest.Header.Set("X-Likedocker-Permissions", permissionExecute)
+	proxyRequest.Header.Set("X-Basalt-Tenant", "red")
+	proxyRequest.Header.Set("X-Basalt-Owner", "alice")
+	proxyRequest.Header.Set("X-Basalt-Permissions", permissionExecute)
 	do(proxyRequest, 303)
 	do(httptest.NewRequest("GET", login, nil), 200)
 	post := httptest.NewRequest("POST", login, strings.NewReader("token=red-alice"))
@@ -171,11 +171,11 @@ func TestPreviewBrowserGrant(t *testing.T) {
 		r := httptest.NewRequest(method, app+path, nil)
 		r.AddCookie(sessionCookie)
 		r.Header.Set("Authorization", "Bearer ignored")
-		r.Header.Set("X-Likedocker-Owner", "ignored")
+		r.Header.Set("X-Basalt-Owner", "ignored")
 		return r
 	}
 	w = do(request("GET", "/asset.js?v=1"), 200)
-	if cookies := w.Result().Cookies(); len(cookies) != 1 || cookies[0].Name != "app" || cookies[0].Domain != "" || w.Header().Get("X-Likedocker-Owner") != "" {
+	if cookies := w.Result().Cookies(); len(cookies) != 1 || cookies[0].Name != "app" || cookies[0].Domain != "" || w.Header().Get("X-Basalt-Owner") != "" {
 		t.Fatal("untrusted app response headers")
 	}
 	do(request("POST", "/"), 403)
@@ -199,9 +199,9 @@ func TestPreviewBrowserGrant(t *testing.T) {
 }
 
 func TestPreviewChromium(t *testing.T) {
-	python := os.Getenv("LIKEDOCKER_PREVIEW_BROWSER")
+	python := os.Getenv("BASALT_PREVIEW_BROWSER")
 	if python == "" {
-		t.Skip("set LIKEDOCKER_PREVIEW_BROWSER to a Python interpreter with Playwright Chromium installed")
+		t.Skip("set BASALT_PREVIEW_BROWSER to a Python interpreter with Playwright Chromium installed")
 	}
 	ts := httptest.NewUnstartedServer(nil)
 	defer ts.Close()

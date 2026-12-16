@@ -13,16 +13,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hejw/likedocker/internal/cachemount"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/driver/local"
-	"github.com/hejw/likedocker/internal/policyfile"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/cachemount"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/driver/local"
+	"github.com/hejw/basalt/internal/policyfile"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/workspace"
 )
 
 const workspaceCommands = "workspace save|sync ID [--revision REV --resolve PATH ...]"
-const driverUsage = "likedocker sandbox [--driver container|microvm|native] create|run [--image REF | --template NAME] [--storage PROFILE] [--network none|egress] [--policy FILE] [-- COMMAND ...]\nup|down|status|build-template [Sandboxfile] | serve-local [--socket PATH] | mcp [--from Sandboxfile | ID]\nlist | inspect ID | fork [--count N] ID | merge CHILD | start|stop|sync ID | rm [-f] ID | exec ID -- COMMAND | install ID PACKAGE... | put|get | workspace save|sync | doctor\nlikedocker sandbox --server HTTPS_URL [--ca FILE] claim|release|fork|merge|ps|logs|preview|pause|resume|checkpoint|checkpoints|rewind|usage"
+const driverUsage = "basalt sandbox [--driver container|microvm|native] create|run [--image REF | --template NAME] [--storage PROFILE] [--network none|egress] [--policy FILE] [-- COMMAND ...]\nup|down|status|build-template [Sandboxfile] | serve-local [--socket PATH] | mcp [--from Sandboxfile | ID]\nlist | inspect ID | fork [--count N] ID | merge CHILD | start|stop|sync ID | rm [-f] ID | exec ID -- COMMAND | install ID PACKAGE... | put|get | workspace save|sync | doctor\nbasalt sandbox --server HTTPS_URL [--ca FILE] claim|release|fork|merge|ps|logs|preview|pause|resume|checkpoint|checkpoints|rewind|usage"
 
 func sandboxDispatch(ctx context.Context, args []string, opts local.Options, streams driver.JobIO) error {
 	if handled, err := remoteSandbox(ctx, args, streams); handled {

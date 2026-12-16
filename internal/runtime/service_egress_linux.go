@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hejw/likedocker/internal/egress"
-	"github.com/hejw/likedocker/internal/policy"
+	"github.com/hejw/basalt/internal/egress"
+	"github.com/hejw/basalt/internal/policy"
 	"golang.org/x/sys/unix"
 )
 
@@ -22,7 +22,7 @@ const (
 	ServiceProxyCommand = "__service_egress"
 	serviceProxyAddress = "127.0.0.1:3128"
 	serviceProxyURL     = "http://" + serviceProxyAddress
-	serviceCAFile       = "/dev/likedocker-service-ca.pem"
+	serviceCAFile       = "/dev/basalt-service-ca.pem"
 )
 
 type proxyReady struct {
@@ -51,8 +51,8 @@ func startServiceEgress(spec ContainerSpec, pid int) ([]byte, error) {
 	defer ready.Close()
 	data, _ := json.Marshal(spec.Policy)
 	cmd := exec.Command("/proc/self/exe", ServiceProxyCommand)
-	cmd.Env = []string{envServicePolicy + "=" + string(data), "LIKEDOCKER_PROXY_TENANT=" + spec.Tenant,
-		"LIKEDOCKER_PROXY_OWNER=" + spec.Owner, "LIKEDOCKER_CREDENTIALS=" + os.Getenv("LIKEDOCKER_CREDENTIALS")}
+	cmd.Env = []string{envServicePolicy + "=" + string(data), "BASALT_PROXY_TENANT=" + spec.Tenant,
+		"BASALT_PROXY_OWNER=" + spec.Owner, "BASALT_CREDENTIALS=" + os.Getenv("BASALT_CREDENTIALS")}
 	cmd.ExtraFiles = []*os.File{ns, supervisor, reply}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	err = cmd.Start()
@@ -88,7 +88,7 @@ func ServeServiceProxy() error {
 	var ca []byte
 	err := json.Unmarshal([]byte(os.Getenv(envServicePolicy)), &restriction)
 	if err == nil {
-		ca, err = p.Configure(&restriction, os.Getenv("LIKEDOCKER_PROXY_TENANT"), os.Getenv("LIKEDOCKER_PROXY_OWNER"))
+		ca, err = p.Configure(&restriction, os.Getenv("BASALT_PROXY_TENANT"), os.Getenv("BASALT_PROXY_OWNER"))
 	}
 	if err == nil && len(ca) > 0 {
 		ca, err = policy.TrustBundle(ca)

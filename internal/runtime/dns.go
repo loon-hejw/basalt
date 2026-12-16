@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/hejw/likedocker/internal/core/safefs"
+	"github.com/hejw/basalt/internal/core/safefs"
 )
 
 // effectiveNameservers returns the host's reachable upstream DNS servers for the

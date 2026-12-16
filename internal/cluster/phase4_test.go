@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/metering"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/metering"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 func TestWorkerJobReceiptSurvivesControllerLoss(t *testing.T) {

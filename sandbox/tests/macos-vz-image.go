@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/hejw/likedocker/internal/image"
-	"github.com/hejw/likedocker/internal/image/ext4"
+	"github.com/hejw/basalt/internal/image"
+	"github.com/hejw/basalt/internal/image/ext4"
 )
 
 func prepare(args []string) (string, error) {

@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/runtime"
+	"github.com/hejw/basalt/internal/runtime"
 )
 
 func TestMacCommandsRequireLinuxBeforeUsingHostState(t *testing.T) {
@@ -23,7 +23,7 @@ func TestMacLocalCommands(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	store, err := openImageStore("")
-	if err != nil || store.Root != filepath.Join(home, "Library", "Application Support", "likedocker") {
+	if err != nil || store.Root != filepath.Join(home, "Library", "Application Support", "basalt") {
 		t.Fatalf("macOS image store: %v, %v", store, err)
 	}
 	for _, args := range [][]string{{"images"}, {"image", "prune"}, {"sandbox", "--help"}, {"server", "--help"}, {"worker", "--help"}, {"__completeNoDesc", "run", "--net"}} {

@@ -12,16 +12,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/policy"
-	"github.com/hejw/likedocker/internal/preview"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/policy"
+	"github.com/hejw/basalt/internal/preview"
 )
 
-const previewLogin = "/_likedocker/preview/login"
-const previewExchange = "/.likedocker/exchange"
+const previewLogin = "/_basalt/preview/login"
+const previewExchange = "/.basalt/exchange"
 
-var loginForm = template.Must(template.New("login").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Open likedocker preview</title><h1>Open sandbox preview</h1><p>Sandbox {{.ID}}, port {{.Port}}</p><form method="post"><label>Controller bearer token <input type="password" name="token" required autocomplete="off"></label><button>Open preview</button></form></html>`))
+var loginForm = template.Must(template.New("login").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Open basalt preview</title><h1>Open sandbox preview</h1><p>Sandbox {{.ID}}, port {{.Port}}</p><form method="post"><label>Controller bearer token <input type="password" name="token" required autocomplete="off"></label><button>Open preview</button></form></html>`))
 
 func (s *server) registerPreviewRoutes(mux routeMux) {
 	mux.HandleFunc("POST /v1/sandboxes/{id}/preview/{port}", s.authorize(permissionExecute, s.issuePreview))
@@ -158,7 +158,7 @@ func safePreviewNext(raw string) (*url.URL, error) {
 		raw = "/"
 	}
 	u, err := url.ParseRequestURI(raw)
-	if err != nil || u.IsAbs() || u.Host != "" || !strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") || strings.ContainsAny(u.Path, "\\\r\n") || strings.HasPrefix(u.Path, "/.likedocker/") {
+	if err != nil || u.IsAbs() || u.Host != "" || !strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") || strings.ContainsAny(u.Path, "\\\r\n") || strings.HasPrefix(u.Path, "/.basalt/") {
 		return nil, errors.New("invalid preview application path")
 	}
 	return u, nil
@@ -285,7 +285,7 @@ func (s *server) servePreviewHost(out http.ResponseWriter, r *http.Request, key 
 	}()
 	securePreviewPage(w)
 	exchange := r.URL.Path == previewExchange
-	if strings.HasPrefix(r.URL.Path, "/.likedocker/") && !exchange {
+	if strings.HasPrefix(r.URL.Path, "/.basalt/") && !exchange {
 		http.NotFound(w, r)
 		return
 	}

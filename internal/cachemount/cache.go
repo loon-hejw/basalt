@@ -17,15 +17,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
-	"github.com/hejw/likedocker/internal/core/safefs"
-	"github.com/hejw/likedocker/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/core/safefs"
+	"github.com/hejw/basalt/internal/core/storage"
 	"golang.org/x/sys/unix"
 )
 
 const MaxEntryBytes int64 = 1 << 30
 
-const Format = "likedocker-dependencies-v1"
+const Format = "basalt-dependencies-v1"
 
 type Mount struct {
 	Tool     string `json:"tool" yaml:"tool"`
@@ -503,15 +503,15 @@ func Plan(mounts []Mount) (DiskPlan, error) {
 	if n == 0 {
 		return p, errors.New("cache plan requires mounts")
 	}
-	entry, err := storage.ByteLimit("LIKEDOCKER_CACHE_ENTRY_BYTES", MaxEntryBytes)
+	entry, err := storage.ByteLimit("BASALT_CACHE_ENTRY_BYTES", MaxEntryBytes)
 	if err != nil {
 		return p, err
 	}
-	p.Node, err = storage.ByteLimit("LIKEDOCKER_CACHE_NODE_BYTES", 16<<30)
+	p.Node, err = storage.ByteLimit("BASALT_CACHE_NODE_BYTES", 16<<30)
 	if err != nil {
 		return p, err
 	}
-	p.Tenant, err = storage.ByteLimit("LIKEDOCKER_CACHE_TENANT_BYTES", 4<<30)
+	p.Tenant, err = storage.ByteLimit("BASALT_CACHE_TENANT_BYTES", 4<<30)
 	if err != nil {
 		return p, err
 	}

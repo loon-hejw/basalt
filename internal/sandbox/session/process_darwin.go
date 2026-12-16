@@ -2,7 +2,7 @@ package session
 
 import (
 	"context"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/rpc"
 	"net"
 )
 

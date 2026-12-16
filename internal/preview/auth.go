@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/policy"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/policy"
 	"golang.org/x/time/rate"
 )
 

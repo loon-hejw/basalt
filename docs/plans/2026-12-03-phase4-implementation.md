@@ -4,7 +4,7 @@ Phase 4 在 [Phase 3 实施计划](2026-12-03-phase3-implementation.md) 落地 O
 
 | 里程碑 | 合入顺序 | 公开入口 |
 | --- | --- | --- |
-| 4.1 Apple Silicon `Go vz` 正式驱动 | 独立合入；不依赖 K8s 或控制面热备 | macOS `likedocker sandbox --driver microvm`、macOS 集群 Worker |
+| 4.1 Apple Silicon `Go vz` 正式驱动 | 独立合入；不依赖 K8s 或控制面热备 | macOS `basalt sandbox --driver microvm`、macOS 集群 Worker |
 | 4.2 K8s `agent-sandbox` 控制器与控制面热备 | K8s CRD 依赖 Phase 3.2 `RuntimeClass`；控制面热备可独立先行 | `Sandbox`/`SandboxTemplate`/`SandboxWarmPool`/`SandboxClaim` CRD、多副本控制面 |
 | 4.3 租户计量、OpenTelemetry 与 CDI GPU | 计量与 OTel 独立合入；GPU 调度依赖节点能力扩展 | `GET /v1/usage`、OTel 导出、CDI GPU 规格与配额 |
 | 4.4 Podman / BuildKit 互操作与全栈门禁 | 在 4.1–4.3 收尾后执行总回归 | 互操作测试套件、`tests/depguard_test.go` 全二进制门禁 |
@@ -17,29 +17,29 @@ Phase 4 在 [Phase 3 实施计划](2026-12-03-phase3-implementation.md) 落地 O
 
 ### CGO 隔离边界
 
-- **`cmd/likedocker-vz-helper/`（`//go:build darwin && cgo`）**：将 `github.com/Code-Hex/vz/v3` 与 Virtualization.framework 绑定严格隔离在独立 helper 二进制中，由主进程通过私有 Unix socket / 匿名管道控制生命周期与 vsock 通道；
-- 主 `likedocker` 二进制继续保持 **`CGO_ENABLED=0`** 纯 Go 构建，确保 [depguard_test.go](../../tests/depguard_test.go) 中跨平台静态依赖边界不退化。
+- **`cmd/basalt-vz-helper/`（`//go:build darwin && cgo`）**：将 `github.com/Code-Hex/vz/v3` 与 Virtualization.framework 绑定严格隔离在独立 helper 二进制中，由主进程通过私有 Unix socket / 匿名管道控制生命周期与 vsock 通道；
+- 主 `basalt` 二进制继续保持 **`CGO_ENABLED=0`** 纯 Go 构建，确保 [depguard_test.go](../../tests/depguard_test.go) 中跨平台静态依赖边界不退化。
 
 ### 完整能力对齐（`internal/driver/microvm/vm_darwin.go`）
 
-- **Supervisor 与磁盘租约**：接入现有 `writer.lock`/`branch.lock`、持久化状态机与异常重启恢复，通过 `likedocker-guest` PID 1 的 `POWER_OFF` 停机协议确保断电前只读重挂与刷盘应答；
+- **Supervisor 与磁盘租约**：接入现有 `writer.lock`/`branch.lock`、持久化状态机与异常重启恢复，通过 `basalt-guest` PID 1 的 `POWER_OFF` 停机协议确保断电前只读重挂与刷盘应答；
 - **存储与 Fork**：使用 APFS `clonefile` 实现 1 GiB 可写系统盘与 `fork` 毫秒级零拷贝克隆，复用既有只读/可写 OCI ext4 镜像构建器（`internal/image/ext4`）与 3-way `merge`；
 - **网络、交互与集群**：打通宿主 `egress` 代理与凭据注入、Phase 2.2 异步进程/PTY、Phase 2.3 Preview 转发，并在 macOS Worker 节点上报 `microvm` 能力（含 `writable_root`、`fork`、`processes`、`preview`）。
 
 ### 签名、公证与发布验收
 
-- 发布流水线为 `likedocker-vz-helper` 注入 `com.apple.security.virtualization` entitlement，执行签名、Apple 公证与 `codesign --verify --strict` 校验，并验证覆盖升级后 entitlement 不丢失；
+- 发布流水线为 `basalt-vz-helper` 注入 `com.apple.security.virtualization` entitlement，执行签名、Apple 公证与 `codesign --verify --strict` 校验，并验证覆盖升级后 entitlement 不丢失；
 - **验收门槛**：macOS 14+ Apple Silicon 本机与集群 macOS Worker 通过 `--driver microvm` 跑通 Alpine/Ubuntu OCI 启停、断电持久化、`--policy` 域名与凭据注入、异步 PTY、Preview 与 `fork`/`merge`；镜像已缓存时冷创建至首条命令完成 **P50 `< 500 ms`**。
 
 ---
 
 ## 4.2 Kubernetes `agent-sandbox` 控制器与控制面高可用
 
-### Kubernetes `agent-sandbox` CRD 控制器（`cmd/likedocker-k8s-controller/`）
+### Kubernetes `agent-sandbox` CRD 控制器（`cmd/basalt-k8s-controller/`）
 
-- 独立可执行文件实现 `Sandbox`、`SandboxTemplate`、`SandboxWarmPool`、`SandboxClaim` 四组 CRD 控制器（对齐 `kubernetes-sigs/agent-sandbox` 语义），底层调度至 Phase 3.2 注册的 `RuntimeClass`（`likedocker-microvm` 或 `likedocker-container`）；
+- 独立可执行文件实现 `Sandbox`、`SandboxTemplate`、`SandboxWarmPool`、`SandboxClaim` 四组 CRD 控制器（对齐 `kubernetes-sigs/agent-sandbox` 语义），底层调度至 Phase 3.2 注册的 `RuntimeClass`（`basalt-microvm` 或 `basalt-container`）；
 - 将 `Policy`、`CacheMounts`、`Preview` 与凭据引用映射为标准的 ConfigMap / Secret / Pod 注解，保持与独立控制面一致的规格语义与安全红线；
-- 独立代码边界：所有 `k8s.io/*` 与 `sigs.k8s.io/controller-runtime` 依赖仅存在于 `cmd/likedocker-k8s-controller/` 及其私有子包，不进入任何共享运行时包。
+- 独立代码边界：所有 `k8s.io/*` 与 `sigs.k8s.io/controller-runtime` 依赖仅存在于 `cmd/basalt-k8s-controller/` 及其私有子包，不进入任何共享运行时包。
 
 ### 独立 PostgreSQL 控制面热备高可用（`internal/cluster/store.go`、`server.go`）
 
@@ -68,7 +68,7 @@ Phase 4 在 [Phase 3 实施计划](2026-12-03-phase3-implementation.md) 落地 O
 ### OpenTelemetry 分布式追踪
 
 - 默认关闭、按 `OTEL_EXPORTER_OTLP_ENDPOINT` 按需开启；
-- 在控制面 HTTP API、Worker mTLS RPC 与 `likedocker-guest` vsock HTTP 之间透传 W3C `traceparent` 头，完整串起 `claim -> bind -> boot -> exec -> preview -> merge` 全链路耗时拆解；
+- 在控制面 HTTP API、Worker mTLS RPC 与 `basalt-guest` vsock HTTP 之间透传 W3C `traceparent` 头，完整串起 `claim -> bind -> boot -> exec -> preview -> merge` 全链路耗时拆解；
 - OTel SDK 仅在入口与控制面层装配，不污染 `internal/core/*` 与共享运行时内核。
 
 ### CDI GPU 调度（`container` 后端）
@@ -82,10 +82,10 @@ Phase 4 在 [Phase 3 实施计划](2026-12-03-phase3-implementation.md) 落地 O
 ## 4.4 Podman / BuildKit 互操作与全栈依赖门禁
 
 - **OCI 镜像与构建互操作（`sandbox/tests/interop-oci.py`）**：
-  - 验证 `podman save --format oci-archive` 与 `buildctl build --output type=oci` 生成的标准 OCI 归档导入 `likedocker` 后，在经典容器、多层 OverlayFS、MicroVM 与 K8s shim 下运行结果一致；
-  - 验证 `likedocker` 导出的镜像与构建产物可被 Podman 与 BuildKit 正常加载消费。
+  - 验证 `podman save --format oci-archive` 与 `buildctl build --output type=oci` 生成的标准 OCI 归档导入 `basalt` 后，在经典容器、多层 OverlayFS、MicroVM 与 K8s shim 下运行结果一致；
+  - 验证 `basalt` 导出的镜像与构建产物可被 Podman 与 BuildKit 正常加载消费。
 - **全栈依赖门禁扩展（`tests/depguard_test.go`）**：
-  - 将 `cmd/containerd-shim-likedocker-v2`、`cmd/likedocker-k8s-controller`、`cmd/likedocker-vz-helper`、`internal/ocispec` 与 `internal/metering` 全部纳入自动化依赖边界测试，确保持久守住 [ADR-0001](../adr/0001-cloud-native-and-ai-sandbox-substrate.md) 的四层隔离红线。
+  - 将 `cmd/containerd-shim-basalt-v2`、`cmd/basalt-k8s-controller`、`cmd/basalt-vz-helper`、`internal/ocispec` 与 `internal/metering` 全部纳入自动化依赖边界测试，确保持久守住 [ADR-0001](../adr/0001-cloud-native-and-ai-sandbox-substrate.md) 的四层隔离红线。
 
 ---
 

@@ -17,7 +17,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/policy"
+	"github.com/hejw/basalt/internal/policy"
 )
 
 func TestBoundTLSCredentials(t *testing.T) {
@@ -33,7 +33,7 @@ func TestBoundTLSCredentials(t *testing.T) {
 	if err := os.WriteFile(catalog, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("LIKEDOCKER_CREDENTIALS", catalog)
+	t.Setenv("BASALT_CREDENTIALS", catalog)
 	restriction := &policy.Policy{Version: 1, Network: "egress", AllowDomains: []string{"api.example.com"}, Secrets: []string{"TOKEN"}}
 	p := new(Policy)
 	if _, err := p.Configure(restriction, "tenant", "another"); err == nil {
@@ -89,13 +89,13 @@ func TestBoundTLSCredentials(t *testing.T) {
 		req, _ := http.NewRequest("GET", "https://api.example.com/"+auth, nil)
 		want := "Bearer " + secret
 		if auth == "basic" {
-			req.SetBasicAuth("git", "LIKEDOCKER_SECRET_TOKEN")
+			req.SetBasicAuth("git", "BASALT_SECRET_TOKEN")
 			want = "git:" + secret
 		} else if auth == "basic-user" {
-			req.SetBasicAuth("LIKEDOCKER_SECRET_TOKEN", "")
+			req.SetBasicAuth("BASALT_SECRET_TOKEN", "")
 			want = secret + ":"
 		} else {
-			req.Header.Set("Authorization", "Bearer LIKEDOCKER_SECRET_TOKEN")
+			req.Header.Set("Authorization", "Bearer BASALT_SECRET_TOKEN")
 		}
 		res, err := cl.Do(req)
 		if auth == "redirect" {
@@ -122,7 +122,7 @@ func TestBoundTLSCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Host = "other.example.com"
-	req.Header.Set("Authorization", "Bearer LIKEDOCKER_SECRET_TOKEN")
+	req.Header.Set("Authorization", "Bearer BASALT_SECRET_TOKEN")
 	res, err := cl.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +147,7 @@ func TestBoundTLSCredentials(t *testing.T) {
 		t.Fatal("unlisted destination reached upstream")
 	}
 	env := strings.Join(restriction.TrustEnv(nil, "/run/ca.pem"), "\n")
-	if strings.Contains(env, secret) || !strings.Contains(env, "TOKEN=LIKEDOCKER_SECRET_TOKEN") {
+	if strings.Contains(env, secret) || !strings.Contains(env, "TOKEN=BASALT_SECRET_TOKEN") {
 		t.Fatal("unexpected sandbox credential environment")
 	}
 }

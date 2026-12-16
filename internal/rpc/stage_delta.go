@@ -16,13 +16,13 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
-	"github.com/hejw/likedocker/internal/core/keylock"
+	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/core/keylock"
 )
 
 const (
-	StageSyncHeader  = "X-Likedocker-Stage-Sync"
-	StageScopeHeader = "X-Likedocker-Stage-Scope"
+	StageSyncHeader  = "X-Basalt-Stage-Sync"
+	StageScopeHeader = "X-Basalt-Stage-Scope"
 	stageSyncVersion = "manifest-v1"
 )
 
@@ -307,7 +307,7 @@ func ServeStageDelta(w http.ResponseWriter, r *http.Request, store filetree.Blob
 
 func exchangeStage(w http.ResponseWriter, r *http.Request, store filetree.BlobStore, limit int64, work string, legacy http.Handler, action string) error {
 	if work == "" {
-		dir, err := os.MkdirTemp("", "likedocker-stage-sync-")
+		dir, err := os.MkdirTemp("", "basalt-stage-sync-")
 		if err != nil {
 			return err
 		}
@@ -381,7 +381,7 @@ func exchangeStage(w http.ResponseWriter, r *http.Request, store filetree.BlobSt
 			send[key] = true
 		}
 	}
-	w.Header().Set("Content-Type", "application/vnd.likedocker.stage-delta+gzip")
+	w.Header().Set("Content-Type", "application/vnd.basalt.stage-delta+gzip")
 	w.Header().Set(StageLimitHeader, strconv.FormatInt(limit, 10))
 	if err = filetree.WriteDelta(w, m, send, filetree.WorkspaceBlobs(root)); err != nil {
 		panic(http.ErrAbortHandler)

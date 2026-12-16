@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 
 	"github.com/containerd/stargz-snapshotter/estargz"
-	"github.com/hejw/likedocker/internal/image"
+	"github.com/hejw/basalt/internal/image"
 	"github.com/opencontainers/go-digest"
 	"golang.org/x/sync/singleflight"
 )

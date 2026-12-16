@@ -55,11 +55,11 @@ def call(path, request, timeout):
 
 def check_cache_cleanup(sock):
     route = "/dependency-cache/v2/123456789abcdef012345678/pip"
-    seq_header = "X-Likedocker-Cache-Seq"
-    headers = {"X-Likedocker-Stage-Bytes": "1048576", seq_header: "1"}
+    seq_header = "X-Basalt-Cache-Seq"
+    headers = {"X-Basalt-Stage-Bytes": "1048576", seq_header: "1"}
     archive = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w:gz") as tar:
-        data = b"likedocker-dependencies-v1"
+        data = b"basalt-dependencies-v1"
         marker = tarfile.TarInfo("runtime")
         marker.size = len(data)
         tar.addfile(marker, io.BytesIO(data))
@@ -89,7 +89,7 @@ def check_cache_cleanup(sock):
         ("DELETE", "2", 204), ("DELETE", "1", 204), ("PUT", "2", 410),
         ("GET", None, 404), ("PUT", "3", 204), ("GET", None, 200), ("DELETE", "3", 204),
     ]:
-        request_headers = {"X-Likedocker-Stage-Bytes": "1048576"}
+        request_headers = {"X-Basalt-Stage-Bytes": "1048576"}
         if seq is not None:
             request_headers[seq_header] = seq
         put = method == "PUT"
@@ -113,7 +113,7 @@ def check_stage_mount(sock, pwd):
 
 def check_preview(sock, image):
     port = 18080
-    headers = {"X-Likedocker-Preview-Path": "/phase2-preview.txt"}
+    headers = {"X-Basalt-Preview-Path": "/phase2-preview.txt"}
     status, _ = exchange(sock, "HEAD", "/preview", b"", 5, {})
     assert status == 204, status
     assert call(sock, {"op": "process_capabilities"}, 5)["stdout"] == "process-v1"
@@ -211,7 +211,7 @@ def measure(args, template, pid1):
         if pid1 and args.guest_binary:
             staged = directory / "candidate-guest"
             shutil.copyfile(args.guest_binary, staged)
-            target = "/usr/local/bin/likedocker-guest"
+            target = "/usr/local/bin/basalt-guest"
             for command in (f"rm {target}", f"write candidate-guest {target}", f"sif {target} mode 0100755",
                             f"dump {target} guest-check"):
                 subprocess.run(["debugfs", "-w", "-R", command, "root.ext4"], cwd=directory,
@@ -230,14 +230,14 @@ def measure(args, template, pid1):
         if os.uname().machine == "aarch64":
             boot_args = "keep_bootcon " + boot_args.replace("ttyS0", "ttyAMA0")
         if pid1:
-            boot_args += " init=/usr/local/bin/likedocker-guest"
+            boot_args += " init=/usr/local/bin/basalt-guest"
         config = {"boot-source": {"kernel_image_path": str(args.kernel.resolve()), "boot_args": boot_args},
                   "machine-config": {"vcpu_count": 1, "mem_size_mib": 256},
                   "drives": [{"drive_id": "rootfs", "path_on_host": str(disk), "is_root_device": True,
                               "is_read_only": False, "cache_type": "Writeback"}],
                   "vsock": {"guest_cid": 3, "uds_path": str(sock)}}
         if args.workload_image and pid1:
-            config["boot-source"]["boot_args"] += " likedocker.writable-root=1 likedocker.cache=vdc"
+            config["boot-source"]["boot_args"] += " basalt.writable-root=1 basalt.cache=vdc"
             config["drives"].append({"drive_id": "workload", "path_on_host": str(args.workload_image.resolve()),
                                      "is_root_device": False, "is_read_only": True})
             scratch = directory / "cache.ext4"

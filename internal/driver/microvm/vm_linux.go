@@ -19,17 +19,17 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hejw/likedocker/internal/cachemount"
-	"github.com/hejw/likedocker/internal/core/netutil"
-	"github.com/hejw/likedocker/internal/egress"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/cachemount"
+	"github.com/hejw/basalt/internal/core/netutil"
+	"github.com/hejw/basalt/internal/egress"
+	"github.com/hejw/basalt/internal/rpc"
 	"golang.org/x/sys/unix"
 )
 
 // The jail contains the VMM executable and /dev/kvm. /run on many Linux
 // systems is mounted noexec,nodev; keep only operator sockets under /run.
 const (
-	defaultJailBase  = "/var/lib/likedocker-sandbox/jails"
+	defaultJailBase  = "/var/lib/basalt-sandbox/jails"
 	kvmGetAPIVersion = 0xae00
 	kvmAPIVersion    = 12
 	vmLogLimit       = 8192
@@ -202,11 +202,11 @@ func (m *machine) prepare(c Config, s *Store, t Task) error {
 	}
 	if t.Spec != nil && t.Spec.WritableRoot {
 		m.writable = true
-		bootArgs += " likedocker.writable-root=1"
+		bootArgs += " basalt.writable-root=1"
 	}
 	if t.Spec != nil && t.Spec.AllowPackageInstall {
 		m.install = true
-		bootArgs += " likedocker.package-install=1"
+		bootArgs += " basalt.package-install=1"
 	}
 	if t.Spec != nil && len(t.Spec.CacheMounts) > 0 {
 		plan, err := cachemount.Plan(t.Spec.CacheMounts)
@@ -237,15 +237,15 @@ func (m *machine) prepare(c Config, s *Store, t Task) error {
 		if m.image {
 			device = "vdc"
 		}
-		bootArgs += fmt.Sprintf(" likedocker.cache=%s likedocker.cache-bytes=%d likedocker.cache-inodes=%d", device, plan.DataBytes, plan.Inodes-32)
+		bootArgs += fmt.Sprintf(" basalt.cache=%s basalt.cache-bytes=%d basalt.cache-inodes=%d", device, plan.DataBytes, plan.Inodes-32)
 		drives = append(drives, map[string]any{"drive_id": "dependencies", "path_on_host": "/cache.ext4", "is_root_device": false, "is_read_only": false})
 	}
 	if t.GuestInit {
-		bootArgs += " init=/usr/local/bin/likedocker-guest"
+		bootArgs += " init=/usr/local/bin/basalt-guest"
 	}
 	egressEnabled := t.Spec != nil && t.Spec.Network == "egress"
 	if egressEnabled {
-		bootArgs += " likedocker.egress=1"
+		bootArgs += " basalt.egress=1"
 	}
 	config := map[string]any{
 		"boot-source":    map[string]any{"kernel_image_path": "/kernel", "boot_args": bootArgs},

@@ -27,9 +27,9 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/hejw/likedocker/internal/core/filetree"
-	"github.com/hejw/likedocker/internal/image"
-	"github.com/hejw/likedocker/internal/registry/lazylayer"
+	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/image"
+	"github.com/hejw/basalt/internal/registry/lazylayer"
 )
 
 type fileNode struct {
@@ -124,7 +124,7 @@ func run() (err error) {
 	if *ref == "" || (*mode != "full" && *mode != "lazy") || *parallel < 1 || *parallel > 4 || flag.NArg() == 0 {
 		return errors.New("expected -image, -mode full|lazy, -instances 1..4 and -- COMMAND")
 	}
-	temp, err := os.MkdirTemp(*base, "likedocker-layer-bench-")
+	temp, err := os.MkdirTemp(*base, "basalt-layer-bench-")
 	if err != nil {
 		return err
 	}
@@ -152,7 +152,7 @@ func run() (err error) {
 	if err != nil {
 		return err
 	}
-	srv, err := fs.Mount(root, &rootNode{layers: layers, files: files}, &fs.Options{MountOptions: fuse.MountOptions{Options: []string{"ro", "nodev", "nosuid"}, FsName: "likedocker-layers"}, NullPermissions: true})
+	srv, err := fs.Mount(root, &rootNode{layers: layers, files: files}, &fs.Options{MountOptions: fuse.MountOptions{Options: []string{"ro", "nodev", "nosuid"}, FsName: "basalt-layers"}, NullPermissions: true})
 	if err != nil {
 		return err
 	}

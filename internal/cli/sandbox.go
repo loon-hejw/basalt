@@ -12,9 +12,9 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/hejw/likedocker/internal/cluster"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/telemetry"
+	"github.com/hejw/basalt/internal/cluster"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/telemetry"
 	"github.com/spf13/cobra"
 )
 
@@ -40,7 +40,7 @@ func runClusterRole(ctx context.Context, role, path string) (retErr error) {
 	if err := cluster.ReadConfig(path, &cfg); err != nil {
 		return err
 	}
-	dsn := os.Getenv("LIKEDOCKER_DATABASE_URL")
+	dsn := os.Getenv("BASALT_DATABASE_URL")
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
 		return err

@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hejw/likedocker/internal/cachemount"
-	"github.com/hejw/likedocker/internal/core/filetree"
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/cachemount"
+	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 // A node owns the generations. The guest sees only a per-execution checkout.

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/hejw/likedocker/internal/core/storage"
-	"github.com/hejw/likedocker/internal/core/userns"
+	"github.com/hejw/basalt/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/userns"
 	"golang.org/x/sys/unix"
 )
 
@@ -29,7 +29,7 @@ func subBlocks(path string) ([]int, error) {
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		parts := strings.Split(strings.TrimSpace(sc.Text()), ":")
-		if len(parts) != 3 || (parts[0] != "root" && parts[0] != "0" && parts[0] != "likedocker") {
+		if len(parts) != 3 || (parts[0] != "root" && parts[0] != "0" && parts[0] != "basalt") {
 			continue
 		}
 		start, e := strconv.ParseUint(parts[1], 10, 32)
@@ -110,7 +110,7 @@ func reserveIDs(dir string) (serviceIDs, error) {
 				return v, nil
 			}
 		}
-		return 0, fmt.Errorf("no free %d-ID block delegated to root or likedocker in %s", userns.ImageCount, path)
+		return 0, fmt.Errorf("no free %d-ID block delegated to root or basalt in %s", userns.ImageCount, path)
 	}
 	if ids.UID, err = next("/etc/subuid", usedUID); err != nil {
 		return ids, err
@@ -133,10 +133,10 @@ func serviceMap(base int) []syscall.SysProcIDMap {
 func serviceMapping() (serviceIDs, error) {
 	var ids serviceIDs
 	var err error
-	if ids.UID, err = strconv.Atoi(os.Getenv("LIKEDOCKER_SERVICE_SUBUID")); err != nil {
+	if ids.UID, err = strconv.Atoi(os.Getenv("BASALT_SERVICE_SUBUID")); err != nil {
 		return ids, err
 	}
-	if ids.GID, err = strconv.Atoi(os.Getenv("LIKEDOCKER_SERVICE_SUBGID")); err != nil {
+	if ids.GID, err = strconv.Atoi(os.Getenv("BASALT_SERVICE_SUBGID")); err != nil {
 		return ids, err
 	}
 	if rootlessService() && ids == rootlessIDs() {

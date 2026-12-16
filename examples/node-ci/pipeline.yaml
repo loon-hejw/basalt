@@ -1,4 +1,4 @@
-# likedocker CI example (Node.js): test with the built-in node:test runner
+# basalt CI example (Node.js): test with the built-in node:test runner
 # (no npm deps), then build an image with kaniko.
 image: node:20-alpine
 workdir: /workspace

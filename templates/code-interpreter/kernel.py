@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal zero-dependency stateful JSON-lines Python REPL kernel for likedocker."""
+"""Minimal zero-dependency stateful JSON-lines Python REPL kernel for basalt."""
 import contextlib
 import io
 import json

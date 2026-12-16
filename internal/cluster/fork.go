@@ -9,11 +9,11 @@ import (
 	"net/http"
 	"slices"
 
-	taskid "github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/tracecontext"
+	taskid "github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/tracecontext"
 	"github.com/lib/pq"
 )
 

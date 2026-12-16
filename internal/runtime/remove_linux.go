@@ -7,10 +7,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hejw/likedocker/internal/cgroups"
-	"github.com/hejw/likedocker/internal/core/storage"
-	"github.com/hejw/likedocker/internal/network"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/cgroups"
+	"github.com/hejw/basalt/internal/core/storage"
+	"github.com/hejw/basalt/internal/network"
+	"github.com/hejw/basalt/internal/state"
 )
 
 // RemoveContainer tears down a container: refuses if still running (unless

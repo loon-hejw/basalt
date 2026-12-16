@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
-	"github.com/hejw/likedocker/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/storage"
 )
 
 // DefaultRoot is the default on-disk location for image and container data.
@@ -36,7 +36,7 @@ func (s *Store) ImageDir(name, tag string) string {
 	return filepath.Join(s.Root, "images", name, tag)
 }
 
-// ImageManifestPath returns the likedocker manifest path for an image.
+// ImageManifestPath returns the basalt manifest path for an image.
 func (s *Store) ImageManifestPath(name, tag string) string {
 	return filepath.Join(s.ImageDir(name, tag), "manifest.json")
 }

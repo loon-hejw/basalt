@@ -7,13 +7,13 @@ import (
 	"net/url"
 	"strconv"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/policy"
-	"github.com/hejw/likedocker/internal/preview"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/tracecontext"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/policy"
+	"github.com/hejw/basalt/internal/preview"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/tracecontext"
 )
 
 type previewBackend interface {
@@ -56,13 +56,13 @@ func (w sessionWorker) servePreview(out http.ResponseWriter, r *http.Request, ke
 	}
 	transport := tracecontext.Transport{
 		Base: preview.Transport(func(ctx context.Context) (net.Conn, error) { return w.b.Manager.DialProcessPort(ctx, key, port) }),
-		Name: "likedocker.preview.container",
+		Name: "basalt.preview.container",
 	}
 	preview.Forward(out, r, transport, url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port))}, r.Header.Get(preview.PathHeader), "", "", true)
 }
 
 func forwardGuestPreview(out http.ResponseWriter, r *http.Request, port int, transport http.RoundTripper) {
-	traced := tracecontext.Transport{Base: transport, Name: "likedocker.preview.guest"}
+	traced := tracecontext.Transport{Base: transport, Name: "basalt.preview.guest"}
 	probe, _ := http.NewRequestWithContext(r.Context(), http.MethodHead, "http://guest/preview", nil)
 	resp, err := traced.RoundTrip(probe)
 	if err != nil {

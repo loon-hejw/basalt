@@ -11,14 +11,14 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/hejw/likedocker/internal/cluster"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/driver/local"
-	"github.com/hejw/likedocker/internal/pipeline"
-	"github.com/hejw/likedocker/internal/policy"
-	"github.com/hejw/likedocker/internal/policyfile"
-	ctr "github.com/hejw/likedocker/internal/runtime"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/cluster"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/driver/local"
+	"github.com/hejw/basalt/internal/pipeline"
+	"github.com/hejw/basalt/internal/policy"
+	"github.com/hejw/basalt/internal/policyfile"
+	ctr "github.com/hejw/basalt/internal/runtime"
+	"github.com/hejw/basalt/internal/state"
 	"github.com/spf13/cobra"
 )
 
@@ -68,7 +68,7 @@ func addPipelineCommands(rootCmd *cobra.Command, root string) {
 			}
 			var backend driver.JobRunner
 			if server != "" {
-				remote, err := cluster.OpenRemote(pipelineDriver, server, os.Getenv("LIKEDOCKER_TOKEN"), clusterTLS)
+				remote, err := cluster.OpenRemote(pipelineDriver, server, os.Getenv("BASALT_TOKEN"), clusterTLS)
 				if err != nil {
 					return err
 				}

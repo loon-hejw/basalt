@@ -5,7 +5,7 @@ Phase 6 在 [Phase 5 实施计划](2026-12-04-phase5-implementation.md) 打通�
 | 里程碑 | 合入顺序 | 公开入口 |
 | --- | --- | --- |
 | 6.1 多模态沙箱套件（Code Interpreter / Browser-Use / Desktop） | 独立合入；严格停留在模板与协议网关层，不改动内核 | `templates/{code-interpreter,browser,desktop}`、SDK `run_code`、认证 CDP/noVNC Preview 入口 |
-| 6.2 MicroVM 内 Safe DinD 与只读 OCI Image Volumes | 依赖 Phase 3.4 `LayerProvider` 与 Phase 5 底座 | `SandboxSpec.image_volumes`、`Sandboxfile.image_volumes`、MicroVM 内 `likedocker` 嵌套测试栈 |
+| 6.2 MicroVM 内 Safe DinD 与只读 OCI Image Volumes | 依赖 Phase 3.4 `LayerProvider` 与 Phase 5 底座 | `SandboxSpec.image_volumes`、`Sandboxfile.image_volumes`、MicroVM 内 `basalt` 嵌套测试栈 |
 | 6.3 L7 细粒度出口治理、CDI GPU 实机执行与 TEE 预研 | 与 6.1/6.2 并行 | `Policy.http_rules`、`CredentialProvider`（Vault 适配）、Linux 容器非特权 CDI GPU、TEE/VFIO 评估文档 |
 
 ---
@@ -21,7 +21,7 @@ Phase 6 在 [Phase 5 实施计划](2026-12-04-phase5-implementation.md) 打通�
 
 - **Browser-Use 模板**：封装精简无头 Chromium + Playwright，CDP 仅绑定 `127.0.0.1:9222`；通过既有认证 [internal/preview](../../internal/preview) 网关以 WebSocket 方式对外提供带短时效租户令牌的受控 CDP 入口；
 - **Desktop / Computer-Use 模板**：封装 Xvfb + 轻量 WM + noVNC + 键鼠自动化辅助服务，同样经由认证 `preview` 网关暴露；
-- **安全约束**：浏览器与桌面进程的所有出站流量强制经由宿主 `egress` 代理，严格服从 `Policy.Network`、`AllowDomains` 与零明文凭据注入，**绝不向 `internal/core/*`、`internal/driver/*` 或 `cmd/likedocker-guest` 引入任何浏览器/GUI 依赖**。
+- **安全约束**：浏览器与桌面进程的所有出站流量强制经由宿主 `egress` 代理，严格服从 `Policy.Network`、`AllowDomains` 与零明文凭据注入，**绝不向 `internal/core/*`、`internal/driver/*` 或 `cmd/basalt-guest` 引入任何浏览器/GUI 依赖**。
 
 ### 6.1 验收
 
@@ -34,7 +34,7 @@ Phase 6 在 [Phase 5 实施计划](2026-12-04-phase5-implementation.md) 打通�
 
 ### MicroVM 内受控容器（Safe DinD）
 
-- 在 Firecracker 与 macOS `Go vz` 模板镜像中预置静态构建的 Linux `likedocker` 二进制，支持 Agent 在 MicroVM 内部以 Rootless/受限容器方式拉起 PostgreSQL、Redis、MinIO 等集成测试依赖（`likedocker run` / `likedocker pipeline run`）；
+- 在 Firecracker 与 macOS `Go vz` 模板镜像中预置静态构建的 Linux `basalt` 二进制，支持 Agent 在 MicroVM 内部以 Rootless/受限容器方式拉起 PostgreSQL、Redis、MinIO 等集成测试依赖（`basalt run` / `basalt pipeline run`）；
 - 验证 MicroVM 内子容器完全隔离在 Guest 内核与硬件虚拟化边界内，无任何宿主机 socket 或特权设备暴露，镜像拉取与出向流量受宿主 `egress` 代理审计。
 
 ### 只读 OCI Image Volumes（`internal/image/volume.go`、`internal/driver/`、`docs/openapi.yaml`）
@@ -45,7 +45,7 @@ Phase 6 在 [Phase 5 实施计划](2026-12-04-phase5-implementation.md) 打通�
 
 ### 6.2 验收
 
-- **Safe DinD 端到端测试**：在 Firecracker 与 macOS `Go vz` 沙箱内通过 `likedocker` 启动临时 Postgres + Redis 并跑通应用集成测试套件，验证宿主进程表、网络命名空间与文件系统零影响；
+- **Safe DinD 端到端测试**：在 Firecracker 与 macOS `Go vz` 沙箱内通过 `basalt` 启动临时 Postgres + Redis 并跑通应用集成测试套件，验证宿主进程表、网络命名空间与文件系统零影响；
 - **OCI Image Volume 验收**：将 2–5 GiB 只读模型/工具链制品同时挂载到 4 个并发沙箱（`container` 与 `microvm` 双后端），验证 SHA-256 完整性校验、只读不可篡改（写入返回 `EROFS`）且磁盘占用无 4 倍复制。
 
 ---

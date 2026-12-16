@@ -7,8 +7,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/preview"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/preview"
 )
 
 // PreviewTransport connects only to the host-facing agent endpoint in the given VM.

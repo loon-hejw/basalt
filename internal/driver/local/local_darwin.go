@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/driver/microvm"
-	"github.com/hejw/likedocker/internal/driver/native"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/driver/microvm"
+	"github.com/hejw/basalt/internal/driver/native"
 )
 
 func useSystemStore() bool { return false }
@@ -24,4 +24,4 @@ func open(name string, o Options, root string) (driver.Backend, error) {
 	return native.New(m), nil
 }
 
-func userDataRoot(config string) (string, error) { return filepath.Join(config, "likedocker"), nil }
+func userDataRoot(config string) (string, error) { return filepath.Join(config, "basalt"), nil }

@@ -12,12 +12,12 @@ import (
 	"runtime"
 	"syscall"
 
-	"github.com/hejw/likedocker/internal/cachemount"
-	"github.com/hejw/likedocker/internal/core/process"
-	"github.com/hejw/likedocker/internal/core/safefs"
-	"github.com/hejw/likedocker/internal/core/userns"
-	"github.com/hejw/likedocker/internal/image"
-	"github.com/hejw/likedocker/internal/policy"
+	"github.com/hejw/basalt/internal/cachemount"
+	"github.com/hejw/basalt/internal/core/process"
+	"github.com/hejw/basalt/internal/core/safefs"
+	"github.com/hejw/basalt/internal/core/userns"
+	"github.com/hejw/basalt/internal/image"
+	"github.com/hejw/basalt/internal/policy"
 	"golang.org/x/sys/unix"
 )
 
@@ -87,7 +87,7 @@ func withManagedOverlay(ctx context.Context, c Config, group *os.File, stdin io.
 	if err := unix.Mount("", "/", "", unix.MS_PRIVATE|unix.MS_REC, ""); err != nil {
 		return out, err
 	}
-	root, err := os.MkdirTemp("", "likedocker-merged-")
+	root, err := os.MkdirTemp("", "basalt-merged-")
 	if err != nil {
 		return out, err
 	}
@@ -123,7 +123,7 @@ func withManagedOverlay(ctx context.Context, c Config, group *os.File, stdin io.
 }
 
 func launch(ctx context.Context, c Config, group *os.File, stdin io.Reader, stdout, stderr io.Writer) (process.Result, error) {
-	scratch, err := os.MkdirTemp("", "likedocker-root-")
+	scratch, err := os.MkdirTemp("", "basalt-root-")
 	if err != nil {
 		return process.Result{}, err
 	}
@@ -140,7 +140,7 @@ func launch(ctx context.Context, c Config, group *os.File, stdin io.Reader, stdo
 	defer workspace.Close()
 	cmd := exec.CommandContext(ctx, "/proc/self/exe", Command)
 	cmd.ExtraFiles = append([]*os.File{workspace}, c.ProcessFiles...)
-	cmd.Env = []string{"LIKEDOCKER_SANDBOX_INIT=" + string(config)}
+	cmd.Env = []string{"BASALT_SANDBOX_INIT=" + string(config)}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:                 unix.CLONE_NEWUSER | unix.CLONE_NEWNS | unix.CLONE_NEWPID | unix.CLONE_NEWIPC | unix.CLONE_NEWUTS | unix.CLONE_NEWNET | unix.CLONE_NEWCGROUP,

@@ -1,6 +1,6 @@
 {
-  "kernel": "/opt/likedocker-sandbox/kernel",
-  "template": "/opt/likedocker-sandbox/development.ext4",
+  "kernel": "/opt/basalt-sandbox/kernel",
+  "template": "/opt/basalt-sandbox/development.ext4",
   "template_version": "debian12-dev-2",
   "guest_init": true,
   "guest_writable_root": true,

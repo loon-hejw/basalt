@@ -100,7 +100,7 @@ class Node:
             properties = ["--property=KillMode=process"]
             if guest_bin:
                 self.prepare_template(tag, profile)
-                properties.append("--property=BindReadOnlyPaths="+self.remote+"/host.json:/etc/likedocker-sandbox/config.json")
+                properties.append("--property=BindReadOnlyPaths="+self.remote+"/host.json:/etc/basalt-sandbox/config.json")
             self.connect()
             self.shell("sudo", "systemd-run", "--quiet", "--collect", "--unit", self.unit,
                        *properties, self.remote + "/worker", "worker", "--config", self.remote + "/config.json")
@@ -118,13 +118,13 @@ class Node:
 import json,os,subprocess,sys
 from pathlib import Path
 root,tag,profile,node,writable,mount,backend=sys.argv[1:]
-cfg=json.load(open('/etc/likedocker-sandbox/config.json'))
+cfg=json.load(open('/etc/basalt-sandbox/config.json'))
 if mount:
     cfg['profiles'][profile]['mount']=mount
 disk=root+'/test.ext4'
 subprocess.run(['cp','--sparse=always','--reflink=auto',cfg['template'],disk],check=True)
-for op in ['rm /usr/local/bin/likedocker-guest','write '+root+'/guest /usr/local/bin/likedocker-guest',
-           'set_inode_field /usr/local/bin/likedocker-guest mode 0100755']:
+for op in ['rm /usr/local/bin/basalt-guest','write '+root+'/guest /usr/local/bin/basalt-guest',
+           'set_inode_field /usr/local/bin/basalt-guest mode 0100755']:
     subprocess.run(['debugfs','-w','-R',op,disk],check=True,stdout=subprocess.DEVNULL)
 cfg.update(template=disk,template_version='cluster-pilot-'+tag,memory_backend=backend)
 if writable=='1':
@@ -137,7 +137,7 @@ Path(root+'/host.json').write_text(json.dumps(cfg))
 print(shared)
 """
         path = self.shell("sudo","python3","-c",script,self.remote,tag,profile,self.name,"1" if self.writable_fork else "0",
-                          os.environ.get("LIKEDOCKER_TEST_PROFILE_MOUNT",""), self.memory_backend,
+                          os.environ.get("BASALT_TEST_PROFILE_MOUNT",""), self.memory_backend,
                           capture_output=True,text=True).stdout.strip()
         if self.name == "node-a":
             self.project_dir = path
@@ -201,7 +201,7 @@ def exercise(apis, nodes, tracked, profile, workspace):
     metrics.append(result)
     # Confirm the backing disk of the completed job disappeared from shared storage.
     nodes[first].shell("sudo","python3","-c",
-        "import json,os,sys; p=json.load(open('/etc/likedocker-sandbox/config.json'))['profiles'][sys.argv[1]]; "
+        "import json,os,sys; p=json.load(open('/etc/basalt-sandbox/config.json'))['profiles'][sys.argv[1]]; "
         "assert not os.path.exists(os.path.join(p['mount'],sys.argv[2]))",profile,job)
     nodes[first].disconnect()
     try:
@@ -263,7 +263,7 @@ def remote_pipeline(alice, directory, binary, driver, image, storage="local"):
     run_dir=directory/("pipeline-"+driver)
     run_dir.mkdir()
     with contextlib.ExitStack() as cleanup:
-        for key,value in {"LIKEDOCKER_TOKEN":alice.token,"LIKEDOCKER_ROOT":str(run_dir/"coordinator")}.items():
+        for key,value in {"BASALT_TOKEN":alice.token,"BASALT_ROOT":str(run_dir/"coordinator")}.items():
             old=os.environ.get(key)
             if old is None: cleanup.callback(os.environ.pop,key,None)
             else: cleanup.callback(os.environ.__setitem__,key,old)
@@ -333,7 +333,7 @@ def main():
     parser.add_argument("--profile", default="nfs", choices=("nfs", "s3"))
     parser.add_argument("--native-bundle",type=Path,help="run a local macOS worker using this offline bundle")
     parser.add_argument("--container-node", help="additional Linux worker without KVM for OCI and remote Pipeline checks")
-    parser.add_argument("--image-cache", type=Path, help="tar.gz of a likedocker image store containing alpine:latest")
+    parser.add_argument("--image-cache", type=Path, help="tar.gz of a basalt image store containing alpine:latest")
     parser.add_argument("--levels", default="1,2", help="comma-separated burst sizes after the recovery test")
     parser.add_argument("nodes", nargs="+")
     parser.add_argument("--snapshot-memory-mib", type=int, choices=(256, 1024, 4096), default=256)
@@ -358,11 +358,11 @@ def main():
             parser.error("--phase2 requires one KVM node, --container-node and --guest-bin")
     elif len(args.nodes) != 2 or args.nodes[0] == args.nodes[1]:
         parser.error("two different test nodes are required")
-    run("local-pg", "guard", "likedocker-sandbox")
+    run("local-pg", "guard", "basalt-sandbox")
     # Evaluate only the configuration emitted by the local-pg project manager.
     names = ["LOCAL_PG_"+x for x in ("HOST", "PORT", "DATABASE", "USER", "PASSWORD", "DSN")]
     output = subprocess.check_output(["sh", "-ec",
-        'eval "$(local-pg env likedocker-sandbox --target host --format shell)"; printf "%s\\0" '
+        'eval "$(local-pg env basalt-sandbox --target host --format shell)"; printf "%s\\0" '
         + " ".join('"$'+key+'"' for key in names)])
     pg = dict(zip(names, output.decode().split("\0")))
     tag = secrets.token_hex(6)
@@ -383,7 +383,7 @@ def main():
             args.image = "phase2:local"
         run("openssl","req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:P-256","-nodes","-days","1",
             "-keyout",directory/"ca.key","-out",directory/"ca.pem","-subj","/CN=pilot-ca",stderr=subprocess.DEVNULL)
-        issue(directory,"likedocker-server",",IP:127.0.0.1" + (",DNS:*.preview.test" if args.phase2 else ""))
+        issue(directory,"basalt-server",",IP:127.0.0.1" + (",DNS:*.preview.test" if args.phase2 else ""))
         control = port()
         nodes = {}
         for i,lima in enumerate(args.nodes):
@@ -402,7 +402,7 @@ def main():
         cfg = {"listen":f"127.0.0.1:{control}", "workers":{k:f"https://127.0.0.1:{v.host_port}" for k,v in nodes.items()},
                "limits":{"per_user":2 if args.writable_fork else 1,"per_tenant":2,"queue":8,"idle_seconds":-1},
                "credentials":{}, "tls":{k:str(directory/v) for k,v in
-                   {"cert":"likedocker-server.pem","key":"likedocker-server.key","ca":"ca.pem"}.items()}}
+                   {"cert":"basalt-server.pem","key":"basalt-server.key","ca":"ca.pem"}.items()}}
         if args.native_bundle:
             name,url=start_native(stack,directory,args.server_bin,args.native_bundle,control)
             cfg["workers"][name]=url
@@ -418,7 +418,7 @@ def main():
         stack.callback(sql,"DROP SCHEMA "+schema+" CASCADE")
         log = stack.enter_context((directory/"server.log").open("w+"))
         process = subprocess.Popen([args.server_bin,"server","--config",config],
-                                   env={**os.environ,"LIKEDOCKER_DATABASE_URL":dsn,"LIKEDOCKER_PILOT_METRICS":"1"},stdout=log,stderr=log)
+                                   env={**os.environ,"BASALT_DATABASE_URL":dsn,"BASALT_PILOT_METRICS":"1"},stdout=log,stderr=log)
         stack.callback(stop_process, process)
         apis = [API("https://"+cfg["listen"],directory/"ca.pem",tok) for tok in tokens]
         def ready():

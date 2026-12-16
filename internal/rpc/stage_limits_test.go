@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
+	"github.com/hejw/basalt/internal/core/filetree"
 )
 
 func TestStageImportLimitsAndAtomicReplacement(t *testing.T) {

@@ -8,11 +8,11 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
-	taskid "github.com/hejw/likedocker/internal/core/id"
+	"github.com/hejw/basalt/internal/core/filetree"
+	taskid "github.com/hejw/basalt/internal/core/id"
 )
 
-const BaseHeader = "X-Likedocker-Base"
+const BaseHeader = "X-Basalt-Base"
 
 // Only the private host-to-guest vsock server exposes this streaming endpoint.
 func (c *Client) projectFiles(ctx context.Context, method, rev string, data io.Reader) (*http.Response, error) {

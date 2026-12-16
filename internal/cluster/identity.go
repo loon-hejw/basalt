@@ -16,7 +16,7 @@ func peer(r *http.Request, name string) bool {
 func (c ServerConfig) authenticate(r *http.Request) (Principal, bool) {
 	for _, name := range c.IdentityProxies {
 		if peer(r, name) {
-			p := Principal{Tenant: r.Header.Get("X-Likedocker-Tenant"), Owner: r.Header.Get("X-Likedocker-Owner"), Permissions: strings.Fields(r.Header.Get("X-Likedocker-Permissions"))}
+			p := Principal{Tenant: r.Header.Get("X-Basalt-Tenant"), Owner: r.Header.Get("X-Basalt-Owner"), Permissions: strings.Fields(r.Header.Get("X-Basalt-Permissions"))}
 			return p, p.valid()
 		}
 	}

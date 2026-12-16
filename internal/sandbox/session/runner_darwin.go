@@ -13,10 +13,10 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/hejw/likedocker/internal/core/netutil"
-	"github.com/hejw/likedocker/internal/core/process"
-	sandboxpolicy "github.com/hejw/likedocker/internal/policy"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/core/netutil"
+	"github.com/hejw/basalt/internal/core/process"
+	sandboxpolicy "github.com/hejw/basalt/internal/policy"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 //go:embed task.sb

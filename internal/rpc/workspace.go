@@ -3,7 +3,7 @@ package rpc
 import (
 	"context"
 
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/workspace"
 )
 
 func UpdateWorkspace(ctx context.Context, store workspace.Revisions, view workspace.View, r Request) (Result, error) {

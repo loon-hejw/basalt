@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
+	"github.com/hejw/basalt/internal/core/filetree"
 )
 
 func TestStageDeltaAcrossTasksAndNodes(t *testing.T) {

@@ -39,7 +39,7 @@ func TestSharedRuntimeDependencyBoundaries(t *testing.T) {
 			t.Run(platform+"/"+arch, func(t *testing.T) {
 				for _, dep := range dependencies(t, platform, arch, packages...) {
 					for _, upper := range []string{
-						"github.com/hejw/likedocker/internal/cluster",
+						"github.com/hejw/basalt/internal/cluster",
 						"k8s.io", "sigs.k8s.io/controller-runtime", "github.com/containerd/containerd",
 						"github.com/containerd/ttrpc", "github.com/Code-Hex/vz", "go.opentelemetry.io/otel",
 						"github.com/lib/pq", "github.com/jackc/pgx", "github.com/modelcontextprotocol/go-sdk",
@@ -56,7 +56,7 @@ func TestSharedRuntimeDependencyBoundaries(t *testing.T) {
 
 func TestBinaryDependencyBoundaries(t *testing.T) {
 	for _, arch := range []string{"amd64", "arm64"} {
-		for _, role := range []string{"likedocker-guest", "likedocker-proxy"} {
+		for _, role := range []string{"basalt-guest", "basalt-proxy"} {
 			t.Run(arch+"/"+role, func(t *testing.T) {
 				for _, dep := range dependencies(t, "linux", arch, "./cmd/"+role) {
 					for _, module := range []string{
@@ -77,15 +77,15 @@ func TestBinaryDependencyBoundaries(t *testing.T) {
 func TestMainBinaryAndSubmoduleBoundaries(t *testing.T) {
 	for _, platform := range []string{"linux", "darwin"} {
 		for _, arch := range []string{"amd64", "arm64"} {
-			t.Run("likedocker/"+platform+"/"+arch, func(t *testing.T) {
-				for _, dep := range dependencies(t, platform, arch, "./cmd/likedocker") {
+			t.Run("basalt/"+platform+"/"+arch, func(t *testing.T) {
+				for _, dep := range dependencies(t, platform, arch, "./cmd/basalt") {
 					for _, forbidden := range []string{
 						"k8s.io", "sigs.k8s.io/controller-runtime",
 						"github.com/containerd/containerd", "github.com/containerd/ttrpc",
 						"github.com/Code-Hex/vz",
 					} {
 						if dep == forbidden || strings.HasPrefix(dep, forbidden+"/") {
-							t.Errorf("cmd/likedocker imports %s", dep)
+							t.Errorf("cmd/basalt imports %s", dep)
 						}
 					}
 				}
@@ -93,15 +93,15 @@ func TestMainBinaryAndSubmoduleBoundaries(t *testing.T) {
 		}
 	}
 	for _, arch := range []string{"amd64", "arm64"} {
-		t.Run("likedocker-microvm-oci/linux/"+arch, func(t *testing.T) {
-			for _, dep := range dependencies(t, "linux", arch, "./cmd/likedocker-microvm-oci") {
+		t.Run("basalt-microvm-oci/linux/"+arch, func(t *testing.T) {
+			for _, dep := range dependencies(t, "linux", arch, "./cmd/basalt-microvm-oci") {
 				for _, forbidden := range []string{
 					"k8s.io", "sigs.k8s.io/controller-runtime",
 					"github.com/containerd/containerd", "github.com/containerd/ttrpc",
 					"github.com/lib/pq", "github.com/Code-Hex/vz", "go.opentelemetry.io/otel",
 				} {
 					if dep == forbidden || strings.HasPrefix(dep, forbidden+"/") {
-						t.Errorf("cmd/likedocker-microvm-oci imports %s", dep)
+						t.Errorf("cmd/basalt-microvm-oci imports %s", dep)
 					}
 				}
 			}
@@ -117,7 +117,7 @@ func TestMainBinaryAndSubmoduleBoundaries(t *testing.T) {
 	}{
 		{
 			name:      "k8s-controller",
-			dir:       "../cmd/likedocker-k8s-controller",
+			dir:       "../cmd/basalt-k8s-controller",
 			platform:  "linux",
 			arch:      "arm64",
 			cgo:       "0",
@@ -125,7 +125,7 @@ func TestMainBinaryAndSubmoduleBoundaries(t *testing.T) {
 		},
 		{
 			name:      "containerd-shim",
-			dir:       "../cmd/containerd-shim-likedocker-v2",
+			dir:       "../cmd/containerd-shim-basalt-v2",
 			platform:  "linux",
 			arch:      "arm64",
 			cgo:       "0",
@@ -133,7 +133,7 @@ func TestMainBinaryAndSubmoduleBoundaries(t *testing.T) {
 		},
 		{
 			name:      "vz-helper",
-			dir:       "../cmd/likedocker-vz-helper",
+			dir:       "../cmd/basalt-vz-helper",
 			platform:  "darwin",
 			arch:      "arm64",
 			cgo:       "1",
@@ -158,7 +158,7 @@ func TestCoreDependencyBoundaries(t *testing.T) {
 		for _, arch := range []string{"amd64", "arm64"} {
 			t.Run(platform+"/"+arch, func(t *testing.T) {
 				for _, dep := range dependencies(t, platform, arch, "./internal/core/...") {
-					if !strings.HasPrefix(dep, "github.com/hejw/likedocker/internal/core/") && !strings.HasPrefix(dep, "golang.org/x/sys/") {
+					if !strings.HasPrefix(dep, "github.com/hejw/basalt/internal/core/") && !strings.HasPrefix(dep, "golang.org/x/sys/") {
 						t.Errorf("unexpected core dependency %s", dep)
 					}
 				}

@@ -15,8 +15,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
-	"github.com/hejw/likedocker/internal/auth"
-	"github.com/hejw/likedocker/internal/image"
+	"github.com/hejw/basalt/internal/auth"
+	"github.com/hejw/basalt/internal/image"
 )
 
 // PulledImage summarizes a completed pull.

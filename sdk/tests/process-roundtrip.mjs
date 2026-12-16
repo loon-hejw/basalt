@@ -4,7 +4,7 @@ import {setTimeout as pause} from "node:timers/promises";
 import {Client} from "../typescript/dist/index.js";
 
 const id = process.argv[2];
-const client = new Client(process.env.LIKEDOCKER_SERVER, process.env.LIKEDOCKER_TOKEN);
+const client = new Client(process.env.BASALT_SERVER, process.env.BASALT_TOKEN);
 const {process_id: pid} = await client.startProcess(id, ["/bin/sh", "-c",
   'stty -echo; printf ready; IFS= read -r word; printf "%s " "$word"; stty size; exit 9'], {pty: true, rows: 20, cols: 60});
 assert((await client.listProcesses(id)).some(p => p.process_id === pid));

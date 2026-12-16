@@ -10,7 +10,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// PrivateStateRoot may harden an existing likedocker store. Never chmod a
+// PrivateStateRoot may harden an existing basalt store. Never chmod a
 // populated unrelated directory supplied as --root.
 func PrivateStateRoot(path string) error {
 	abs, err := filepath.Abs(path)
@@ -19,7 +19,7 @@ func PrivateStateRoot(path string) error {
 	}
 	home, _ := os.UserHomeDir()
 	if abs == "/" || abs == home || abs == filepath.Clean(os.TempDir()) {
-		return fmt.Errorf("expected a dedicated likedocker state directory: %s", path)
+		return fmt.Errorf("expected a dedicated basalt state directory: %s", path)
 	}
 	return privateDirectory(abs, true)
 }

@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/workspace"
 )
 
 func TestMergeForkFromAnotherWorkerPreservesParentDraft(t *testing.T) {
@@ -82,8 +82,8 @@ func TestMergeScratchSharesCapacityAndHandlesOlderWorkers(t *testing.T) {
 				w.WriteHeader(http.StatusMethodNotAllowed)
 				return
 			}
-			w.Header().Set("X-Likedocker-Fork-Bytes", "16384")
-			w.Header().Set("X-Likedocker-Fork-Paths", "4")
+			w.Header().Set("X-Basalt-Fork-Bytes", "16384")
+			w.Header().Set("X-Basalt-Fork-Paths", "4")
 		}))
 		view := func() remoteForkView {
 			return remoteForkView{url: node.URL + "/", client: node.Client(), budget: map[string]filetree.ArchiveUsage{}}

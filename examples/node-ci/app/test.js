@@ -4,6 +4,6 @@ const { greeting, VERSION } = require("./main.js");
 
 test("greeting", () => {
   const g = greeting();
-  assert.ok(g.startsWith("hello from likedocker CI"));
+  assert.ok(g.startsWith("hello from basalt CI"));
   assert.ok(g.includes(VERSION));
 });

@@ -7,8 +7,8 @@ import (
 	"net"
 	"net/url"
 
-	"github.com/hejw/likedocker/internal/egress"
-	"github.com/hejw/likedocker/internal/policy"
+	"github.com/hejw/basalt/internal/egress"
+	"github.com/hejw/basalt/internal/policy"
 )
 
 func (t Task) SecurityPolicy() *policy.Policy {

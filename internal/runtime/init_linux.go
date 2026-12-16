@@ -11,9 +11,9 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/hejw/likedocker/internal/core/process"
-	"github.com/hejw/likedocker/internal/policy"
-	"github.com/hejw/likedocker/internal/volume"
+	"github.com/hejw/basalt/internal/core/process"
+	"github.com/hejw/basalt/internal/policy"
+	"github.com/hejw/basalt/internal/volume"
 	"golang.org/x/sys/unix"
 )
 
@@ -74,7 +74,7 @@ func InitMain() error {
 		if err := mountContainerFilesystems(); err != nil {
 			return fmt.Errorf("mount container filesystems: %w", err)
 		}
-		if os.Getenv("LIKEDOCKER_RESTRICTED") == "1" {
+		if os.Getenv("BASALT_RESTRICTED") == "1" {
 			if err := os.MkdirAll("/dev", 0755); err != nil {
 				return err
 			}
@@ -109,7 +109,7 @@ func InitMain() error {
 	}
 
 	if os.Getenv(envSyncWait) != "" {
-		pipe := os.NewFile(syncFD, "likedocker-sync")
+		pipe := os.NewFile(syncFD, "basalt-sync")
 		if pipe == nil {
 			return fmt.Errorf("missing sync pipe")
 		}
@@ -125,7 +125,7 @@ func InitMain() error {
 			return err
 		}
 	}
-	if os.Getenv("LIKEDOCKER_RESTRICTED") == "1" {
+	if os.Getenv("BASALT_RESTRICTED") == "1" {
 		return supervisePayload(userArgs)
 	}
 	return execUser(userArgs, nil)
@@ -151,7 +151,7 @@ func execUser(userArgs []string, control *os.File) error {
 			if os.Getenv(envRequireWorkdir) != "" {
 				return fmt.Errorf("enter working directory %q: %w", wd, err)
 			}
-			fmt.Fprintf(os.Stderr, "likedocker: warning: chdir %q: %v\n", wd, err)
+			fmt.Fprintf(os.Stderr, "basalt: warning: chdir %q: %v\n", wd, err)
 		}
 	}
 
@@ -159,7 +159,7 @@ func execUser(userArgs []string, control *os.File) error {
 	if err != nil {
 		return fmt.Errorf("look up command %q: %w", userArgs[0], err)
 	}
-	if os.Getenv("LIKEDOCKER_PAYLOAD_READY") == "1" {
+	if os.Getenv("BASALT_PAYLOAD_READY") == "1" {
 		f := os.NewFile(4, "ready")
 		if _, err = f.Write([]byte{syncReady}); err != nil {
 			return err
@@ -171,7 +171,7 @@ func execUser(userArgs []string, control *os.File) error {
 	}
 	cmd := &exec.Cmd{Path: binary, Args: userArgs, Env: finalEnv, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 		SysProcAttr: &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}}
-	if os.Getenv("LIKEDOCKER_EXEC_TTY") == "1" {
+	if os.Getenv("BASALT_EXEC_TTY") == "1" {
 		cmd.SysProcAttr.Setpgid = false
 		cmd.SysProcAttr.Setsid = true
 		cmd.SysProcAttr.Setctty = true
@@ -274,7 +274,7 @@ func openVolumeTargetMode(rootfs, target string, isDir bool) (*os.File, error) {
 
 func bindVolumes(rootfs string, mounts []volume.Mount) error {
 	var ns *os.File
-	restricted := os.Getenv("LIKEDOCKER_RESTRICTED") == "1"
+	restricted := os.Getenv("BASALT_RESTRICTED") == "1"
 	hostUserNS := os.Getenv(envHostUserNS) == "1"
 	for _, m := range mounts {
 		info, err := os.Stat(m.Source)

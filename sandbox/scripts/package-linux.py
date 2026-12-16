@@ -19,7 +19,7 @@ def mount(source, dest, writable=False):
 
 def package(arch):
     platform = "linux/" + arch
-    name = "likedocker-sandbox-linux-" + arch
+    name = "basalt-sandbox-linux-" + arch
     work = BASE / "bin/linux-build" / arch
     tools = work / "bin"
     tools.mkdir(exist_ok=True, parents=True)
@@ -27,7 +27,7 @@ def package(arch):
     subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-ldflags=-s -w", "-o",
                     str(tools) + "/", "./cmd/..."], cwd=BASE.parent, env=env, check=True)
     subprocess.run(["bash", SCRIPTS / "fetch-linux-assets.sh", arch, work / "downloads"], check=True)
-    tag = "likedocker-sandbox-toolchain:bookworm-" + arch
+    tag = "basalt-sandbox-toolchain:bookworm-" + arch
     with (SCRIPTS / "linux-rootfs.Dockerfile").open("rb") as recipe:
         subprocess.run(["docker", "build", "--platform", platform, "-t", tag, "-"], stdin=recipe, check=True)
     with tempfile.TemporaryDirectory(dir=work) as tmp:

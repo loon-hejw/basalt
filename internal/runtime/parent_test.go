@@ -53,15 +53,15 @@ func contains(ss []string, target string) bool {
 func TestBuildInitCommandSetsRootfsEnv(t *testing.T) {
 	spec := ContainerSpec{Hostname: "box1", Args: []string{"/bin/sh"}}
 
-	withRootfs := buildInitCommand(spec, "/var/lib/likedocker/containers/abc/merged", nil)
-	if !envContains(withRootfs.Env, "LIKEDOCKER_ROOTFS=/var/lib/likedocker/containers/abc/merged") {
-		t.Errorf("expected LIKEDOCKER_ROOTFS in env, got %v", withRootfs.Env)
+	withRootfs := buildInitCommand(spec, "/var/lib/basalt/containers/abc/merged", nil)
+	if !envContains(withRootfs.Env, "BASALT_ROOTFS=/var/lib/basalt/containers/abc/merged") {
+		t.Errorf("expected BASALT_ROOTFS in env, got %v", withRootfs.Env)
 	}
 
 	noRootfs := buildInitCommand(spec, "", nil)
 	for _, e := range noRootfs.Env {
-		if strings.HasPrefix(e, "LIKEDOCKER_ROOTFS=") {
-			t.Errorf("did not expect LIKEDOCKER_ROOTFS when rootfs empty, got %q", e)
+		if strings.HasPrefix(e, "BASALT_ROOTFS=") {
+			t.Errorf("did not expect BASALT_ROOTFS when rootfs empty, got %q", e)
 		}
 	}
 }
@@ -83,14 +83,14 @@ func TestBuildInitCommandPassesImageConfig(t *testing.T) {
 		WorkingDir: "/go",
 	}
 	cmd := buildInitCommand(spec, "/some/rootfs", nil)
-	if !envContains(cmd.Env, `LIKEDOCKER_IMAGE_ENV=["PATH=/usr/local/go/bin"]`) {
-		t.Errorf("missing LIKEDOCKER_IMAGE_ENV; env=%v", cmd.Env)
+	if !envContains(cmd.Env, `BASALT_IMAGE_ENV=["PATH=/usr/local/go/bin"]`) {
+		t.Errorf("missing BASALT_IMAGE_ENV; env=%v", cmd.Env)
 	}
-	if !envContains(cmd.Env, `LIKEDOCKER_EXPLICIT_ENV=["FOO=bar"]`) {
-		t.Errorf("missing LIKEDOCKER_EXPLICIT_ENV; env=%v", cmd.Env)
+	if !envContains(cmd.Env, `BASALT_EXPLICIT_ENV=["FOO=bar"]`) {
+		t.Errorf("missing BASALT_EXPLICIT_ENV; env=%v", cmd.Env)
 	}
-	if !envContains(cmd.Env, "LIKEDOCKER_WORKDIR=/go") {
-		t.Errorf("missing LIKEDOCKER_WORKDIR; env=%v", cmd.Env)
+	if !envContains(cmd.Env, "BASALT_WORKDIR=/go") {
+		t.Errorf("missing BASALT_WORKDIR; env=%v", cmd.Env)
 	}
 }
 
@@ -139,11 +139,11 @@ func TestBuildInitCommand_DetachOverrideWins(t *testing.T) {
 
 func TestBuildInitCommand_PrivilegedEnv(t *testing.T) {
 	priv := buildInitCommand(ContainerSpec{Args: []string{"/bin/true"}, Privileged: true}, "", nil)
-	if !envContains(priv.Env, "LIKEDOCKER_PRIVILEGED=1") {
-		t.Errorf("privileged: env missing LIKEDOCKER_PRIVILEGED=1: %v", priv.Env)
+	if !envContains(priv.Env, "BASALT_PRIVILEGED=1") {
+		t.Errorf("privileged: env missing BASALT_PRIVILEGED=1: %v", priv.Env)
 	}
 	plain := buildInitCommand(ContainerSpec{Args: []string{"/bin/true"}}, "", nil)
-	if envContains(plain.Env, "LIKEDOCKER_PRIVILEGED=1") {
-		t.Errorf("non-privileged: env unexpectedly has LIKEDOCKER_PRIVILEGED=1")
+	if envContains(plain.Env, "BASALT_PRIVILEGED=1") {
+		t.Errorf("non-privileged: env unexpectedly has BASALT_PRIVILEGED=1")
 	}
 }

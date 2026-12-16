@@ -7,12 +7,12 @@ import (
 	"path/filepath"
 	"reflect"
 
-	"github.com/hejw/likedocker/internal/core/netutil"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/egress"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/snapshot"
+	"github.com/hejw/basalt/internal/core/netutil"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/egress"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/snapshot"
 )
 
 const opBindWarm = "bind-warm-member"

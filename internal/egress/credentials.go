@@ -23,8 +23,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/safefs"
-	"github.com/hejw/likedocker/internal/policy"
+	"github.com/hejw/basalt/internal/core/safefs"
+	"github.com/hejw/basalt/internal/policy"
 )
 
 // Credential records are operator configuration. A workload can name a reference but cannot select its backing file.
@@ -169,7 +169,7 @@ func (p *Policy) Configure(spec *policy.Policy, tenant, owner string) ([]byte, e
 			}
 		} else {
 			var err error
-			entries, err = resolve(os.Getenv("LIKEDOCKER_CREDENTIALS"), spec, tenant, owner)
+			entries, err = resolve(os.Getenv("BASALT_CREDENTIALS"), spec, tenant, owner)
 			if err != nil {
 				return nil, err
 			}
@@ -188,7 +188,7 @@ func (p *Policy) Configure(spec *policy.Policy, tenant, owner string) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	ca := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "likedocker sandbox egress"}, NotBefore: now.Add(-time.Minute), NotAfter: now.AddDate(1, 0, 0), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	ca := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "basalt sandbox egress"}, NotBefore: now.Add(-time.Minute), NotAfter: now.AddDate(1, 0, 0), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
 	for domain := range interceptHosts {
 		ca.PermittedDNSDomains = append(ca.PermittedDNSDomains, domain)
 	}
@@ -222,7 +222,7 @@ func (b binding) apply(h http.Header) {
 		return
 	}
 	v := vals[0]
-	marker := "LIKEDOCKER_SECRET_" + b.Name
+	marker := "BASALT_SECRET_" + b.Name
 	switch b.Scheme {
 	case "bearer":
 		scheme, token, ok := strings.Cut(v, " ")
@@ -262,6 +262,6 @@ func CheckCredentials(p *policy.Policy, tenant, owner string) error {
 		tenant = "local"
 		owner = fmt.Sprintf("uid-%d", os.Getuid())
 	}
-	_, err := resolve(os.Getenv("LIKEDOCKER_CREDENTIALS"), p, tenant, owner)
+	_, err := resolve(os.Getenv("BASALT_CREDENTIALS"), p, tenant, owner)
 	return err
 }

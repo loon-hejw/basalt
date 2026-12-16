@@ -202,7 +202,7 @@ var errPlatformNotFound = errors.New("platform unavailable in OCI archive")
 // LoadArchive verifies each content-addressed blob before it publishes a tag.
 func (s *Store) LoadArchive(ctx context.Context, in io.Reader, ref, platform string) (ImageManifest, error) {
 	var record ImageManifest
-	dir, err := os.MkdirTemp("", "likedocker-oci-load-")
+	dir, err := os.MkdirTemp("", "basalt-oci-load-")
 	if err != nil {
 		return record, err
 	}
@@ -455,7 +455,7 @@ const layoutVersion = `{"imageLayoutVersion":"1.0.0"}`
 
 func (s *Store) exportLayer(ctx context.Context, id string, write func(string, int64, io.Reader) error) (oci.Descriptor, error) {
 	var d oci.Descriptor
-	f, err := os.CreateTemp("", "likedocker-oci-layer-")
+	f, err := os.CreateTemp("", "basalt-oci-layer-")
 	if err != nil {
 		return d, err
 	}

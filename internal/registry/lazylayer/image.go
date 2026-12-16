@@ -13,7 +13,7 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
-	"github.com/hejw/likedocker/internal/image"
+	"github.com/hejw/basalt/internal/image"
 )
 
 // Resolve selects verified ranges for annotated layers. An unannotated layer

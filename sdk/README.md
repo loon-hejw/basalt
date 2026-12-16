@@ -1,6 +1,6 @@
-# likedocker 客户端
+# basalt 客户端
 
-Python 3.9+ 和 TypeScript（Node.js 20+）客户端使用控制面的 HTTPS v1 API。以下示例从仓库根目录安装或打包。将 `LIKEDOCKER_SERVER` 设为控制面的 HTTPS 地址，例如 `https://sandbox.example.com:8443`，将 `LIKEDOCKER_TOKEN` 设为有 read、manage 和 execute 权限的令牌。示例中的 `nfs` 是部署时配置的存储名称。
+Python 3.9+ 和 TypeScript（Node.js 20+）客户端使用控制面的 HTTPS v1 API。以下示例从仓库根目录安装或打包。将 `BASALT_SERVER` 设为控制面的 HTTPS 地址，例如 `https://sandbox.example.com:8443`，将 `BASALT_TOKEN` 设为有 read、manage 和 execute 权限的令牌。示例中的 `nfs` 是部署时配置的存储名称。
 
 ## Python
 
@@ -11,10 +11,10 @@ python3 -m pip install ./sdk/python
 ```python
 import os
 import ssl
-from likedocker import Client
+from basalt import Client
 
-client = Client(os.environ["LIKEDOCKER_SERVER"], os.environ["LIKEDOCKER_TOKEN"],
-                tls=ssl.create_default_context(cafile=os.getenv("LIKEDOCKER_CA")))
+client = Client(os.environ["BASALT_SERVER"], os.environ["BASALT_TOKEN"],
+                tls=ssl.create_default_context(cafile=os.getenv("BASALT_CA")))
 task = client.create({"driver": "microvm", "storage": "nfs", "kind": "session"})
 sid = task["id"]
 try:
@@ -29,12 +29,12 @@ finally:
 
 ## TypeScript
 
-在 `sdk/typescript` 目录执行 `npm ci` 和 `npm pack`，然后在应用目录执行 `npm install /path/to/likedocker-0.1.0.tgz`。私有 CA 可在启动 Node.js 前通过 `NODE_EXTRA_CA_CERTS` 指定。
+在 `sdk/typescript` 目录执行 `npm ci` 和 `npm pack`，然后在应用目录执行 `npm install /path/to/basalt-0.1.0.tgz`。私有 CA 可在启动 Node.js 前通过 `NODE_EXTRA_CA_CERTS` 指定。
 
 ```ts
-import { Client } from "likedocker";
+import { Client } from "basalt";
 
-const client = new Client(process.env.LIKEDOCKER_SERVER!, process.env.LIKEDOCKER_TOKEN!);
+const client = new Client(process.env.BASALT_SERVER!, process.env.BASALT_TOKEN!);
 const { id } = await client.create({ driver: "microvm", storage: "nfs", kind: "session" });
 try {
   await client.wait(id);
@@ -97,7 +97,7 @@ with client.attach_process(sid, pid, offset=offset) as term:
 
 ## 端到端验证
 
-配置上述地址和令牌，并将 `LIKEDOCKER_TEST_SPEC` 设为该测试集群可以调度的会话 JSON（关闭软件包安装授权）。可选的 `LIKEDOCKER_TEST_TEMPLATE` 用于验证预热认领。以下脚本在控制面创建自己的测试会话，验证执行结果和停机恢复，随后回收会话。
+配置上述地址和令牌，并将 `BASALT_TEST_SPEC` 设为该测试集群可以调度的会话 JSON（关闭软件包安装授权）。可选的 `BASALT_TEST_TEMPLATE` 用于验证预热认领。以下脚本在控制面创建自己的测试会话，验证执行结果和停机恢复，随后回收会话。
 
 ```sh
 PYTHONPATH=sdk/python python3 sdk/tests/roundtrip.py

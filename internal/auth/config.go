@@ -1,4 +1,4 @@
-// Package auth manages registry credentials stored in ~/.likedocker/config.json
+// Package auth manages registry credentials stored in ~/.basalt/config.json
 // and resolves the effective credentials for a pull.
 package auth
 
@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/hejw/likedocker/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/storage"
 )
 
 // Credentials is a username/password pair. Empty means anonymous.
@@ -28,13 +28,13 @@ type configFile struct {
 	Auths map[string]authEntry `json:"auths"`
 }
 
-// DefaultPath returns ~/.likedocker/config.json.
+// DefaultPath returns ~/.basalt/config.json.
 func DefaultPath() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		home = "/root"
 	}
-	return filepath.Join(home, ".likedocker", "config.json")
+	return filepath.Join(home, ".basalt", "config.json")
 }
 
 func load(path string) (configFile, error) {
@@ -87,7 +87,7 @@ func write(path string, cf configFile) error {
 }
 
 // Resolve returns the effective credentials for registry. Precedence:
-// non-empty flag override > env (LIKEDOCKER_REGISTRY_USER/PASS) > config file >
+// non-empty flag override > env (BASALT_REGISTRY_USER/PASS) > config file >
 // anonymous. env is injected for testability; pass nil to read os.Getenv.
 func Resolve(path, registry string, override Credentials, env map[string]string) Credentials {
 	if !override.IsEmpty() {
@@ -99,8 +99,8 @@ func Resolve(path, registry string, override Credentials, env map[string]string)
 		}
 		return os.Getenv(k)
 	}
-	if u := get("LIKEDOCKER_REGISTRY_USER"); u != "" {
-		return Credentials{Username: u, Password: get("LIKEDOCKER_REGISTRY_PASS")}
+	if u := get("BASALT_REGISTRY_USER"); u != "" {
+		return Credentials{Username: u, Password: get("BASALT_REGISTRY_PASS")}
 	}
 	cf, err := load(path)
 	if err != nil {

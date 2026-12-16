@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/driver"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/driver"
 	"golang.org/x/sys/unix"
 )
 
@@ -97,9 +97,9 @@ func TestFlushFailureKeepsRemoteOwner(t *testing.T) {
 }
 
 func TestMountedStorageFlushFailure(t *testing.T) {
-	profile := os.Getenv("LIKEDOCKER_TEST_STORAGE")
+	profile := os.Getenv("BASALT_TEST_STORAGE")
 	if profile == "" {
-		t.Skip("set LIKEDOCKER_TEST_STORAGE to a mounted test profile")
+		t.Skip("set BASALT_TEST_STORAGE to a mounted test profile")
 	}
 	cfg, err := LoadConfigAt(ConfigPath, nil)
 	if err != nil {
@@ -151,7 +151,7 @@ func testFlushFailure(t *testing.T, parent string) {
 }
 
 func TestConsumedRemovalWaitsForWriterOnNFS(t *testing.T) {
-	mount := os.Getenv("LIKEDOCKER_TEST_FORK_NFS")
+	mount := os.Getenv("BASALT_TEST_FORK_NFS")
 	if mount == "" {
 		t.Skip("requires a scratch NFS mount")
 	}
@@ -227,7 +227,7 @@ func TestConsumedRemovalWaitsForWriterOnNFS(t *testing.T) {
 }
 
 func TestRemoveWaitsForBranchOnNFS(t *testing.T) {
-	mount := os.Getenv("LIKEDOCKER_TEST_FORK_NFS")
+	mount := os.Getenv("BASALT_TEST_FORK_NFS")
 	if mount == "" {
 		t.Skip("requires a scratch NFS mount")
 	}

@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/hejw/likedocker/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/storage"
 )
 
 const DefaultRoot = storage.DefaultRoot

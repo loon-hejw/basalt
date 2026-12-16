@@ -11,10 +11,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
-	taskid "github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/snapshot"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/core/filetree"
+	taskid "github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/snapshot"
+	"github.com/hejw/basalt/internal/workspace"
 )
 
 func (m *Manager) backup(t Task) (snapshot.Backend, string, string, error) {

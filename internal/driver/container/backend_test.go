@@ -4,9 +4,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/core/storage"
-	"github.com/hejw/likedocker/internal/sandbox/session"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/core/storage"
+	"github.com/hejw/basalt/internal/sandbox/session"
+	"github.com/hejw/basalt/internal/state"
 )
 
 func TestServiceRecognizesHistoricalNamedVolume(t *testing.T) {

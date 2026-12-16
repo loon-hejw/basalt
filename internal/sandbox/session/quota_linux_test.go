@@ -6,12 +6,12 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/driver"
+	"github.com/hejw/basalt/internal/driver"
 )
 
 func TestExecReusesQuotaAndRecreatesOnlyWithExclusiveLease(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("LIKEDOCKER_CGROUP_ROOT", root)
+	t.Setenv("BASALT_CGROUP_ROOT", root)
 	const id = "quota-test"
 	w := &Workload{Spec: driver.Spec{CPUs: 0.5, MemoryMiB: 64}}
 	if _, err := taskQuota(id, w, false); !errors.Is(err, errMissingQuota) {

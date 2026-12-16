@@ -9,14 +9,14 @@ import (
 	"os"
 	"path/filepath"
 
-	taskid "github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/safefs"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/policy"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/snapshot"
-	"github.com/hejw/likedocker/internal/workspace"
+	taskid "github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/safefs"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/policy"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/snapshot"
+	"github.com/hejw/basalt/internal/workspace"
 	"golang.org/x/sys/unix"
 )
 

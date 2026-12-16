@@ -12,11 +12,11 @@ import (
 )
 
 const (
-	PathHeader   = "X-Likedocker-Preview-Path"
-	ProbeHeader  = "X-Likedocker-Preview"
-	TenantHeader = "X-Likedocker-Preview-Tenant"
-	OwnerHeader  = "X-Likedocker-Preview-Owner"
-	CookiePrefix = "__Host-Likedocker-Preview-"
+	PathHeader   = "X-Basalt-Preview-Path"
+	ProbeHeader  = "X-Basalt-Preview"
+	TenantHeader = "X-Basalt-Preview-Tenant"
+	OwnerHeader  = "X-Basalt-Preview-Owner"
+	CookiePrefix = "__Host-Basalt-Preview-"
 )
 
 // Transport opens a fresh connection inside the chosen sandbox for each request.
@@ -43,7 +43,7 @@ func Forward(w http.ResponseWriter, r *http.Request, transport http.RoundTripper
 			out.URL.RawQuery = r.URL.RawQuery
 			for key := range out.Header {
 				lower := strings.ToLower(key)
-				if lower == "authorization" || lower == "proxy-authorization" || lower == "forwarded" || strings.HasPrefix(lower, "x-forwarded-") || strings.HasPrefix(lower, "x-likedocker-") {
+				if lower == "authorization" || lower == "proxy-authorization" || lower == "forwarded" || strings.HasPrefix(lower, "x-forwarded-") || strings.HasPrefix(lower, "x-basalt-") {
 					out.Header.Del(key)
 				}
 			}
@@ -64,7 +64,7 @@ func Forward(w http.ResponseWriter, r *http.Request, transport http.RoundTripper
 		},
 		ModifyResponse: func(res *http.Response) error {
 			for key := range res.Header {
-				if strings.HasPrefix(strings.ToLower(key), "x-likedocker-") {
+				if strings.HasPrefix(strings.ToLower(key), "x-basalt-") {
 					res.Header.Del(key)
 				}
 			}

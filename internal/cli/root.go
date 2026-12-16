@@ -4,8 +4,8 @@ import (
 	"os"
 	"runtime"
 
-	"github.com/hejw/likedocker/internal/core/storage"
-	"github.com/hejw/likedocker/internal/driver/local"
+	"github.com/hejw/basalt/internal/core/storage"
+	"github.com/hejw/basalt/internal/driver/local"
 	"github.com/spf13/cobra"
 )
 
@@ -13,7 +13,7 @@ const linuxOnly = "linux_only"
 
 func NewRootCommand(root string) *cobra.Command {
 	rootCmd := &cobra.Command{
-		Use:           "likedocker",
+		Use:           "basalt",
 		Short:         "Manage containers, sandbox sessions and CI pipelines",
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -53,7 +53,7 @@ func Execute() error {
 			return err
 		}
 	}
-	if custom := os.Getenv("LIKEDOCKER_ROOT"); custom != "" {
+	if custom := os.Getenv("BASALT_ROOT"); custom != "" {
 		root = custom
 	}
 	return NewRootCommand(root).Execute()

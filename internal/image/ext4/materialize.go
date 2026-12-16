@@ -16,9 +16,9 @@ import (
 	"strings"
 
 	"github.com/Microsoft/hcsshim/ext4/tar2ext4"
-	"github.com/hejw/likedocker/internal/core/storage"
-	"github.com/hejw/likedocker/internal/image"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/core/storage"
+	"github.com/hejw/basalt/internal/image"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 func Materialize(ctx context.Context, store *image.Store, m image.ImageManifest, bootVersion string, mountPoints ...string) (string, error) {

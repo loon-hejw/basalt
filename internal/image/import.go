@@ -13,13 +13,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
-	"github.com/hejw/likedocker/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/core/storage"
 	"golang.org/x/sys/unix"
 )
 
 // Import extracts a rootfs tar (optionally gzip-compressed) as a single
-// content-addressed layer and writes a likedocker manifest for name:tag.
+// content-addressed layer and writes a basalt manifest for name:tag.
 func (s *Store) Import(tarPath, name, tag string) error {
 	f, err := os.Open(tarPath)
 	if err != nil {
@@ -123,12 +123,12 @@ func ExtractTar(r io.Reader, dest string) error {
 }
 
 func extractTar(r io.Reader, dest string, members map[string]Member) error {
-	maxBytes, err := storage.ByteLimit("LIKEDOCKER_IMAGE_LAYER_MAX_BYTES", 4<<30)
+	maxBytes, err := storage.ByteLimit("BASALT_IMAGE_LAYER_MAX_BYTES", 4<<30)
 	if err != nil {
 		return err
 	}
 	maxEntries := 250_000
-	const entryLimitEnv = "LIKEDOCKER_IMAGE_LAYER_MAX_ENTRIES"
+	const entryLimitEnv = "BASALT_IMAGE_LAYER_MAX_ENTRIES"
 	if value := os.Getenv(entryLimitEnv); value != "" {
 		maxEntries, err = strconv.Atoi(value)
 		if err != nil || maxEntries <= 0 {

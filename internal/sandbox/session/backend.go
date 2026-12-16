@@ -7,15 +7,15 @@ import (
 	"io"
 	"os"
 
-	"github.com/hejw/likedocker/internal/cachemount"
-	"github.com/hejw/likedocker/internal/cgroups"
-	taskid "github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/driver/container/isolation"
-	"github.com/hejw/likedocker/internal/egress"
-	"github.com/hejw/likedocker/internal/policy"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/cachemount"
+	"github.com/hejw/basalt/internal/cgroups"
+	taskid "github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/driver/container/isolation"
+	"github.com/hejw/basalt/internal/egress"
+	"github.com/hejw/basalt/internal/policy"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/workspace"
 )
 
 // Backend shares the durable workspace and snapshot lifecycle between Seatbelt and Linux sessions.
@@ -88,7 +88,7 @@ func (b *Backend) prepare(ctx context.Context, s driver.Spec) (*Workload, error)
 		}
 	}
 	if s.Image == "" && b.Manager.runtimeDir == "" {
-		return nil, errors.New("specify an OCI image or install the offline runtime alongside likedocker")
+		return nil, errors.New("specify an OCI image or install the offline runtime alongside basalt")
 	}
 	if s.Storage == "" {
 		s.Storage = "local"
@@ -112,7 +112,7 @@ func (b *Backend) prepare(ctx context.Context, s driver.Spec) (*Workload, error)
 	}
 	// A per-task process limit requires a delegated cgroup on the shared-UID runner.
 	explicitQuota := s.CPUs > 0 || s.MemoryMiB > 0 || s.Policy != nil && s.Policy.PidsMax > 0
-	if b.Kind == driver.Container && (w.Isolation != "landlock" || explicitQuota || os.Getenv("LIKEDOCKER_CGROUP_ROOT") != "") {
+	if b.Kind == driver.Container && (w.Isolation != "landlock" || explicitQuota || os.Getenv("BASALT_CGROUP_ROOT") != "") {
 		w.PidsMax = cgroups.DefaultPidsMax
 		if p := s.Policy; p != nil && p.PidsMax > 0 {
 			w.PidsMax = p.PidsMax

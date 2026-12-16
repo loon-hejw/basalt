@@ -11,14 +11,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hejw/likedocker/internal/cachemount"
-	"github.com/hejw/likedocker/internal/core/id"
+	"github.com/hejw/basalt/internal/cachemount"
+	"github.com/hejw/basalt/internal/core/id"
 )
 
 const OpCacheDigest = "dependency-cache-digest"
 const GuestCachePath = "/dependency-cache/v2/"
-const GuestCacheSeqHeader = "X-Likedocker-Cache-Seq"
-const guestCacheHeader = "X-Likedocker-Guest-Caches"
+const GuestCacheSeqHeader = "X-Basalt-Cache-Seq"
+const guestCacheHeader = "X-Basalt-Guest-Caches"
 
 type GuestCache struct {
 	Lease    string `json:"lease"`

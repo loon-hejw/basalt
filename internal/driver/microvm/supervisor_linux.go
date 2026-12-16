@@ -16,12 +16,12 @@ import (
 	"syscall"
 	"time"
 
-	taskid "github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/netutil"
-	"github.com/hejw/likedocker/internal/core/safefs"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/rpc"
+	taskid "github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/netutil"
+	"github.com/hejw/basalt/internal/core/safefs"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 const (
@@ -42,7 +42,7 @@ func SupervisorLauncher(exe string, configs ...string) func(string, string, int,
 		defer r.Close()
 		cmd := exec.Command(exe, append([]string{SupervisorCommand, profile, id, strconv.Itoa(uid)}, mode...)...)
 		if len(configs) == 1 {
-			cmd.Env = append(os.Environ(), "LIKEDOCKER_VM_CONFIG="+configs[0])
+			cmd.Env = append(os.Environ(), "BASALT_VM_CONFIG="+configs[0])
 		}
 		cmd.ExtraFiles = []*os.File{w}
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

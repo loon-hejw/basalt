@@ -1,5 +1,5 @@
 package main
 
-import "github.com/hejw/likedocker/internal/cli"
+import "github.com/hejw/basalt/internal/cli"
 
 func main() { cli.Main() }

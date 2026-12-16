@@ -1,6 +1,6 @@
 package cluster
 
-import "github.com/hejw/likedocker/internal/policy"
+import "github.com/hejw/basalt/internal/policy"
 
 func (s *server) admitPolicy(spec *Spec, p Principal) error {
 	effective, err := policy.Restrict(spec.Policy, s.cfg.PolicyCeiling)

@@ -9,15 +9,15 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/netutil"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/egress"
-	"github.com/hejw/likedocker/internal/image"
-	"github.com/hejw/likedocker/internal/image/ext4"
-	"github.com/hejw/likedocker/internal/registry"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/netutil"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/egress"
+	"github.com/hejw/basalt/internal/image"
+	"github.com/hejw/basalt/internal/image/ext4"
+	"github.com/hejw/basalt/internal/registry"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 type Backend struct {
@@ -124,7 +124,7 @@ func (b *Backend) Create(ctx context.Context, s driver.Spec) (driver.Instance, e
 			mounts = append(mounts, m.Target())
 		}
 		if s.Policy != nil && (len(s.Policy.Secrets) > 0 || s.Tenant == driver.WarmPoolTenant) {
-			mounts = append(mounts, "/run/likedocker-trust")
+			mounts = append(mounts, "/run/basalt-trust")
 		}
 		drive, err = ext4.Materialize(ctx, b.Images, m, b.Config.TemplateVersion, mounts...)
 		if err != nil {

@@ -1,6 +1,6 @@
 # Phase 2 实施与验收
 
-Phase 2 面向 Linux 用户命名空间容器和 Firecracker 会话。两个后端都要能启动后台 Web 服务，从客户端断开并重连终端，再从浏览器访问该服务。经典容器另以 `likedocker run --policy` 和 `likedocker exec -it` 验收。Rootless 常驻服务属于 Phase 3。[长期路线图](../specs/2026-12-02-phase2-to-phase4-roadmap-design.md)
+Phase 2 面向 Linux 用户命名空间容器和 Firecracker 会话。两个后端都要能启动后台 Web 服务，从客户端断开并重连终端，再从浏览器访问该服务。经典容器另以 `basalt run --policy` 和 `basalt exec -it` 验收。Rootless 常驻服务属于 Phase 3。[长期路线图](../specs/2026-12-02-phase2-to-phase4-roadmap-design.md)
 
 | 里程碑 | 合入顺序 | 公开入口 |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ Linux 导入按已验证的 DiffID 准备可复用的只读 OverlayFS 层。从 
 
 Linux arm64 验收将同一个两层 OCI 镜像分别用 OverlayFS 挂载和完整物化，逐项核对了文件内容、可见路径、普通权限、sticky 位、UID/GID、硬链接和符号链接，以及 whiteout、opaque 目录和目录替换。内核 6.8 上的 IDMAP lower 经临时挂载点交给 OverlayFS，内核取得引用后立即释放这些挂载点和文件描述符。[镜像层回归测试](../../internal/image/lower_linux_test.go)
 
-端到端测试从临时 OCI registry 拉取两层镜像。两个经典容器在宿主的 service UID 分别为 262144 和 327680，容器内均读出镜像文件属主 `42:23`。第一个容器改写私有 upper 后，第二个仍读到原值。可写 OCI 沙箱和它的 fork 使用同一组只读层。删除标签并执行 GC 后，运行中、已停止及 fork 会话均保留数据，最后一个 fork 删除后，GC 回收了原生层和相应的归档文件树。使用 Linux root、静态 BusyBox 和支持 IDMAP 的 OverlayFS 节点运行 `sudo python3 sandbox/tests/oci-layers-e2e.py --binary ./likedocker` 即可复验。[公开入口验收](../../sandbox/tests/oci-layers-e2e.py)
+端到端测试从临时 OCI registry 拉取两层镜像。两个经典容器在宿主的 service UID 分别为 262144 和 327680，容器内均读出镜像文件属主 `42:23`。第一个容器改写私有 upper 后，第二个仍读到原值。可写 OCI 沙箱和它的 fork 使用同一组只读层。删除标签并执行 GC 后，运行中、已停止及 fork 会话均保留数据，最后一个 fork 删除后，GC 回收了原生层和相应的归档文件树。使用 Linux root、静态 BusyBox 和支持 IDMAP 的 OverlayFS 节点运行 `sudo python3 sandbox/tests/oci-layers-e2e.py --binary ./basalt` 即可复验。[公开入口验收](../../sandbox/tests/oci-layers-e2e.py)
 
 ### 1 GiB 镜像的计时边界
 
@@ -46,9 +46,9 @@ Linux arm64 验收将同一个两层 OCI 镜像分别用 OverlayFS 挂载和完�
 两次归档都包含静态 BusyBox 和一个 1 GiB 普通零文件。12 月 1 日原归档的 SHA-256 为 `77964a62c11013378e9ce88d559b7eb08159b97040af9b1448e3f1bdac0a32a1`。本次使用原节点的静态 BusyBox 重新生成归档，SHA-256 为 `12df5f38b6d6d503b315826b2dbd7ef6ba5b7b005dca4ac42d542f81671f3dd1`，因此两次运行可比较相同规模的工作负载。按以下命令在测试节点复建并校验本次归档。
 
 ```sh
-python3 sandbox/tests/oci-layers-e2e.py --large-fixture /var/tmp/likedocker-1g.tgz
-sudo python3 sandbox/tests/startup_latency.py --driver container --binary ./likedocker \
-  --archive /var/tmp/likedocker-1g.tgz \
+python3 sandbox/tests/oci-layers-e2e.py --large-fixture /var/tmp/basalt-1g.tgz
+sudo python3 sandbox/tests/startup_latency.py --driver container --binary ./basalt \
+  --archive /var/tmp/basalt-1g.tgz \
   --sha256 12df5f38b6d6d503b315826b2dbd7ef6ba5b7b005dca4ac42d542f81671f3dd1 \
   --iterations 50 --max-first-create-p50-ms 150
 ```
@@ -82,7 +82,7 @@ Python 和 TypeScript 各在两个后端执行输入、resize、发送信号、�
 
 OpenAPI 3.1 描述公开 `/v1` 接口的实际方法、路径、权限、媒体类型、错误和幂等头。Stage 包含 OPTIONS 协商、PUT 同步、POST 执行及 GET 下载。MCP 按实际 HTTP transport 声明方法。WebSocket 记录握手和进程帧。由路由一致性测试在 CI 中核对规范及注册的方法和路径。[集群路由](../../internal/cluster/api.go) · [OpenAPI 3.1](https://spec.openapis.org/oas/v3.1.1.html)
 
-远程 `likedocker sandbox --server` 使用与现有 HTTPS 客户端一致的 TLS 与 Bearer 设置，覆盖 claim、release、fork、merge、ps、logs、preview。两个 SDK 的启动只提交一次，断线重连复用进程句柄与最后已读的偏移。MCP 暴露后台进程启停及输出读取。验收将 CLI、SDK 和 MCP 连到同一控制面，并以第二个身份验证归属隔离。
+远程 `basalt sandbox --server` 使用与现有 HTTPS 客户端一致的 TLS 与 Bearer 设置，覆盖 claim、release、fork、merge、ps、logs、preview。两个 SDK 的启动只提交一次，断线重连复用进程句柄与最后已读的偏移。MCP 暴露后台进程启停及输出读取。验收将 CLI、SDK 和 MCP 连到同一控制面，并以第二个身份验证归属隔离。
 
 按控制面、Worker/Guest、客户端顺序升级。Worker 按后端上报能力，新控制面兼容旧报告，仅向具备对应能力的实例发送新操作。验收包括新控制面与旧 Worker、新 Worker 与旧 Guest，以及两个 Linux 后端的公开入口。CI 的依赖测试覆盖共享进程和镜像代码，检查反向引入控制面、Kubernetes 或 containerd shim 的情况。
 
@@ -106,20 +106,20 @@ Linux arm64 全量 Go 测试覆盖真实 PostgreSQL、NFS、XFS、cgroup v2 及�
 
 ### 复验
 
-以下命令在有 Lima、已登记的 `likedocker-sandbox` PostgreSQL 项目和可用 `nfs` profile 的 macOS 开发机执行。测试节点需要 KVM、宿主配置指向的 Guest 模板、静态 BusyBox（含 httpd）、XFS 工具及可用的 NFS 挂载。两个 Worker 可以位于同一测试节点。脚本为每次运行签发证书、划出配额卷、创建并删除独立 schema，然后删除临时实例和卷。依赖及脚本见 [联合验收入口](../../sandbox/tests/cluster-lima.py) 和 [客户端场景](../../sandbox/tests/phase2_roundtrip.py)。
+以下命令在有 Lima、已登记的 `basalt-sandbox` PostgreSQL 项目和可用 `nfs` profile 的 macOS 开发机执行。测试节点需要 KVM、宿主配置指向的 Guest 模板、静态 BusyBox（含 httpd）、XFS 工具及可用的 NFS 挂载。两个 Worker 可以位于同一测试节点。脚本为每次运行签发证书、划出配额卷、创建并删除独立 schema，然后删除临时实例和卷。依赖及脚本见 [联合验收入口](../../sandbox/tests/cluster-lima.py) 和 [客户端场景](../../sandbox/tests/phase2_roundtrip.py)。
 
 ```sh
 out=$(mktemp -d)
-go build -o "$out/controller" ./cmd/likedocker
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o "$out/worker" ./cmd/likedocker
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o "$out/guest" ./cmd/likedocker-guest
+go build -o "$out/controller" ./cmd/basalt
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o "$out/worker" ./cmd/basalt
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o "$out/guest" ./cmd/basalt-guest
 python3 -m venv "$out/venv"
 "$out/venv/bin/pip" install ./sdk/python playwright
 "$out/venv/bin/playwright" install chromium
 npm --prefix sdk/typescript ci && npm --prefix sdk/typescript run build
 "$out/venv/bin/python" sandbox/tests/cluster-lima.py --phase2 \
   --server-bin "$out/controller" --worker-bin "$out/worker" --guest-bin "$out/guest" \
-  --container-node likedocker-sandbox-b likedocker-sandbox-b
+  --container-node basalt-sandbox-b basalt-sandbox-b
 ```
 
 该矩阵使用宿主 root 建立 Linux 命名空间，沙箱命令在工作负载身份下执行。Phase 3 单独验收无宿主 root 的经典常驻服务及其缓存路径。

@@ -50,7 +50,7 @@ func imageArchiveCommands(parent *cobra.Command, root string) {
 		if output == "" || output == "-" {
 			return st.SaveArchive(cmd.Context(), args[0], cmd.OutOrStdout())
 		}
-		f, err := os.CreateTemp(filepath.Dir(output), ".likedocker-save-")
+		f, err := os.CreateTemp(filepath.Dir(output), ".basalt-save-")
 		if err != nil {
 			return err
 		}

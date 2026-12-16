@@ -18,19 +18,19 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hejw/likedocker/internal/cachemount"
-	"github.com/hejw/likedocker/internal/core/netutil"
-	"github.com/hejw/likedocker/internal/core/process"
-	"github.com/hejw/likedocker/internal/core/safefs"
-	"github.com/hejw/likedocker/internal/policy"
-	"github.com/hejw/likedocker/internal/procman"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/cachemount"
+	"github.com/hejw/basalt/internal/core/netutil"
+	"github.com/hejw/basalt/internal/core/process"
+	"github.com/hejw/basalt/internal/core/safefs"
+	"github.com/hejw/basalt/internal/policy"
+	"github.com/hejw/basalt/internal/procman"
+	"github.com/hejw/basalt/internal/rpc"
 	"golang.org/x/sys/unix"
 )
 
 const ProcessCommand = "__sandbox_process"
 const QuiesceProcesses = "quiesce_session_processes"
-const workspaceSource = "/run/.likedocker-workspace-source"
+const workspaceSource = "/run/.basalt-workspace-source"
 
 func openProcessHelper() (*os.File, error) {
 	f, err := os.Open("/proc/self/exe")
@@ -162,7 +162,7 @@ func serveProcesses(c Config, exe *os.File) error {
 			defer cancel()
 		}
 		cmd := exec.CommandContext(lifetime, "/proc/self/fd/3", ProcessCommand)
-		cmd.Env = []string{"LIKEDOCKER_SANDBOX_INIT=" + string(raw)}
+		cmd.Env = []string{"BASALT_SANDBOX_INIT=" + string(raw)}
 		cmd.ExtraFiles = append([]*os.File{exe}, caches...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWPID | unix.CLONE_NEWNS | unix.CLONE_NEWIPC, AmbientCaps: []uintptr{unix.CAP_SYS_ADMIN, unix.CAP_SETPCAP, unix.CAP_DAC_OVERRIDE}}
 		if r.Op == rpc.OpExec {
@@ -206,7 +206,7 @@ func ProcessInit() error {
 		return errors.New("invalid process namespace")
 	}
 	var c Config
-	if err := json.Unmarshal([]byte(os.Getenv("LIKEDOCKER_SANDBOX_INIT")), &c); err != nil {
+	if err := json.Unmarshal([]byte(os.Getenv("BASALT_SANDBOX_INIT")), &c); err != nil {
 		return err
 	}
 	if !c.Resident {

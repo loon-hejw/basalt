@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/storage"
 )
 
 func TestImageManifestRoundTrip(t *testing.T) {

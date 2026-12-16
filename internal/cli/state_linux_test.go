@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/state"
 )
 
 func TestInspectAndPsRefreshWithoutWriting(t *testing.T) {

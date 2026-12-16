@@ -3,8 +3,8 @@ package snapshot
 import (
 	"errors"
 
-	taskid "github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/workspace"
+	taskid "github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/workspace"
 )
 
 func parseHead(data []byte, etag string) (workspace.Head, error) {

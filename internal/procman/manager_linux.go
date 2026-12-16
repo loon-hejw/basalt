@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/process"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/process"
 	"golang.org/x/sys/unix"
 )
 
@@ -142,7 +142,7 @@ func (m *Manager) Start(cmd *exec.Cmd, tty bool, rows, cols uint16, limit, timeo
 	}
 	defer ack.Close()
 	defer writeReady.Close()
-	cmd.Env = append(cmd.Env, "LIKEDOCKER_PROCESS_READY_FD="+strconv.Itoa(3+len(cmd.ExtraFiles)))
+	cmd.Env = append(cmd.Env, "BASALT_PROCESS_READY_FD="+strconv.Itoa(3+len(cmd.ExtraFiles)))
 	cmd.ExtraFiles = append(cmd.ExtraFiles, writeReady)
 	cmd.WaitDelay = 500 * time.Millisecond
 	if err = cmd.Start(); err != nil {

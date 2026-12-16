@@ -142,7 +142,7 @@ func TestReadRejectsSecurityOverrides(t *testing.T) {
 }
 
 func TestAllowedBindSourceRKE2(t *testing.T) {
-	bundle := "/run/containerd/likedocker/bundles/demo"
+	bundle := "/run/containerd/basalt/bundles/demo"
 	for _, okPath := range []string{
 		bundle + "/volumes/data",
 		"/var/lib/kubelet/pods/abc/volumes/empty",

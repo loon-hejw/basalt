@@ -3,7 +3,7 @@ package native
 import (
 	"testing"
 
-	"github.com/hejw/likedocker/internal/driver"
+	"github.com/hejw/basalt/internal/driver"
 )
 
 func TestNativeAdmission(t *testing.T) {

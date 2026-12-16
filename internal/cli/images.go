@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"text/tabwriter"
 
-	"github.com/hejw/likedocker/internal/image"
+	"github.com/hejw/basalt/internal/image"
 	"github.com/spf13/cobra"
 )
 

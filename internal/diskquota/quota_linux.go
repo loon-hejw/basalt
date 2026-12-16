@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"unsafe"
 
-	"github.com/hejw/likedocker/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/storage"
 	"golang.org/x/sys/unix"
 )
 
@@ -143,7 +143,7 @@ func Assign(dir string, gib int) error {
 }
 
 func quotaLock(dev uint64) (*os.File, error) {
-	return storage.Lock(filepath.Join("/run/likedocker-quota", fmt.Sprintf("%x.lock", dev)), false, 0700)
+	return storage.Lock(filepath.Join("/run/basalt-quota", fmt.Sprintf("%x.lock", dev)), false, 0700)
 }
 
 func setLimit(fd int, id uint32, gib int) error {

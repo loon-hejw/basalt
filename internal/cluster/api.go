@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	taskid "github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/tools"
+	taskid "github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/tools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -53,7 +53,7 @@ func (s *server) registerRoutes(mux routeMux) {
 	})
 	mux.HandleFunc("GET /metrics", s.authorize(permissionNodes, func(w http.ResponseWriter, r *http.Request, p Principal) error {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		_, err := fmt.Fprintf(w, "# TYPE likedocker_reconciles_active gauge\nlikedocker_reconciles_active %d\n# TYPE likedocker_reconciles_total counter\nlikedocker_reconciles_total %d\n", activeReconciles.Load(), totalReconciles.Load())
+		_, err := fmt.Fprintf(w, "# TYPE basalt_reconciles_active gauge\nbasalt_reconciles_active %d\n# TYPE basalt_reconciles_total counter\nbasalt_reconciles_total %d\n", activeReconciles.Load(), totalReconciles.Load())
 		if err != nil {
 			panic(http.ErrAbortHandler)
 		}

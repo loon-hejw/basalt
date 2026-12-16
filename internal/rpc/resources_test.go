@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hejw/likedocker/internal/policy"
+	"github.com/hejw/basalt/internal/policy"
 )
 
 func TestWorkspaceResourceObeysReadPolicyAcrossDirectoryNames(t *testing.T) {

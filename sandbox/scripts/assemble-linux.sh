@@ -18,7 +18,7 @@ case "$arch" in
 esac
 
 # Keep the guest's original ownership and image metadata inside ext4.
-bash /recipe/pack-template.sh "$root" /input/likedocker-guest "$fc/development.ext4"
+bash /recipe/pack-template.sh "$root" /input/basalt-guest "$fc/development.ext4"
 tar -xf /assets/firecracker.tgz -C "$work"
 release=$work/release-v1.18.0-$machine
 for program in firecracker jailer; do
@@ -47,11 +47,11 @@ for item in alternatives passwd group nsswitch.conf hosts resolv.conf ssl ca-cer
 done
 rm -rf "$ncfg/ssl/private"
 # The ext4 template already contains its guest agent. Native tasks need only the proxy helper.
-rm "$root/usr/local/bin/likedocker-guest"
-install -m 0755 /input/likedocker-proxy "$root/usr/local/bin/likedocker-proxy"
+rm "$root/usr/local/bin/basalt-guest"
+install -m 0755 /input/basalt-proxy "$root/usr/local/bin/basalt-proxy"
 mv "$root/usr" "$bundle/runtime/rootfs/usr"
 find "$bundle/runtime/rootfs" -type f -perm /6000 -exec chmod a-s {} +
-install -m 0755 /input/likedocker "$bundle/"
+install -m 0755 /input/basalt "$bundle/"
 cp /release-readme "$bundle/README.md"
 install -D -m 0644 /cluster-capacity.py "$bundle/tests/cluster_capacity.py"
 cp /vm-config.json "$bundle/examples/config.json"
@@ -64,7 +64,7 @@ printf 'linux/%s\n' "$arch" > "$bundle/PLATFORM"
 {
   cat "$bundle/PLATFORM" /recipe/linux-rootfs.Dockerfile
   awk -v target="$arch" '$1 == target' /recipe/linux-assets.lock
-  sha256sum /input/likedocker-proxy
+  sha256sum /input/basalt-proxy
   dpkg-query -W -f='${binary:Package}=${Version}\n' | LC_ALL=C sort
 } > "$bundle/runtime/sources.lock"
 tar --numeric-owner --sparse -czf "/out/$name.tar.gz" -C "$work" "$name"

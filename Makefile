@@ -2,9 +2,9 @@ GOARCH ?= $(shell go env GOARCH)
 LINUX_BIN ?= bin/linux-$(GOARCH)
 NATIVE_BIN ?= bin/native
 GOOS ?= $(shell go env GOOS)
-NATIVE_COMMANDS := ./cmd/likedocker
+NATIVE_COMMANDS := ./cmd/basalt
 ifeq ($(GOOS),linux)
-NATIVE_COMMANDS += ./cmd/likedocker-proxy
+NATIVE_COMMANDS += ./cmd/basalt-proxy
 endif
 
 .PHONY: build build-native build-linux workload test vet linux-release linux-e2e
@@ -17,7 +17,7 @@ build-native:
 build-linux:
 	mkdir -p "$(LINUX_BIN)"
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) go build -mod=readonly -trimpath -o "$(LINUX_BIN)/" ./cmd/...
-	ln -sf likedocker "$(LINUX_BIN)/likedocker-oci"
+	ln -sf basalt "$(LINUX_BIN)/basalt-oci"
 
 workload:
 	mkdir -p "$(LINUX_BIN)"
@@ -34,8 +34,8 @@ BUILD_PYTHON ?= python3
 MAC_BUILD := sandbox/bin/macos-build
 MAC_STAMPS := $(MAC_BUILD)/built
 MAC_TOOLS := openssl python bash coreutils curl git node
-MAC_RELEASE := sandbox/bin/likedocker-sandbox-darwin-arm64.tar.gz
-MAC_SOURCES := $(shell find cmd/likedocker internal -name '*.go') internal/sandbox/session/task.sb
+MAC_RELEASE := sandbox/bin/basalt-sandbox-darwin-arm64.tar.gz
+MAC_SOURCES := $(shell find cmd/basalt internal -name '*.go') internal/sandbox/session/task.sb
 MAC_S3_TEST_SERVER := $(MAC_BUILD)/test-s3/node_modules/.bin/s3rver
 
 .PHONY: macos-release macos-e2e
@@ -71,18 +71,18 @@ linux-release:
 S3RVER ?= $(shell command -v s3rver)
 linux-e2e:
 	@test -x "$(S3RVER)" || { echo "set S3RVER to the test s3rver executable" >&2; exit 1; }
-	$(BUILD_PYTHON) sandbox/tests/native-e2e.py sandbox/bin/likedocker-sandbox-linux-$(GOARCH).tar.gz "$(S3RVER)"
+	$(BUILD_PYTHON) sandbox/tests/native-e2e.py sandbox/bin/basalt-sandbox-linux-$(GOARCH).tar.gz "$(S3RVER)"
 
 .PHONY: vz-helper vz-notarize k8s-controller containerd-shim
 vz-helper:
 	mkdir -p "$(NATIVE_BIN)"
-	cd cmd/likedocker-vz-helper && CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -mod=readonly -trimpath -o "$(abspath $(NATIVE_BIN))/likedocker-vz-helper" .
+	cd cmd/basalt-vz-helper && CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -mod=readonly -trimpath -o "$(abspath $(NATIVE_BIN))/basalt-vz-helper" .
 vz-notarize: vz-helper
-	sandbox/scripts/sign-vz-helper.sh "$(NATIVE_BIN)/likedocker-vz-helper"
+	sandbox/scripts/sign-vz-helper.sh "$(NATIVE_BIN)/basalt-vz-helper"
 k8s-controller:
 	mkdir -p "$(LINUX_BIN)"
-	cd cmd/likedocker-k8s-controller && CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) go build -mod=readonly -trimpath -o "$(abspath $(LINUX_BIN))/likedocker-k8s-controller" .
+	cd cmd/basalt-k8s-controller && CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) go build -mod=readonly -trimpath -o "$(abspath $(LINUX_BIN))/basalt-k8s-controller" .
 containerd-shim:
 	mkdir -p "$(LINUX_BIN)"
-	CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) go build -mod=readonly -trimpath -o "$(LINUX_BIN)/likedocker-microvm-oci" ./cmd/likedocker-microvm-oci
-	cd cmd/containerd-shim-likedocker-v2 && CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) go build -mod=readonly -trimpath -o "$(abspath $(LINUX_BIN))/containerd-shim-likedocker-v2" .
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) go build -mod=readonly -trimpath -o "$(LINUX_BIN)/basalt-microvm-oci" ./cmd/basalt-microvm-oci
+	cd cmd/containerd-shim-basalt-v2 && CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) go build -mod=readonly -trimpath -o "$(abspath $(LINUX_BIN))/containerd-shim-basalt-v2" .

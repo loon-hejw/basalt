@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/netutil"
-	"github.com/hejw/likedocker/internal/procman"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/snapshot"
+	"github.com/hejw/basalt/internal/core/netutil"
+	"github.com/hejw/basalt/internal/procman"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/snapshot"
 )
 
 // Close cancels HTTP connections before their handlers finish. Track admitted

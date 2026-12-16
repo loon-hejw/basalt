@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hejw/likedocker/internal/policy"
+	"github.com/hejw/basalt/internal/policy"
 )
 
 type bufferedConn struct {

@@ -19,17 +19,17 @@ import (
 	"testing"
 	"time"
 
-	taskid "github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/rpc"
+	taskid "github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/rpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func testStore(t *testing.T) store {
 	t.Helper()
-	dsn := os.Getenv("LIKEDOCKER_TEST_DATABASE_URL")
+	dsn := os.Getenv("BASALT_TEST_DATABASE_URL")
 	if dsn == "" {
-		t.Skip("set LIKEDOCKER_TEST_DATABASE_URL to use an isolated test schema")
+		t.Skip("set BASALT_TEST_DATABASE_URL to use an isolated test schema")
 	}
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -282,8 +282,8 @@ func TestIdentityAndRPCBoundaries(t *testing.T) {
 		{"/internal/nodes/a", "POST", true, 403}, {"/v1/nodes", "GET", true, 403},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
-		req.Header.Set("X-Likedocker-Tenant", "forged")
-		req.Header.Set("X-Likedocker-Owner", "forged")
+		req.Header.Set("X-Basalt-Tenant", "forged")
+		req.Header.Set("X-Basalt-Owner", "forged")
 		if tc.bearer {
 			req.Header.Set("Authorization", "Bearer a-test-credential")
 		}
@@ -295,16 +295,16 @@ func TestIdentityAndRPCBoundaries(t *testing.T) {
 	}
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Header.Set("Authorization", "Bearer a-test-credential")
-	req.Header.Set("X-Likedocker-Owner", "forged")
+	req.Header.Set("X-Basalt-Owner", "forged")
 	p, ok := cfg.authenticate(req)
 	if !ok || p.Owner != "u" {
 		t.Fatal("untrusted owner override")
 	}
 	cfg.IdentityProxies = []string{"gateway.internal"}
 	req.Header.Del("Authorization")
-	req.Header.Set("X-Likedocker-Tenant", "blue")
-	req.Header.Set("X-Likedocker-Owner", "service-user")
-	req.Header.Set("X-Likedocker-Permissions", "read execute")
+	req.Header.Set("X-Basalt-Tenant", "blue")
+	req.Header.Set("X-Basalt-Owner", "service-user")
+	req.Header.Set("X-Basalt-Permissions", "read execute")
 	req.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{DNSNames: []string{"gateway.internal"}}}}}
 	p, ok = cfg.authenticate(req)
 	if !ok || p.Tenant != "blue" || p.Owner != "service-user" || !p.allows("execute") || p.allows("manage") {

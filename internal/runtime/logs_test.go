@@ -7,8 +7,8 @@ import (
 )
 
 func TestLogPath(t *testing.T) {
-	got := logPath("/var/lib/likedocker", "abc")
-	want := "/var/lib/likedocker/containers/abc/output.log"
+	got := logPath("/var/lib/basalt", "abc")
+	want := "/var/lib/basalt/containers/abc/output.log"
 	if got != want {
 		t.Errorf("logPath = %q, want %q", got, want)
 	}

@@ -11,9 +11,9 @@ import (
 )
 
 func TestIndependentXFSProjects(t *testing.T) {
-	mount := os.Getenv("LIKEDOCKER_TEST_XFS")
+	mount := os.Getenv("BASALT_TEST_XFS")
 	if mount == "" {
-		t.Skip("set LIKEDOCKER_TEST_XFS to a scratch XFS mount with project quotas")
+		t.Skip("set BASALT_TEST_XFS to a scratch XFS mount with project quotas")
 	}
 	var fs unix.Statfs_t
 	if err := unix.Statfs(mount, &fs); err != nil {
@@ -24,7 +24,7 @@ func TestIndependentXFSProjects(t *testing.T) {
 	}
 	project := func() string {
 		t.Helper()
-		dir, err := os.MkdirTemp(mount, "likedocker-quota-")
+		dir, err := os.MkdirTemp(mount, "basalt-quota-")
 		if err != nil {
 			t.Fatal(err)
 		}

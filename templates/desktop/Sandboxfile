@@ -1,6 +1,6 @@
 version: 1
 name: desktop-computer-use
-image: ghcr.io/likedocker/desktop:latest
+image: ghcr.io/basalt/desktop:latest
 driver: auto
 working_dir: /workspace
 resources:

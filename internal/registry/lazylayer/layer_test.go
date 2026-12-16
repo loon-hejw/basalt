@@ -72,7 +72,7 @@ func buildTestEstargz(t *testing.T, content string) ([]byte, string) {
 }
 
 func TestLazyLayerVerifyCacheAndDetachedContext(t *testing.T) {
-	want := strings.Repeat("likedocker-estargz-chunk-", 120)
+	want := strings.Repeat("basalt-estargz-chunk-", 120)
 	blob, toc := buildTestEstargz(t, want)
 	tr := &memRangeTransport{data: blob}
 	hc := &http.Client{Transport: tr}

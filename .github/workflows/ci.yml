@@ -63,4 +63,4 @@ jobs:
           for i in {1..60}; do docker exec "$instance" pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
           docker exec "$instance" pg_isready -h 127.0.0.1 -U postgres
           port=$(docker port "$instance" 5432/tcp)
-          LIKEDOCKER_TEST_DATABASE_URL="postgres://postgres:ci@${port}/postgres?sslmode=disable" go test -race -count=1 ./internal/cluster
+          BASALT_TEST_DATABASE_URL="postgres://postgres:ci@${port}/postgres?sslmode=disable" go test -race -count=1 ./internal/cluster

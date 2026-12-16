@@ -8,7 +8,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/hejw/likedocker/internal/volume"
+	"github.com/hejw/basalt/internal/volume"
 )
 
 // IsInitProcess reports whether this process was re-exec'd as the in-container
@@ -27,8 +27,8 @@ func parseInitArgs(argv []string) ([]string, error) {
 }
 
 // mergeEnv layers environment slices ("K=V") with later layers overriding
-// earlier ones by key, preserving first-seen order. Any LIKEDOCKER_-prefixed
-// variable is dropped so likedocker's internal control vars never leak into the
+// earlier ones by key, preserving first-seen order. Any BASALT_-prefixed
+// variable is dropped so basalt's internal control vars never leak into the
 // user process. Precedence (low to high) is the order the layers are passed:
 // host < image < explicit.
 func mergeEnv(layers ...[]string) []string {
@@ -41,7 +41,7 @@ func mergeEnv(layers ...[]string) []string {
 				continue
 			}
 			k := kv[:eq]
-			if strings.HasPrefix(k, "LIKEDOCKER_") {
+			if strings.HasPrefix(k, "BASALT_") {
 				continue
 			}
 			if i, ok := idx[k]; ok {
@@ -67,7 +67,7 @@ func decodeEnvJSON(s string) []string {
 	return v
 }
 
-// parseMountsEnv decodes the LIKEDOCKER_MOUNTS env var (a JSON array of volume
+// parseMountsEnv decodes the BASALT_MOUNTS env var (a JSON array of volume
 // mounts) passed by the parent. An empty/unset value means no volumes.
 func parseMountsEnv() ([]volume.Mount, error) {
 	raw := os.Getenv(envMounts)

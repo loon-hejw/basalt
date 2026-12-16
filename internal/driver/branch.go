@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/workspace"
 )
 
 // Brancher accepts preassigned IDs so a controller can reserve quota and

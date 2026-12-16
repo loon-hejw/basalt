@@ -18,7 +18,7 @@ def main():
     p.add_argument("binary", type=Path)
     p.add_argument("--driver", choices=["native", "container", "microvm"], required=True)
     p.add_argument("--bundle", type=Path)
-    p.add_argument("--server", help="test a running cluster with LIKEDOCKER_TOKEN")
+    p.add_argument("--server", help="test a running cluster with BASALT_TOKEN")
     p.add_argument("--ca", type=Path)
     p.add_argument("--image", help="optional OCI image that contains npm")
     args = p.parse_args()
@@ -27,7 +27,7 @@ def main():
         source = d/"src"
         source.mkdir()
         tarball = source/"fixture.tgz"
-        name = "likedocker-cache-fixture"
+        name = "basalt-cache-fixture"
         with tarfile.open(tarball,"w:gz") as archive:
             for path, raw in {"package.json":json.dumps({"name":name,"version":"1.0.0"}),"index.js":"module.exports = 42"}.items():
                 data = raw.encode()
@@ -40,9 +40,9 @@ def main():
         (source/"package-lock.json").write_text(json.dumps({"name":"cache-example","version":"1.0.0","lockfileVersion":3,
             "packages":{"":{"name":"cache-example","version":"1.0.0","dependencies":{name:"1.0.0"}},
             "node_modules/"+name:{"version":"1.0.0","resolved":f"https://registry.npmjs.org/{name}/-/{name}-1.0.0.tgz","integrity":integrity}}}))
-        env = {**os.environ, "LIKEDOCKER_ROOT":str(d/"state")}
+        env = {**os.environ, "BASALT_ROOT":str(d/"state")}
         if args.bundle:
-            env["LIKEDOCKER_BUNDLE"] = str(args.bundle.resolve())
+            env["BASALT_BUNDLE"] = str(args.bundle.resolve())
         for stage, mode, steps in [
             ("seed", "locked", ["npm cache add --offline ./fixture.tgz"]),
             ("install", "readonly", [

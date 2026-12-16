@@ -98,7 +98,7 @@ func (c *Cgroup) Delete() error {
 func (c *Cgroup) Open() (*os.File, error) { return os.Open(c.path()) }
 
 func configuredRoot() string {
-	if p := os.Getenv("LIKEDOCKER_CGROUP_ROOT"); filepath.IsAbs(p) {
+	if p := os.Getenv("BASALT_CGROUP_ROOT"); filepath.IsAbs(p) {
 		return p
 	}
 	return defaultRoot

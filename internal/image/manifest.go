@@ -11,11 +11,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
-	"github.com/hejw/likedocker/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/core/storage"
 )
 
-// ImageManifest is likedocker's own per-image record (not an OCI manifest).
+// ImageManifest is basalt's own per-image record (not an OCI manifest).
 // Layers are diffIDs ordered bottom (base) to top.
 type ImageManifest struct {
 	RawConfig      json.RawMessage `json:"oci_config,omitempty"`

@@ -17,13 +17,13 @@ func userDataRoot(config string) (string, error) {
 		}
 		base = filepath.Join(home, ".local", "share")
 	}
-	next := filepath.Join(base, "likedocker")
+	next := filepath.Join(base, "basalt")
 	if _, err := os.Lstat(next); err == nil {
 		return next, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	legacy := filepath.Join(config, "likedocker")
+	legacy := filepath.Join(config, "basalt")
 	for _, name := range []string{"images", "layers", "containers", "sessions", "volumes", "pipelines"} {
 		if info, err := os.Stat(filepath.Join(legacy, name)); err == nil && info.IsDir() {
 			return legacy, nil

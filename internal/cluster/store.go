@@ -5,14 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/hejw/likedocker/internal/tracecontext"
+	"github.com/hejw/basalt/internal/tracecontext"
 	"log/slog"
 	"reflect"
 	"time"
 
-	taskid "github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/metering"
+	taskid "github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/metering"
 	"github.com/lib/pq"
 )
 
@@ -116,7 +116,7 @@ func (s store) admitFor(ctx context.Context, tx *sql.Tx, p Principal, enqueue bo
 	}
 	var tenant, owner, queued int
 	err := tx.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE tenant=$1),count(*) FILTER(WHERE tenant=$1 AND owner=$2),
-	count(*) FILTER(WHERE state='queued' AND tenant<>'@likedocker-warm-pool') FROM lksb_tasks WHERE state IN `+reserved+` OR state='queued'`, p.Tenant, p.Owner).Scan(&tenant, &owner, &queued)
+	count(*) FILTER(WHERE state='queued' AND tenant<>'@basalt-warm-pool') FROM lksb_tasks WHERE state IN `+reserved+` OR state='queued'`, p.Tenant, p.Owner).Scan(&tenant, &owner, &queued)
 	if err != nil {
 		return err
 	}
@@ -229,7 +229,7 @@ const eligibleWorker = `n.report->>'protocol'='2'
   AND n.report->'drivers' ? d.name AND offer->'profiles' ? (q.spec->>'storage')
   AND (offer->>CASE WHEN COALESCE(q.spec->>'image','')='' THEN 'offline' ELSE 'oci' END)::boolean
   AND (jsonb_array_length(COALESCE(q.spec->'cache_mounts','[]'::jsonb))=0 OR COALESCE((offer->>'cache_mounts')::boolean,false))
-  AND (q.tenant<>'@likedocker-warm-pool' OR COALESCE((offer->>'warm_claims')::boolean,false))
+  AND (q.tenant<>'@basalt-warm-pool' OR COALESCE((offer->>'warm_claims')::boolean,false))
   AND (q.spec->>'kind' <> 'stage' OR (offer->>'stages')::boolean)
   AND COALESCE(NULLIF(q.arch,''), q.spec->>'arch', n.report->>'arch') = n.report->>'arch'
   AND (d.name <> 'microvm' OR q.kernel='' OR q.kernel=n.report->>'kernel_sha256')
@@ -263,7 +263,7 @@ WHERE q.state = 'queued' AND n.id = ANY($1) AND n.seen > now() - $2 * interval '
   AND used.starts < (n.report->>'start_slots')::int
 -- Rotate tenants, then choose their oldest eligible task. A clean resume
 -- prefers another compatible node before comparing reserved memory.
-ORDER BY (q.tenant='@likedocker-warm-pool'), turn.dispatched NULLS FIRST, q.queued, q.id,
+ORDER BY (q.tenant='@basalt-warm-pool'), turn.dispatched NULLS FIRST, q.queued, q.id,
          (n.id = q.node_id) ASC, used.mem, n.id
 LIMIT 1`
 
@@ -482,7 +482,7 @@ func (s store) nextDeadline(ctx context.Context) (time.Duration, error) {
 	var seconds float64
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(EXTRACT(epoch FROM MIN(deadline)-now()),15)::double precision
 		FROM (SELECT LEAST(t.expires_at,c.expires_at,
-		  CASE WHEN $1>0 AND t.state='running' AND t.tenant<>'@likedocker-warm-pool'
+		  CASE WHEN $1>0 AND t.state='running' AND t.tenant<>'@basalt-warm-pool'
 		       THEN t.last_used + $1*interval '1 second' END) AS deadline
 		  FROM lksb_tasks t LEFT JOIN lksb_sandbox_claims c ON t.id=c.sandbox_id
 		  WHERE NOT t.deleting AND t.state<>'deleted') deadlines WHERE deadline>now()`, s.limits.IdleSeconds).Scan(&seconds)
@@ -503,7 +503,7 @@ func (s store) due(ctx context.Context) ([]dueTask, error) {
 	t.state IN ('forking','binding','starting','pausing','resuming','executing','stopping','recovery') OR (t.state='paused' AND t.deleting)
 	OR (t.state='failed' AND t.deleting AND t.fork_parent<>'' AND NOT t.provisioned)
 	OR (t.state='running' AND (t.spec->>'kind'='job' OR t.deleting OR
-	($2>0 AND t.tenant<>'@likedocker-warm-pool' AND t.last_used < now()-$2*interval '1 second') OR NOT (n.report->'live' ? t.id)))))
+	($2>0 AND t.tenant<>'@basalt-warm-pool' AND t.last_used < now()-$2*interval '1 second') OR NOT (n.report->'live' ? t.id)))))
 	ORDER BY t.last_used,t.id`, offlineAfter.Seconds(), s.limits.IdleSeconds, pq.Array(s.workers))
 	if err != nil {
 		return nil, err
@@ -522,7 +522,7 @@ func (s store) due(ctx context.Context) ([]dueTask, error) {
 
 func (s store) idle(ctx context.Context, id string) (bool, error) {
 	var idle bool
-	err := s.db.QueryRowContext(ctx, `SELECT tenant<>'@likedocker-warm-pool' AND NOT EXISTS(SELECT 1 FROM lksb_sandbox_claims c WHERE c.sandbox_id=$1) AND $2>0 AND last_used<now()-$2*interval '1 second' FROM lksb_tasks WHERE id=$1`, id, s.limits.IdleSeconds).Scan(&idle)
+	err := s.db.QueryRowContext(ctx, `SELECT tenant<>'@basalt-warm-pool' AND NOT EXISTS(SELECT 1 FROM lksb_sandbox_claims c WHERE c.sandbox_id=$1) AND $2>0 AND last_used<now()-$2*interval '1 second' FROM lksb_tasks WHERE id=$1`, id, s.limits.IdleSeconds).Scan(&idle)
 	return idle, err
 }
 

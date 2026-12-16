@@ -9,8 +9,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/state"
 )
 
 func TestStageLogName(t *testing.T) {

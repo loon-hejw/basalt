@@ -1,4 +1,4 @@
-module github.com/hejw/likedocker
+module github.com/hejw/basalt
 
 go 1.25.0
 

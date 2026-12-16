@@ -8,9 +8,9 @@ import (
 	"os/exec"
 	"strconv"
 
-	"github.com/hejw/likedocker/internal/network"
-	"github.com/hejw/likedocker/internal/policy"
-	"github.com/hejw/likedocker/internal/volume"
+	"github.com/hejw/basalt/internal/network"
+	"github.com/hejw/basalt/internal/policy"
+	"github.com/hejw/basalt/internal/volume"
 )
 
 // initSentinel is the hidden first argument that tells a re-exec'd process
@@ -54,18 +54,18 @@ type ContainerSpec struct {
 const (
 	syncFD                 = 3
 	syncReady         byte = 1
-	envSyncWait            = "LIKEDOCKER_SYNC_WAIT"
-	envRequireWorkdir      = "LIKEDOCKER_REQUIRE_WORKDIR"
-	envHostname            = "LIKEDOCKER_HOSTNAME"
-	envRootfs              = "LIKEDOCKER_ROOTFS"
-	envMounts              = "LIKEDOCKER_MOUNTS"
-	envImage               = "LIKEDOCKER_IMAGE_ENV"
-	envExplicit            = "LIKEDOCKER_EXPLICIT_ENV"
-	envWorkdir             = "LIKEDOCKER_WORKDIR"
-	envPrivileged          = "LIKEDOCKER_PRIVILEGED"
-	envServicePolicy       = "LIKEDOCKER_SERVICE_POLICY"
-	envCapabilities        = "LIKEDOCKER_CAPABILITIES"
-	envHostUserNS          = "LIKEDOCKER_HOST_USERNS"
+	envSyncWait            = "BASALT_SYNC_WAIT"
+	envRequireWorkdir      = "BASALT_REQUIRE_WORKDIR"
+	envHostname            = "BASALT_HOSTNAME"
+	envRootfs              = "BASALT_ROOTFS"
+	envMounts              = "BASALT_MOUNTS"
+	envImage               = "BASALT_IMAGE_ENV"
+	envExplicit            = "BASALT_EXPLICIT_ENV"
+	envWorkdir             = "BASALT_WORKDIR"
+	envPrivileged          = "BASALT_PRIVILEGED"
+	envServicePolicy       = "BASALT_SERVICE_POLICY"
+	envCapabilities        = "BASALT_CAPABILITIES"
+	envHostUserNS          = "BASALT_HOST_USERNS"
 )
 
 // buildInitCommand prepares the re-exec command, including its namespaces,
@@ -94,8 +94,8 @@ func buildInitCommand(spec ContainerSpec, rootfs string, syncRead *os.File) *exe
 	}
 
 	env := []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", envHostname + "=" + spec.Hostname}
-	if value := os.Getenv("LIKEDOCKER_ROOTLESS_SERVICE"); value == "1" {
-		env = append(env, "LIKEDOCKER_ROOTLESS_SERVICE=1")
+	if value := os.Getenv("BASALT_ROOTLESS_SERVICE"); value == "1" {
+		env = append(env, "BASALT_ROOTLESS_SERVICE=1")
 	}
 	if spec.Policy != nil {
 		p, _ := json.Marshal(spec.Policy)
@@ -125,7 +125,7 @@ func buildInitCommand(spec ContainerSpec, rootfs string, syncRead *os.File) *exe
 		env = append(env, envRequireWorkdir+"=1")
 	}
 	if spec.restricted {
-		env = append(env, "LIKEDOCKER_RESTRICTED=1", "LIKEDOCKER_SERVICE_SUBUID="+strconv.Itoa(spec.serviceUID), "LIKEDOCKER_SERVICE_SUBGID="+strconv.Itoa(spec.serviceGID))
+		env = append(env, "BASALT_RESTRICTED=1", "BASALT_SERVICE_SUBUID="+strconv.Itoa(spec.serviceUID), "BASALT_SERVICE_SUBGID="+strconv.Itoa(spec.serviceGID))
 	}
 	if spec.hostUserNS {
 		env = append(env, envHostUserNS+"=1")

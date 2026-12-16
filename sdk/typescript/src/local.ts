@@ -4,10 +4,10 @@ import path from "node:path";
 export function defaultLocalSocketPath(): string {
   const runtimeDir = process.env.XDG_RUNTIME_DIR;
   if (runtimeDir && path.isAbsolute(runtimeDir)) {
-    return path.join(runtimeDir, "likedocker-local.sock");
+    return path.join(runtimeDir, "basalt-local.sock");
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-  return `/tmp/likedocker-local-${uid}.sock`;
+  return `/tmp/basalt-local-${uid}.sock`;
 }
 
 export function createUnixFetch(socketPath: string): typeof fetch {

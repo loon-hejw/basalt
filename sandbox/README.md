@@ -1,38 +1,38 @@
-# likedocker 沙箱
+# basalt 沙箱
 
-`likedocker sandbox` 为模型提供 `exec`、`read_file` 和 `write_file`。绑定共享工作区的任务还提供 `workspace_save` 和 `workspace_sync`。Linux 离线包同时提供 Firecracker 微虚拟机和免 KVM 的原生进程沙箱。Apple Silicon Mac 可使用原生离线包。各后端使用相同的终端和 MCP 工具，任务 ID 各自管理。
+`basalt sandbox` 为模型提供 `exec`、`read_file` 和 `write_file`。绑定共享工作区的任务还提供 `workspace_save` 和 `workspace_sync`。Linux 离线包同时提供 Firecracker 微虚拟机和免 KVM 的原生进程沙箱。Apple Silicon Mac 可使用原生离线包。各后端使用相同的终端和 MCP 工具，任务 ID 各自管理。
 
-离线包中的管理入口为 `likedocker sandbox`。将管理程序与解压后的 `runtime/` 放在同一目录。MCP 配置使用该程序的绝对路径，参数以 `sandbox` 开头。
+离线包中的管理入口为 `basalt sandbox`。将管理程序与解压后的 `runtime/` 放在同一目录。MCP 配置使用该程序的绝对路径，参数以 `sandbox` 开头。
 
-企业内网可以用 `likedocker server` 和 `likedocker worker` 启动控制服务和多后端 Worker，按租户和用户分配会话与短作业。[部署、API 与容量试点](#cluster)
+企业内网可以用 `basalt server` 和 `basalt worker` 启动控制服务和多后端 Worker，按租户和用户分配会话与短作业。[部署、API 与容量试点](#cluster)
 
 沙箱和 Pipeline 可通过 `--policy policy.yaml` 声明域名、凭据引用、文件访问和资源限制。[策略字段、凭据配置和 Linux Landlock](POLICY.md)
 
 ## Linux 离线发行包
 
-在目标 Linux 主机选择与 CPU 匹配的 `likedocker-sandbox-linux-arm64.tar.gz` 或 `likedocker-sandbox-linux-amd64.tar.gz`，把归档和同名 `.sha256` 文件放在同一目录。下面以 ARM64 为例。发行包自带管理 CLI、客机服务、Firecracker、jailer、内核、ext4 模板、JuiceFS、磁盘工具、静态出口代理和 Debian 用户态工具。运行时可离线使用，目标机器免装 Go、Docker、Lima、Python 或 Node.js。
+在目标 Linux 主机选择与 CPU 匹配的 `basalt-sandbox-linux-arm64.tar.gz` 或 `basalt-sandbox-linux-amd64.tar.gz`，把归档和同名 `.sha256` 文件放在同一目录。下面以 ARM64 为例。发行包自带管理 CLI、客机服务、Firecracker、jailer、内核、ext4 模板、JuiceFS、磁盘工具、静态出口代理和 Debian 用户态工具。运行时可离线使用，目标机器免装 Go、Docker、Lima、Python 或 Node.js。
 
 ```sh
-sha256sum -c likedocker-sandbox-linux-arm64.tar.gz.sha256
-tar -xzf likedocker-sandbox-linux-arm64.tar.gz
-cd likedocker-sandbox-linux-arm64
-./likedocker sandbox --driver container doctor
-id=$(./likedocker sandbox --driver container create)
-./likedocker sandbox --driver container exec "$id" -- ls -A
-./likedocker sandbox --driver container exec "$id" -- python -c 'import sys; print(sys.prefix)'
+sha256sum -c basalt-sandbox-linux-arm64.tar.gz.sha256
+tar -xzf basalt-sandbox-linux-arm64.tar.gz
+cd basalt-sandbox-linux-arm64
+./basalt sandbox --driver container doctor
+id=$(./basalt sandbox --driver container create)
+./basalt sandbox --driver container exec "$id" -- ls -A
+./basalt sandbox --driver container exec "$id" -- python -c 'import sys; print(sys.prefix)'
 ```
 
 ### 在多个 AI 会话之间保存项目文件
 
-创建任务时用 `--workspace` 指定长期保留的项目。下面在 Linux 容器后端打开同一用户的两个会话。macOS 使用相同命令并使用 `--driver native`。Firecracker 使用 `sudo likedocker sandbox create --storage nfs` 加上相同的工作区参数，工具命令使用 `likedocker sandbox`。
+创建任务时用 `--workspace` 指定长期保留的项目。下面在 Linux 容器后端打开同一用户的两个会话。macOS 使用相同命令并使用 `--driver native`。Firecracker 使用 `sudo basalt sandbox create --storage nfs` 加上相同的工作区参数，工具命令使用 `basalt sandbox`。
 
 ```sh
-a=$(./likedocker sandbox --driver container create --workspace sales --tenant acme --owner alice)
-b=$(./likedocker sandbox --driver container create --workspace sales --tenant acme --owner alice)
-./likedocker sandbox --driver container exec "$a" -- sh -c 'echo draft > report.txt'
-./likedocker sandbox --driver container workspace save "$a"
-./likedocker sandbox --driver container workspace sync "$b"
-./likedocker sandbox --driver container exec "$b" -- cat report.txt
+a=$(./basalt sandbox --driver container create --workspace sales --tenant acme --owner alice)
+b=$(./basalt sandbox --driver container create --workspace sales --tenant acme --owner alice)
+./basalt sandbox --driver container exec "$a" -- sh -c 'echo draft > report.txt'
+./basalt sandbox --driver container workspace save "$a"
+./basalt sandbox --driver container workspace sync "$b"
+./basalt sandbox --driver container exec "$b" -- cat report.txt
 ```
 
 - 新会话读取最新发布的版本。已有会话只在主动同步或保存时更新。Shell、Python、MCP 和 `put` 产生的项目文件参加同一次合并，包括二进制文件。每级目录中的 `.venv`、`node_modules`、`.git` 和 `__pycache__` 归各自会话。系统盘、home 和临时目录也各自独立。
@@ -46,26 +46,26 @@ b=$(./likedocker sandbox --driver container create --workspace sales --tenant ac
 ### 选择驱动和镜像
 
 ```sh
-likedocker sandbox run --driver container --image alpine:latest -- cat /etc/alpine-release
-sudo likedocker sandbox run --driver microvm --storage nfs --image alpine:latest -- cat /etc/alpine-release
-likedocker sandbox create --driver native --template bundle
+basalt sandbox run --driver container --image alpine:latest -- cat /etc/alpine-release
+sudo basalt sandbox run --driver microvm --storage nfs --image alpine:latest -- cat /etc/alpine-release
+basalt sandbox create --driver native --template bundle
 ```
 
-Linux 的 `container` 可使用离线 Bundle 或 OCI 镜像，`microvm` 可使用配置中的 `development` 模板或 OCI 工作负载盘。Firecracker 从可信模板启动 guest，另挂只读 ext4 镜像盘。使用 OCI 或 Pipeline 时，请安装本版发行包附带的 guest。镜像的 Env、WorkingDir 和默认命令随 OCI 清单加载。通过 `LIKEDOCKER_ROOT` 可指定本机镜像与 Pipeline 记录目录，通过 `LIKEDOCKER_BUNDLE` 可指定解包目录。
+Linux 的 `container` 可使用离线 Bundle 或 OCI 镜像，`microvm` 可使用配置中的 `development` 模板或 OCI 工作负载盘。Firecracker 从可信模板启动 guest，另挂只读 ext4 镜像盘。使用 OCI 或 Pipeline 时，请安装本版发行包附带的 guest。镜像的 Env、WorkingDir 和默认命令随 OCI 清单加载。通过 `BASALT_ROOT` 可指定本机镜像与 Pipeline 记录目录，通过 `BASALT_BUNDLE` 可指定解包目录。
 
-Linux 沙箱默认隔离网络。加入 `--network egress` 后，任务通过自身命名空间中的 `127.0.0.1:3128` 访问过滤代理。可通过 `allow_domains` 限定域名，参见[沙箱策略](POLICY.md)。前台作业也支持 `likedocker run --image alpine:latest --network egress -- COMMAND`。常驻服务使用 `run -d`、bridge 和端口映射。新建 Linux 用户命名空间任务和 MicroVM 命令默认最多使用 512 个进程和线程，显式的 `pids_max` 取策略校验后的值。普通用户应将 `LIKEDOCKER_CGROUP_ROOT` 指向已委派 pids 控制器的可写空子树。设置 CPU 或内存上限时还需委派对应控制器。
+Linux 沙箱默认隔离网络。加入 `--network egress` 后，任务通过自身命名空间中的 `127.0.0.1:3128` 访问过滤代理。可通过 `allow_domains` 限定域名，参见[沙箱策略](POLICY.md)。前台作业也支持 `basalt run --image alpine:latest --network egress -- COMMAND`。常驻服务使用 `run -d`、bridge 和端口映射。新建 Linux 用户命名空间任务和 MicroVM 命令默认最多使用 512 个进程和线程，显式的 `pids_max` 取策略校验后的值。普通用户应将 `BASALT_CGROUP_ROOT` 指向已委派 pids 控制器的可写空子树。设置 CPU 或内存上限时还需委派对应控制器。
 
 ### 可写 OCI 根盘与磁盘配额
 
 `container` 和 `microvm` 均可在创建时加 `--writable-root`。每个实例的 OverlayFS 私有层保存系统目录中的改动，底层镜像可供其他实例复用。普通 `exec` 以 UID 1000 运行，写入受镜像中目录所有者与权限约束。先更新 Firecracker 可信启动模板和需继续使用的旧任务根盘中的 guest，再升级 Worker。可写 OCI 任务需要启用 `guest_init` 和 `guest_writable_root`。Worker 在接收工具调用前验证 guest 的封盘协议，停机完成后才允许复制或迁移根盘。启用装包的任务通过独立管理入口运行包管理器。arm64 默认使用 Firecracker 的 `ttyS0` 并保留早期控制台，自定义内核可通过 `guest_console` 选择 `ttyAMA0` 或 `hvc0`。
 
 ```sh
-id=$(sudo likedocker sandbox --driver microvm create --storage nfs --image debian:bookworm-slim \
+id=$(sudo basalt sandbox --driver microvm create --storage nfs --image debian:bookworm-slim \
   --writable-root --allow-package-install --network egress)
-sudo likedocker sandbox --driver microvm install "$id" curl
-sudo likedocker sandbox --driver microvm exec "$id" -- curl --version
-sudo likedocker sandbox --driver microvm stop "$id"
-sudo likedocker sandbox --driver microvm start "$id"
+sudo basalt sandbox --driver microvm install "$id" curl
+sudo basalt sandbox --driver microvm exec "$id" -- curl --version
+sudo basalt sandbox --driver microvm stop "$id"
+sudo basalt sandbox --driver microvm start "$id"
 ```
 
 管理端按镜像选择 apt、apk、dnf 或 yum。软件源必须能通过任务的出口策略访问，也可使用镜像内的离线软件源。管理 RPC 只接收仓库包名。集群需要所有者身份、`manage` 权限和创建时的授权。安装包及其脚本写入该 VM 的私有根盘。重启保留这些文件。
@@ -74,15 +74,15 @@ Linux container 的 `--disk N` 以 GiB 为单位。将 worker 的任务状态目
 
 集群新建 container 会话和 job 默认使用 8 GiB 硬限额，调度器按照 worker 上报的 `hard_disk_quota` 选择节点。旧 Pipeline 的隐式 3 GiB 仍是阶段数据传输预算。多租户部署可设置控制面 `policy_ceiling.disk_gib` 为所有 container 阶段施加硬限额，也可在单个阶段规格声明 `hard_disk_quota: true`。
 
-已有本地记录可用 `sandbox start ID` 重启。用远端私有归档在新 container 节点恢复时提供同一 OCI 内容、存储和原始限额，例如 `likedocker sandbox --driver container start --storage shared --image app:release --writable-root --disk 2 ID`。归档恢复 workspace、home 和镜像私有层，重新创建临时目录。
+已有本地记录可用 `sandbox start ID` 重启。用远端私有归档在新 container 节点恢复时提供同一 OCI 内容、存储和原始限额，例如 `basalt sandbox --driver container start --storage shared --image app:release --writable-root --disk 2 ID`。归档恢复 workspace、home 和镜像私有层，重新创建临时目录。
 
 ### 普通用户运行原生进程沙箱
 
 `--driver container` 使用 Linux 用户、挂载、PID、网络、IPC 和 UTS 命名空间，与宿主共享内核。运行用户需要发行目录的写权限，正常模式需要内核允许该用户创建用户命名空间。受主机策略限制时，`doctor` 检测 Landlock，离线 bundle 的任务可用 `allow_landlock: true` 显式启用降级模式。任务内的 `/usr` 和系统配置来自离线包并只读，`/workspace`、`/home/sandbox` 和 `/tmp` 分属各任务。`/dev` 与 `/run` 各使用 1 MiB 的只读、禁止执行的 tmpfs。`/dev/shm` 是独立的 64 MiB 可写共享内存，也禁止执行。容器 Pipeline 的工作区挂载路径须位于 `/dev`、`/proc` 和 `/run` 之外。工具以任务内 UID 1000、零 capabilities 运行，默认命令搜索从 `/workspace/.venv/bin` 开始。
 
-默认关闭外部网络。`likedocker sandbox --driver container create --network egress` 为任务提供经过地址检查的 HTTP(S) 代理。外部连接由管理进程发起，存储凭据留在宿主侧。命令超时或退出时，一起回收其 PID 命名空间内的子进程。该模式适用于进程级隔离，需要独立内核和 VM 资源配额时使用 Firecracker。
+默认关闭外部网络。`basalt sandbox --driver container create --network egress` 为任务提供经过地址检查的 HTTP(S) 代理。外部连接由管理进程发起，存储凭据留在宿主侧。命令超时或退出时，一起回收其 PID 命名空间内的子进程。该模式适用于进程级隔离，需要独立内核和 VM 资源配额时使用 Firecracker。
 
-MCP 客户端将 `command` 设为解压目录中 CLI 的绝对路径，并传入 `["sandbox", "--driver", "container", "mcp", "TASK_ID"]`。终端使用 `likedocker sandbox --driver container exec ID -- COMMAND`。原生后端复用下文的目录或 S3 工作区快照配置，命令分别是 `likedocker sandbox --driver container create --storage PROFILE`、`likedocker sandbox --driver container sync ID`、`likedocker sandbox --driver container stop ID` 和 `likedocker sandbox --driver container start --storage PROFILE ID`。快照含 `.venv` 和项目内安装的工具。Linux 原生后端在不同安装目录中均使用相同的任务内路径。
+MCP 客户端将 `command` 设为解压目录中 CLI 的绝对路径，并传入 `["sandbox", "--driver", "container", "mcp", "TASK_ID"]`。终端使用 `basalt sandbox --driver container exec ID -- COMMAND`。原生后端复用下文的目录或 S3 工作区快照配置，命令分别是 `basalt sandbox --driver container create --storage PROFILE`、`basalt sandbox --driver container sync ID`、`basalt sandbox --driver container stop ID` 和 `basalt sandbox --driver container start --storage PROFILE ID`。快照含 `.venv` 和项目内安装的工具。Linux 原生后端在不同安装目录中均使用相同的任务内路径。
 
 ### 在 KVM 节点离线安装 Firecracker
 
@@ -90,19 +90,19 @@ MCP 客户端将 `command` 设为解压目录中 CLI 的绝对路径，并传入
 
 ```sh
 sudo bash ./scripts/install-runtime.sh --bundle .
-sudo likedocker sandbox --driver microvm doctor
+sudo basalt sandbox --driver microvm doctor
 ```
 
-安装脚本使用宿主的 Bash 和标准用户管理命令，注册 VMM 账号，安装包里的程序、内核和已经包含 Python 虚拟环境的 ext4 模板。版本化资源和配置样例在 `/opt/likedocker-sandbox/releases/`，已有的 `/etc/likedocker-sandbox/config.json` 会保留。按下文配置 NFSv4 或 S3/JuiceFS 的远程系统盘。NFS 方式可从解压目录调用随包的 `scripts/mount-storage.sh nfs`。S3/JuiceFS 方式需要现有的桶、元数据服务和宿主 FUSE 支持。
+安装脚本使用宿主的 Bash 和标准用户管理命令，注册 VMM 账号，安装包里的程序、内核和已经包含 Python 虚拟环境的 ext4 模板。版本化资源和配置样例在 `/opt/basalt-sandbox/releases/`，已有的 `/etc/basalt-sandbox/config.json` 会保留。按下文配置 NFSv4 或 S3/JuiceFS 的远程系统盘。NFS 方式可从解压目录调用随包的 `scripts/mount-storage.sh nfs`。S3/JuiceFS 方式需要现有的桶、元数据服务和宿主 FUSE 支持。
 
 ```sh
-id=$(sudo likedocker sandbox create --storage nfs)
-likedocker sandbox exec "$id" -- ls -A
-likedocker sandbox exec "$id" -- python -c 'import sys; print(sys.prefix)'
-sudo likedocker sandbox stop "$id"
+id=$(sudo basalt sandbox create --storage nfs)
+basalt sandbox exec "$id" -- ls -A
+basalt sandbox exec "$id" -- python -c 'import sys; print(sys.prefix)'
+sudo basalt sandbox stop "$id"
 ```
 
-Linux 上的 `likedocker sandbox` 默认使用 Firecracker，也可通过 `--driver microvm` 显式选择。创建微虚拟机需要可用的 KVM 设备。无 KVM 的 Linux 节点可使用 `--driver container`。
+Linux 上的 `basalt sandbox` 默认使用 Firecracker，也可通过 `--driver microvm` 显式选择。创建微虚拟机需要可用的 KVM 设备。无 KVM 的 Linux 节点可使用 `--driver container`。
 
 ### 维护者构建 Linux 发行包
 
@@ -115,15 +115,15 @@ Linux 上的 `likedocker sandbox` 默认使用 Firecracker，也可通过 `--dri
 将发行包解压到当前用户可写的位置。CLI、Bash、GNU 文件工具、Python、pip、Node.js、npm、Git 和 curl 均随包提供。普通用户可以直接离线创建任务，免装 Lima、Docker、Linux 和 Homebrew。以下命令从发行包及校验文件所在目录执行。
 
 ```sh
-shasum -a 256 -c likedocker-sandbox-darwin-arm64.tar.gz.sha256
-tar -xzf likedocker-sandbox-darwin-arm64.tar.gz
-cd likedocker-sandbox-darwin-arm64
-./likedocker sandbox doctor
-id=$(./likedocker sandbox create)
-./likedocker sandbox exec "$id" -- ls -A
-./likedocker sandbox exec "$id" -- python -c 'import sys; print(sys.prefix)'
-./likedocker sandbox exec "$id" -- bash -c 'printf "hello\n" > greeting.txt'
-./likedocker sandbox get "$id" greeting.txt ./result.txt
+shasum -a 256 -c basalt-sandbox-darwin-arm64.tar.gz.sha256
+tar -xzf basalt-sandbox-darwin-arm64.tar.gz
+cd basalt-sandbox-darwin-arm64
+./basalt sandbox doctor
+id=$(./basalt sandbox create)
+./basalt sandbox exec "$id" -- ls -A
+./basalt sandbox exec "$id" -- python -c 'import sys; print(sys.prefix)'
+./basalt sandbox exec "$id" -- bash -c 'printf "hello\n" > greeting.txt'
+./basalt sandbox get "$id" greeting.txt ./result.txt
 ```
 
 `doctor` 成功时退出码为 0。`ls -A` 会显示任务自己的 `.venv`，导入本地 wheel 可用 `put` 和 `exec "$id" -- pip install --no-index 文件名.whl`。终端直接运行命令使用 `exec`。MCP 客户端通过标准输入输出启动同一发行包中的程序，配置中的路径和 ID 换为实际值。
@@ -132,7 +132,7 @@ id=$(./likedocker sandbox create)
 {
   "mcpServers": {
     "task": {
-      "command": "/absolute/path/likedocker-sandbox-darwin-arm64/likedocker",
+      "command": "/absolute/path/basalt-sandbox-darwin-arm64/basalt",
       "args": ["sandbox", "mcp", "TASK_ID"]
     }
   }
@@ -157,12 +157,12 @@ id=$(./likedocker sandbox create)
 ```
 
 ```sh
-id=$(./likedocker sandbox create --storage nas)   # 也可以选择 s3
-./likedocker sandbox exec "$id" -- bash -c 'echo saved > result'
-./likedocker sandbox sync "$id"                 # 上传快照，任务继续运行
-./likedocker sandbox stop "$id"                 # 上传成功后进入 stopped
-./likedocker sandbox start "$id"                # 拉取快照并校验后替换本地工作区
-./likedocker sandbox exec "$id" -- cat result
+id=$(./basalt sandbox create --storage nas)   # 也可以选择 s3
+./basalt sandbox exec "$id" -- bash -c 'echo saved > result'
+./basalt sandbox sync "$id"                 # 上传快照，任务继续运行
+./basalt sandbox stop "$id"                 # 上传成功后进入 stopped
+./basalt sandbox start "$id"                # 拉取快照并校验后替换本地工作区
+./basalt sandbox exec "$id" -- cat result
 ```
 
 Mac 以压缩快照保存整个 `workspace`，含隐藏文件、`.venv` 和项目内的 `node_modules`。`home` 和 `tmp` 保留在本机。上传失败会保留本地数据，`list` 中停机任务显示 `sync-pending`。修复存储访问后执行 `sync ID` 即可完成停机。下载或校验失败会保留原工作区。
@@ -190,12 +190,12 @@ make macos-e2e
 
 ```sh
 mkdir -p bin/native
-go build -o bin/native/likedocker ../cmd/likedocker
-./bin/native/likedocker sandbox --help
+go build -o bin/native/basalt ../cmd/basalt
+./bin/native/basalt sandbox --help
 make test
 ```
 
-`make build GOARCH=arm64` 生成部署到 Linux 的 `bin/likedocker`、客机程序 `bin/likedocker-guest` 和原生网络代理 `bin/likedocker-proxy`。x86-64 节点使用 `GOARCH=amd64`。
+`make build GOARCH=arm64` 生成部署到 Linux 的 `bin/basalt`、客机程序 `bin/basalt-guest` 和原生网络代理 `bin/basalt-proxy`。x86-64 节点使用 `GOARCH=amd64`。
 
 ### 构建并安装 Linux 计算节点
 
@@ -206,17 +206,17 @@ make build workload
 sudo apt-get update
 sudo apt-get install -y debootstrap debian-archive-keyring e2fsprogs nfs-common fuse3 curl
 sudo ./scripts/install-runtime.sh
-sudo install -m 0755 bin/likedocker /usr/local/bin/
+sudo install -m 0755 bin/basalt /usr/local/bin/
 sudo install -m 0755 bin/lksb-workload /usr/local/bin/
-sudo ./scripts/build-template.sh bin/likedocker-guest /opt/likedocker-sandbox/development.ext4
-sudo likedocker sandbox doctor
+sudo ./scripts/build-template.sh bin/basalt-guest /opt/basalt-sandbox/development.ext4
+sudo basalt sandbox doctor
 ```
 
-安装脚本校验 Firecracker、配套 jailer、内核和 JuiceFS 的 SHA-256，将 `likedocker-proxy` 安装到 `/usr/local/bin` 供纯 OCI 节点使用，并保留专用 VMM 账号 UID/GID 51001。模板脚本从 Debian 签名软件源创建一个新的只读基础镜像。将同一内核、模板版本和配置分发到参与迁移的节点。任务运行时由 jailer 以专用账号执行 VMM，并使用 Firecracker 默认 seccomp。每一次 `create` 和 `start` 都在客机的执行服务就绪后才返回成功。[Firecracker jailer](https://github.com/firecracker-microvm/firecracker/blob/main/docs/jailer.md)
+安装脚本校验 Firecracker、配套 jailer、内核和 JuiceFS 的 SHA-256，将 `basalt-proxy` 安装到 `/usr/local/bin` 供纯 OCI 节点使用，并保留专用 VMM 账号 UID/GID 51001。模板脚本从 Debian 签名软件源创建一个新的只读基础镜像。将同一内核、模板版本和配置分发到参与迁移的节点。任务运行时由 jailer 以专用账号执行 VMM，并使用 Firecracker 默认 seccomp。每一次 `create` 和 `start` 都在客机的执行服务就绪后才返回成功。[Firecracker jailer](https://github.com/firecracker-microvm/firecracker/blob/main/docs/jailer.md)
 
 ### 准备 Linux 远程系统盘存储
 
-在受信任的计算节点上挂载存储。将 [配置示例](examples/config.json) 安装到 `/etc/likedocker-sandbox/config.json`，填入实际挂载点和服务主机名。跨节点使用相同的 profile 名称。每个已配置 profile 的 `protected_hosts` 填写其存储及管理端点，包括 S3 与 PostgreSQL 的主机名。代理需要能够解析这些名称。额外的专网或 VPN 地址段可写入 `deny_cidrs`。
+在受信任的计算节点上挂载存储。将 [配置示例](examples/config.json) 安装到 `/etc/basalt-sandbox/config.json`，填入实际挂载点和服务主机名。跨节点使用相同的 profile 名称。每个已配置 profile 的 `protected_hosts` 填写其存储及管理端点，包括 S3 与 PostgreSQL 的主机名。代理需要能够解析这些名称。额外的专网或 VPN 地址段可写入 `deny_cidrs`。
 
 **NFSv4。** 为沙箱分配一个只允许受信计算节点访问的同步可写导出，使用服务端文件锁。开启 root squash 时，给映射用户创建任务目录的权限，并通过 `anongid=51001` 或继承组权限配置磁盘所属组。任务目录为 `0700`，单块磁盘为 `0660`。
 
@@ -227,15 +227,15 @@ sudo ./scripts/mount-storage.sh nfs nfs.example.org:/sandbox /mnt/lksb-nfs
 **S3 兼容对象存储。** 在受信任的管理端准备独立的桶和 JuiceFS 元数据库。桶保存块数据，PostgreSQL 保存文件及锁的元数据，恢复需要两者。下面的 `format` 仅在首次创建指定卷时执行。通过环境提供已限定到该桶的 `ACCESS_KEY` 和 `SECRET_KEY`，以及专用数据库角色的 `META_PASSWORD`。`META_URL` 填写带用户名、空密码槽和实际 TLS 设置的 PostgreSQL URL。[JuiceFS 架构](https://juicefs.com/docs/community/architecture/)
 
 ```bash
-# 在本地开发环境先注册 likedocker-sandbox，然后执行
-local-pg guard likedocker-sandbox
-eval "$(local-pg env likedocker-sandbox --target host --format shell)"
+# 在本地开发环境先注册 basalt-sandbox，然后执行
+local-pg guard basalt-sandbox
+eval "$(local-pg env basalt-sandbox --target host --format shell)"
 export META_PASSWORD="$LOCAL_PG_PASSWORD"
 export META_URL="postgres://${LOCAL_PG_USER}:@${LOCAL_PG_HOST}:${LOCAL_PG_PORT}/${LOCAL_PG_DATABASE}?sslmode=disable"
 
-# BUCKET_URL 的示例为 https://s3.example.org/likedocker-sandbox
+# BUCKET_URL 的示例为 https://s3.example.org/basalt-sandbox
 sudo --preserve-env=META_PASSWORD,ACCESS_KEY,SECRET_KEY juicefs format --no-update \
-  --storage s3 --bucket "$BUCKET_URL" "$META_URL" likedocker-sandbox
+  --storage s3 --bucket "$BUCKET_URL" "$META_URL" basalt-sandbox
 sudo --preserve-env=META_URL,META_PASSWORD ./scripts/mount-storage.sh s3 /mnt/lksb-s3
 ```
 
@@ -246,16 +246,16 @@ sudo --preserve-env=META_URL,META_PASSWORD ./scripts/mount-storage.sh s3 /mnt/lk
 ### 创建、使用和迁移 Linux 任务
 
 ```bash
-id=$(sudo likedocker sandbox create --storage nfs)
+id=$(sudo basalt sandbox create --storage nfs)
 # 或选择 --storage s3。默认 2 vCPU、2048 MiB 内存、8 GiB 完整根盘
-likedocker sandbox put "$id" ./input.py input.py
-likedocker sandbox exec "$id" -- ls -A
-likedocker sandbox mcp "$id"       # 由客户端作为 stdio 子进程启动
-likedocker sandbox get "$id" result.txt ./result.txt
-sudo likedocker sandbox list
-sudo likedocker sandbox stop "$id"
+basalt sandbox put "$id" ./input.py input.py
+basalt sandbox exec "$id" -- ls -A
+basalt sandbox mcp "$id"       # 由客户端作为 stdio 子进程启动
+basalt sandbox get "$id" result.txt ./result.txt
+sudo basalt sandbox list
+sudo basalt sandbox stop "$id"
 # 在另一台已配置相同存储 profile 和内核的计算节点执行
-sudo likedocker sandbox start "$id"
+sudo basalt sandbox start "$id"
 ```
 
 用日常用户通过 `sudo` 创建或启动任务。MCP 和文件传输套接字归该用户所有；管理员的停机套接字仅 root 可访问。MCP 连接关闭后任务仍可继续使用。`rm <id>` 会删除已经停机任务的远程系统盘。
@@ -268,14 +268,14 @@ sudo likedocker sandbox start "$id"
 {
   "mcpServers": {
     "task": {
-      "command": "/usr/local/bin/likedocker",
+      "command": "/usr/local/bin/basalt",
       "args": ["sandbox", "mcp", "TASK_ID"]
     }
   }
 }
 ```
 
-在终端手动调试时，运行 `likedocker sandbox mcp "$id"`，粘贴下面一行，按回车。
+在终端手动调试时，运行 `basalt sandbox mcp "$id"`，粘贴下面一行，按回车。
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"terminal-check","version":"1"}}}
@@ -290,7 +290,7 @@ sudo likedocker sandbox start "$id"
 
 长命令可在 `tools/call.params._meta.progressToken` 中提供字符串或数字。客户端会在命令运行时收到带相同 token 的 `notifications/progress`。其中 `message` 以 `stdout` 或 `stderr` 标识输出来源，`progress` 为递增的通知序号。最终响应保留退出码、超时和截断标志，并返回 `structuredContent.execution_id`。远程 MCP 使用 Streamable HTTP 客户端接收 SSE。省略 token 时仍然只返回最终结果。
 
-`resources/list` 列出当前沙箱的工作区目录和命令日志索引。使用 `resources/read` 读取 `likedocker://sandbox/TASK_ID/workspace?path=src` 可查看子目录清单，使用 `likedocker://sandbox/TASK_ID/logs/EXECUTION_ID` 可读取该命令的最终输出。目录清单和日志索引每页最多 256 条，响应中的 `next` 可作为下一页的 `after` 参数。文件树遵守工作区读取策略，将符号链接显示为独立条目。每任务最多保留 1,000 条或 32 MiB 命令日志，任一限额先达到时淘汰最早记录。HTTP MCP 接受最多 12 MiB 的请求，单文件写入上限为 8 MiB。
+`resources/list` 列出当前沙箱的工作区目录和命令日志索引。使用 `resources/read` 读取 `basalt://sandbox/TASK_ID/workspace?path=src` 可查看子目录清单，使用 `basalt://sandbox/TASK_ID/logs/EXECUTION_ID` 可读取该命令的最终输出。目录清单和日志索引每页最多 256 条，响应中的 `next` 可作为下一页的 `after` 参数。文件树遵守工作区读取策略，将符号链接显示为独立条目。每任务最多保留 1,000 条或 32 MiB 命令日志，任一限额先达到时淘汰最早记录。HTTP MCP 接受最多 12 MiB 的请求，单文件写入上限为 8 MiB。
 
 从 Mac 连接远程 Linux/KVM 主机时，MCP 客户端可以直接启动 SSH 子进程。使用在计算节点创建或启动该任务的账号，`-T` 保留 MCP 所需的标准输入输出。此方式无需在 Mac 安装 Lima。
 
@@ -299,7 +299,7 @@ sudo likedocker sandbox start "$id"
   "mcpServers": {
     "task": {
       "command": "ssh",
-      "args": ["-T", "user@linux-host", "/usr/local/bin/likedocker", "sandbox", "mcp", "TASK_ID"]
+      "args": ["-T", "user@linux-host", "/usr/local/bin/basalt", "sandbox", "mcp", "TASK_ID"]
     }
   }
 }
@@ -307,43 +307,43 @@ sudo likedocker sandbox start "$id"
 
 任务拥有独立内核、磁盘和回环网络。`vsock` 承载工具 RPC 和公网出口，宿主文件、模型 API 密钥、管理套接字和存储凭据留在管理侧。支持代理的工具通过回环代理访问公网 HTTP 80 和 HTTPS 443。宿主代理检查解析结果、固定实际拨号 IP，并拦截宿主接口、私网、元数据地址和配置的服务端点。已导入任务的内容可通过获准的公网连接上传。[Firecracker vsock](https://github.com/firecracker-microvm/firecracker/blob/main/docs/vsock.md)
 
-迁移前在原主机完成 `stop`。成功响应表示客机已确认刷盘、VMM 已退出、宿主已同步系统盘并释放远程独占锁。`running`、`starting` 或 `faulted` 记录带有原主机身份。发生失联或存储故障时，先用 `likedocker sandbox inspect ID` 查看 `state`，再检查远程存储中 `<id>/task.json` 的 `host`、`failure` 和原节点的 VMM 日志；须先确认原 VMM 已停止写入并核查远程盘，再由管理员处理遗留占用。
+迁移前在原主机完成 `stop`。成功响应表示客机已确认刷盘、VMM 已退出、宿主已同步系统盘并释放远程独占锁。`running`、`starting` 或 `faulted` 记录带有原主机身份。发生失联或存储故障时，先用 `basalt sandbox inspect ID` 查看 `state`，再检查远程存储中 `<id>/task.json` 的 `host`、`failure` 和原节点的 VMM 日志；须先确认原 VMM 已停止写入并核查远程盘，再由管理员处理遗留占用。
 
 ### 在 Mac 上联调 Linux/KVM 后端（可选）
 
 M3 或更新 Apple Silicon 与 macOS 15+ 支持这里使用的 Lima 嵌套虚拟化。计算节点使用 plain 模式和空宿主挂载列表。在 Mac 上编译 Linux 二进制，通过 `limactl copy` 传递构建产物。以下示例从 `sandbox/` 执行。[Lima 虚拟化配置](https://github.com/lima-vm/lima/blob/master/templates/default.yaml)
 
 ```bash
-limactl start -y --name=likedocker-sandbox-a lima.yaml
+limactl start -y --name=basalt-sandbox-a lima.yaml
 make build workload GOARCH=arm64
-limactl copy -r bin scripts likedocker-sandbox-a:/tmp/
-limactl shell --workdir=/tmp likedocker-sandbox-a
+limactl copy -r bin scripts basalt-sandbox-a:/tmp/
+limactl shell --workdir=/tmp basalt-sandbox-a
 ```
 
-在 Linux 节点按上文安装依赖，以 `/tmp/scripts` 和 `/tmp/bin` 为输入构建模板并配置存储。Mac 客户端使用 `limactl` 作为 MCP 的 `command`，`args` 为 `["shell","--workdir=/","likedocker-sandbox-a","--","/usr/local/bin/likedocker","sandbox","mcp","TASK_ID"]`。
+在 Linux 节点按上文安装依赖，以 `/tmp/scripts` 和 `/tmp/bin` 为输入构建模板并配置存储。Mac 客户端使用 `limactl` 作为 MCP 的 `command`，`args` 为 `["shell","--workdir=/","basalt-sandbox-a","--","/usr/local/bin/basalt","sandbox","mcp","TASK_ID"]`。
 
-本机联调环境使用 `likedocker-sandbox-a`、`likedocker-sandbox-b` 两个计算节点和 `likedocker-sandbox-store` 独立 NFS 服务端。A 的回环 S3 服务使用 SeaweedFS，JuiceFS 元数据连接 Mac 上的共享 PostgreSQL。三个节点的存储通信通过回环 SSH 转发。关闭开发环境前，对运行的任务执行 `stop`。重启 Mac 后，在仓库运行以下命令可重建已有开发环境的转发和挂载，再用 `start` 恢复已停机的任务。
+本机联调环境使用 `basalt-sandbox-a`、`basalt-sandbox-b` 两个计算节点和 `basalt-sandbox-store` 独立 NFS 服务端。A 的回环 S3 服务使用 SeaweedFS，JuiceFS 元数据连接 Mac 上的共享 PostgreSQL。三个节点的存储通信通过回环 SSH 转发。关闭开发环境前，对运行的任务执行 `stop`。重启 Mac 后，在仓库运行以下命令可重建已有开发环境的转发和挂载，再用 `start` 恢复已停机的任务。
 
 ```bash
 bash sandbox/examples/reconnect-lima-lab.sh
 ```
 
-在 Linux 节点从仓库根目录使用 `go test ./...` 运行统一模块测试。在配置了相同远程后端的两台测试节点安装 `lksb-workload` 后，可在 Mac 上运行 `./tests/e2e.sh likedocker-sandbox-a likedocker-sandbox-b`。验收使用真实 MCP 客户端安装固定版 Python/npm 依赖、检查权限和命令超时、拒绝第二个磁盘写入者。第二台节点在任务运行时只读校验刚刷盘的文件内容，并在迁移后再次验证工作区、主目录和依赖。成功后清理本轮创建的测试任务。
+在 Linux 节点从仓库根目录使用 `go test ./...` 运行统一模块测试。在配置了相同远程后端的两台测试节点安装 `lksb-workload` 后，可在 Mac 上运行 `./tests/e2e.sh basalt-sandbox-a basalt-sandbox-b`。验收使用真实 MCP 客户端安装固定版 Python/npm 依赖、检查权限和命令超时、拒绝第二个磁盘写入者。第二台节点在任务运行时只读校验刚刷盘的文件内容，并在迁移后再次验证工作区、主目录和依赖。成功后清理本轮创建的测试任务。
 
 <a id="cluster"></a>
 
 ## 多后端集群与远程 Pipeline
 
-远程 CLI 通过 HTTPS 控制面操作当前租户及归属人的会话。将 `LIKEDOCKER_SERVER`、`LIKEDOCKER_TOKEN` 指向部署地址和 Bearer 凭证，使用私有 CA 时设置 `LIKEDOCKER_CA`。也可传入 `likedocker sandbox --client-config client.json`，配置键为 `server`、`token` 和 `ca`。保存凭证的配置文件使用 `0600`。连接选项位于子命令之前，命令行的 `--server` 和 `--ca` 优先于环境变量，环境变量优先于配置文件。
+远程 CLI 通过 HTTPS 控制面操作当前租户及归属人的会话。将 `BASALT_SERVER`、`BASALT_TOKEN` 指向部署地址和 Bearer 凭证，使用私有 CA 时设置 `BASALT_CA`。也可传入 `basalt sandbox --client-config client.json`，配置键为 `server`、`token` 和 `ca`。保存凭证的配置文件使用 `0600`。连接选项位于子命令之前，命令行的 `--server` 和 `--ca` 优先于环境变量，环境变量优先于配置文件。
 
 ```sh
-likedocker sandbox --server "$LIKEDOCKER_SERVER" claim --idempotency-key demo-1 python
-likedocker sandbox ps
-likedocker sandbox logs "$id"
-likedocker sandbox fork --idempotency-key branch-1 "$id"
-likedocker sandbox merge "$child"
-likedocker sandbox preview "$id" 8080
-likedocker sandbox release "$id"
+basalt sandbox --server "$BASALT_SERVER" claim --idempotency-key demo-1 python
+basalt sandbox ps
+basalt sandbox logs "$id"
+basalt sandbox fork --idempotency-key branch-1 "$id"
+basalt sandbox merge "$child"
+basalt sandbox preview "$id" 8080
+basalt sandbox release "$id"
 ```
 
 `claim` 返回会话 ID，`fork` 返回子会话 ID 列表。用同一个幂等键重试同一次认领或分支操作。合并冲突以退出码 2 和 JSON 路径列表返回。预览需要先配置独立 HTTPS 域，在策略中允许目标端口，并在沙箱内启动相应服务。[部署与策略](POLICY.md) · [客户端和终端示例](../sdk/README.md) · [OpenAPI](../docs/openapi.yaml)
@@ -352,11 +352,11 @@ likedocker sandbox release "$id"
 
 会话或作业请求可设置 `driver` 和 `image`，省略驱动沿用 Firecracker。容器和 Seatbelt 默认使用 `local`，恢复时返回原节点。使用相同架构、运行时版本和远程存储 profile 的节点可恢复已停机的会话。Firecracker 冷恢复还要求内核摘要、架构和模板版本匹配。Seatbelt 使用本地真实工作目录，Pipeline 脚本可用相对路径访问阶段产物。
 
-远程 Pipeline 从 `LIKEDOCKER_TOKEN` 读取具有 read、manage 和 execute 权限的凭证。命令在本机保留运行记录与日志。每个阶段上传工作区、流式执行、取回产物并回收实例。控制面持久化阶段执行标记，断线时返回执行状态未知，防止命令重复执行。使用系统 CA 时，客户端按 `--server` 的 URL 主机名验证证书。显式指定集群 `--ca` 时，客户端验证控制面证书的 `likedocker-server` 身份。
+远程 Pipeline 从 `BASALT_TOKEN` 读取具有 read、manage 和 execute 权限的凭证。命令在本机保留运行记录与日志。每个阶段上传工作区、流式执行、取回产物并回收实例。控制面持久化阶段执行标记，断线时返回执行状态未知，防止命令重复执行。使用系统 CA 时，客户端按 `--server` 的 URL 主机名验证证书。显式指定集群 `--ca` 时，客户端验证控制面证书的 `basalt-server` 身份。
 
 ```sh
-likedocker pipeline run --driver container --server https://ci.example:8443 --ca ca.pem pipeline.yaml
-likedocker pipeline run --driver microvm --storage nfs pipeline.yaml
+basalt pipeline run --driver container --server https://ci.example:8443 --ca ca.pem pipeline.yaml
+basalt pipeline run --driver microvm --storage nfs pipeline.yaml
 ```
 
 
@@ -382,20 +382,20 @@ stages:
 ```
 
 ```sh
-likedocker pipeline run --driver native --network egress pipeline.yaml
-likedocker sandbox --driver container create --cache-project payments \
+basalt pipeline run --driver native --network egress pipeline.yaml
+basalt sandbox --driver container create --cache-project payments \
   --cache-mount pip:locked:requirements.txt
 ```
 
 会话首次执行命令前，使用 `sandbox put ID 本地文件 requirements.txt` 或绑定工作区提供锁文件。具有 `--workspace` 的会话默认按工作区名称划分缓存。缓存键包含租户、所有者、项目、平台、运行时或镜像、工具、锁文件路径及其 SHA-256。锁文件内容变化时会建立新缓存。不同节点上的缓存独立。
 
-`locked` 在同一键上串行执行写入，成功退出后以原子操作发布按内容寻址的归档。失败或超时会丢弃本次写入。`readonly` 通过独立的只读目录使用已发布内容。临时检出目录随执行结束清理，覆盖同一键后回收旧归档。建议需要向缓存写入索引的包管理器使用 `locked`。集群的 `disk_gib` 还用于限制阶段传输量。要为 container 配置外部缓存以外的硬磁盘限额，请设置 `hard_disk_quota: true` 或声明策略 `disk_gib`，此时需使用支持 XFS 项目配额的 Worker，并将外部缓存设为 `readonly`。缓存存放在 Worker 状态目录旁的 `dependency-caches` 中，Firecracker 宿主配置的 `cache_root` 默认为 `/var/lib/likedocker/dependency-caches`。系统在发布前复核锁文件摘要。集群令牌需显式具有 `cache_publish` 权限才能使用 `locked`。普通构建可用 `readonly` 复用已发布的内容。
+`locked` 在同一键上串行执行写入，成功退出后以原子操作发布按内容寻址的归档。失败或超时会丢弃本次写入。`readonly` 通过独立的只读目录使用已发布内容。临时检出目录随执行结束清理，覆盖同一键后回收旧归档。建议需要向缓存写入索引的包管理器使用 `locked`。集群的 `disk_gib` 还用于限制阶段传输量。要为 container 配置外部缓存以外的硬磁盘限额，请设置 `hard_disk_quota: true` 或声明策略 `disk_gib`，此时需使用支持 XFS 项目配额的 Worker，并将外部缓存设为 `readonly`。缓存存放在 Worker 状态目录旁的 `dependency-caches` 中，Firecracker 宿主配置的 `cache_root` 默认为 `/var/lib/basalt/dependency-caches`。系统在发布前复核锁文件摘要。集群令牌需显式具有 `cache_publish` 权限才能使用 `locked`。普通构建可用 `readonly` 复用已发布的内容。
 
-Firecracker 依赖缓存要求启用 `guest_init`，且 Worker 和 `likedocker-guest` 均支持 v2 缓存传输协议。升级时，先更新启动模板和仍需运行缓存任务的旧任务根盘中的 `likedocker-guest`，再用配套版本的 Worker 运行缓存任务。
+Firecracker 依赖缓存要求启用 `guest_init`，且 Worker 和 `basalt-guest` 均支持 v2 缓存传输协议。升级时，先更新启动模板和仍需运行缓存任务的旧任务根盘中的 `basalt-guest`，再用配套版本的 Worker 运行缓存任务。
 
 取消使用缓存的命令后，Worker 仍会请求清理本次临时检出。客机处理删除请求后，再收到同一次检出的上传就会返回 `410 Gone`。删除失败的条目会在同一 VM 下次检出缓存前重试。若停机时等待工具退出超时，宿主先终止 Firecracker，让挂起的删除请求退出，再完成清理、释放任务写锁，并向调用方返回超时错误。
 
-宿主依赖缓存默认单项 1 GiB、每租户 4 GiB、整节点 16 GiB。Worker 可用 `LIKEDOCKER_CACHE_ENTRY_BYTES`、`LIKEDOCKER_CACHE_TENANT_BYTES` 和 `LIKEDOCKER_CACHE_NODE_BYTES` 设置字节预算。活动检出占用预留额度，空间不足时优先回收最久未用的空闲项。Linux 缓存检出使用 XFS 项目配额或有大小上限的 ext4 磁盘。普通用户运行的 Linux Worker 需要可用的 `/dev/fuse`、`mke2fs`、`fuse2fs` 和 `fusermount3`。macOS 使用限容稀疏磁盘。MicroVM 在单独的 ext4 盘上展开缓存。Worker 的增量 Stage 缓存默认共用 16 GiB，可通过 `LIKEDOCKER_STAGE_CACHE_BYTES` 调整，Worker 每小时清理空闲满七天的作用域。
+宿主依赖缓存默认单项 1 GiB、每租户 4 GiB、整节点 16 GiB。Worker 可用 `BASALT_CACHE_ENTRY_BYTES`、`BASALT_CACHE_TENANT_BYTES` 和 `BASALT_CACHE_NODE_BYTES` 设置字节预算。活动检出占用预留额度，空间不足时优先回收最久未用的空闲项。Linux 缓存检出使用 XFS 项目配额或有大小上限的 ext4 磁盘。普通用户运行的 Linux Worker 需要可用的 `/dev/fuse`、`mke2fs`、`fuse2fs` 和 `fusermount3`。macOS 使用限容稀疏磁盘。MicroVM 在单独的 ext4 盘上展开缓存。Worker 的增量 Stage 缓存默认共用 16 GiB，可通过 `BASALT_STAGE_CACHE_BYTES` 调整，Worker 每小时清理空闲满七天的作用域。
 
 ### 预热池和模板认领
 
@@ -423,13 +423,13 @@ curl --cacert ca.pem -H "Authorization: Bearer $SANDBOX_TOKEN" \
   -X DELETE "$api/sandboxclaims/$id"
 ```
 
-认领需有 `manage` 权限，并计入租户及用户并发配额。响应的 `X-Likedocker-Claim` 为 `warm` 或 `cold`。已就绪的实例返回 HTTP 200，排队中的冷启动返回 202，可轮询响应的 `Location`。同一所有者用相同幂等键重试会获得同一实例。分配前使用内部身份，认领时才绑定该用户的工作区和凭据。Firecracker 若需装载新的凭据信任链，会重启该 VM。主动释放、到达 TTL 或空闲过期后，会回收已使用实例并通过新实例补足预热数。
+认领需有 `manage` 权限，并计入租户及用户并发配额。响应的 `X-Basalt-Claim` 为 `warm` 或 `cold`。已就绪的实例返回 HTTP 200，排队中的冷启动返回 202，可轮询响应的 `Location`。同一所有者用相同幂等键重试会获得同一实例。分配前使用内部身份，认领时才绑定该用户的工作区和凭据。Firecracker 若需装载新的凭据信任链，会重启该 VM。主动释放、到达 TTL 或空闲过期后，会回收已使用实例并通过新实例补足预热数。
 
 ### 部署两个节点
 
-1. 在两台 Linux 节点按本页的离线安装步骤配置 KVM、cgroup v2 和相同的远程存储。相同的存储配置名须指向同一卷。在参与接续的节点安装相同架构、内核摘要和模板版本。需要项目文件同步时使用包含当前 `likedocker-guest` 的模板。
-2. 为控制服务提供一个可建表的 PostgreSQL 数据库或专用 schema。连接串通过 `LIKEDOCKER_DATABASE_URL` 提供，可用 `search_path` 选定已创建的 schema。Server 启动时创建 `lksb_` 前缀的表，同一数据库 schema 同时运行一个 Server。JuiceFS 的卷元数据由其自己的配置管理。
-3. 准备集群 CA 和服务证书。Server 证书的 DNS SAN 包含 `likedocker-server` 及业务客户端使用的域名。每台 Worker 使用各自的密钥，证书 DNS SAN 为配置中的节点 ID。两类证书都需要 TLS 服务端和客户端用途。放行客户端到 Server、Server 与 Worker 双向管理流量，以及计算节点到存储的连接。
+1. 在两台 Linux 节点按本页的离线安装步骤配置 KVM、cgroup v2 和相同的远程存储。相同的存储配置名须指向同一卷。在参与接续的节点安装相同架构、内核摘要和模板版本。需要项目文件同步时使用包含当前 `basalt-guest` 的模板。
+2. 为控制服务提供一个可建表的 PostgreSQL 数据库或专用 schema。连接串通过 `BASALT_DATABASE_URL` 提供，可用 `search_path` 选定已创建的 schema。Server 启动时创建 `lksb_` 前缀的表，同一数据库 schema 同时运行一个 Server。JuiceFS 的卷元数据由其自己的配置管理。
+3. 准备集群 CA 和服务证书。Server 证书的 DNS SAN 包含 `basalt-server` 及业务客户端使用的域名。每台 Worker 使用各自的密钥，证书 DNS SAN 为配置中的节点 ID。两类证书都需要 TLS 服务端和客户端用途。放行客户端到 Server、Server 与 Worker 双向管理流量，以及计算节点到存储的连接。
 4. 为试点用户生成随机 Bearer 凭证，把摘要写入 Server 配置。客户端保管原始凭证。可使用下列命令生成一组，仅把第二条命令输出的 SHA-256 十六进制值写入配置键。
 
 ```sh
@@ -451,7 +451,7 @@ Server 配置示例。将摘要占位符替换为 64 位小写十六进制值。
 }
 ```
 
-企业身份网关也可以通过 `identity_proxies` 数组登记其专用客户端证书 DNS 名称。网关验证企业用户后，覆盖并发送 `X-Likedocker-Tenant`、`X-Likedocker-Owner` 和以空格分隔的 `X-Likedocker-Permissions`。Server 仅对通过集群 CA 验证且匹配已登记网关身份的连接采信这些声明。普通 Bearer 请求的归属取自服务端凭证映射。租户和用户标识沿用工作区的字符规则。
+企业身份网关也可以通过 `identity_proxies` 数组登记其专用客户端证书 DNS 名称。网关验证企业用户后，覆盖并发送 `X-Basalt-Tenant`、`X-Basalt-Owner` 和以空格分隔的 `X-Basalt-Permissions`。Server 仅对通过集群 CA 验证且匹配已登记网关身份的连接采信这些声明。普通 Bearer 请求的归属取自服务端凭证映射。租户和用户标识沿用工作区的字符规则。
 
 每台 Worker 单独配置。下面给出 node-a 的配置，node-b 修改节点 ID 和证书路径。CPU 和内存表示本节点供沙箱预留的总预算，给宿主操作系统留出余量。`start_slots` 单独限制同时建盘和引导的数量。
 
@@ -465,19 +465,19 @@ Server 配置示例。将摘要占位符替换为 64 位小写十六进制值。
 
 ```sh
 # 控制主机，以可读证书和数据库凭证的服务账号运行
-likedocker server --config /etc/lksb/server.json
+basalt server --config /etc/lksb/server.json
 # 每台 KVM 节点，以 root 运行
-sudo likedocker worker --config /etc/lksb/worker.json
+sudo basalt worker --config /etc/lksb/worker.json
 ```
 
 用 systemd 管理 Worker 时，设置 `KillMode=process` 可让现有 VM 的独立 supervisor 在滚动重启 Worker 时继续运行。变更节点名单后重启 Server，已运行的任务继续由节点托管。Worker 每 5 秒登记一次状态，最后一次心跳超过 20 秒后停止派单。节点恢复时，Server 按持久化的任务归属与实际磁盘状态对账。异常退出留下的 `recovery` 沿用本页的原写入者和磁盘核查流程。
 
-本地开发使用已登记的共享 PostgreSQL，执行 `local-pg guard likedocker-sandbox` 后再运行服务。
+本地开发使用已登记的共享 PostgreSQL，执行 `local-pg guard basalt-sandbox` 后再运行服务。
 
 ```sh
-local-pg guard likedocker-sandbox
-eval "$(local-pg env likedocker-sandbox --target host --format shell)"
-export LIKEDOCKER_DATABASE_URL="$LOCAL_PG_DSN"
+local-pg guard basalt-sandbox
+eval "$(local-pg env basalt-sandbox --target host --format shell)"
+export BASALT_DATABASE_URL="$LOCAL_PG_DSN"
 ```
 
 ### API 和远程 MCP
@@ -562,18 +562,18 @@ python3 sandbox/tests/startup_latency.py --driver container --archive "$ARCHIVE"
 
 缓存验收用两个独立的 Pipeline 运行。第一步执行 `npm cache add` 后删除源 tarball，第二步只挂只读缓存，运行 `npm ci --offline` 并检查安装后的模块。第二次完整 Pipeline 在该 Mac 上耗时 315 ms（npm 报告 157 ms），在 Linux arm64 Lima 容器上耗时 287 ms（npm 报告 48 ms）。两个独立的 1 vCPU、256 MiB Firecracker VM 验证了相同锁文件对应的写入、命中和只读挂载。同一测试通过远程 `--server` 在 ext4 Linux Worker 上执行时，两个阶段沿用 3 GiB 传输预算，只读缓存中的包在 71 ms 内完成离线安装。
 
-从仓库根目录可以复测上述原生 Worker 和 npm 安装。测试会建立临时工作目录，认领测试使用 `likedocker-sandbox` 共享数据库中的隔离 schema。
+从仓库根目录可以复测上述原生 Worker 和 npm 安装。测试会建立临时工作目录，认领测试使用 `basalt-sandbox` 共享数据库中的隔离 schema。
 
 ```sh
-go build -o /tmp/likedocker-claims ./cmd/likedocker
-python3 sandbox/tests/warmpool-native.py /tmp/likedocker-claims sandbox/bin/likedocker-sandbox-darwin-arm64 --samples 5
-python3 sandbox/tests/cache-e2e.py /tmp/likedocker-claims --driver native --bundle sandbox/bin/likedocker-sandbox-darwin-arm64
+go build -o /tmp/basalt-claims ./cmd/basalt
+python3 sandbox/tests/warmpool-native.py /tmp/basalt-claims sandbox/bin/basalt-sandbox-darwin-arm64 --samples 5
+python3 sandbox/tests/cache-e2e.py /tmp/basalt-claims --driver native --bundle sandbox/bin/basalt-sandbox-darwin-arm64
 ```
 
 在实际部署上，用试点凭证运行下面的脚本。它逐档并发创建会话，等待可运行的 VM，经过真实工具入口测试 4 MiB 写入和刷盘，输出同时运行数、排队数、拒绝数、启动阶段 P95 和样本量。每档结束后删除本档创建的测试沙箱。拥有 `nodes` 权限的第一个试点凭证还会采集节点内存余量。
 
 ```sh
-export LIKEDOCKER_PILOT_TOKENS="$PILOT_TOKEN_A $PILOT_TOKEN_B"
+export BASALT_PILOT_TOKENS="$PILOT_TOKEN_A $PILOT_TOKEN_B"
 python3 tests/cluster_capacity.py --url https://sandbox.internal.example:8443 \
   --ca ca.pem --storage nfs --levels 1,2,4 --rounds 3
 ```
@@ -581,8 +581,8 @@ python3 tests/cluster_capacity.py --url https://sandbox.internal.example:8443 \
 仓库的 `tests/cluster-lima.py` 可针对前述两台 Lima/KVM 测试节点启动临时 Server 与 Worker，使用共享 PostgreSQL 的独立测试 schema，验证归属隔离、并发创建、管理网失联、跨机恢复和作业回收。从 `sandbox/` 执行下列命令，按节点架构设置 `GOARCH`。传入 `--container-node`、`--native-bundle` 和包含 Alpine 的 `--image-cache` 可同时验证无 KVM 容器节点和 macOS Worker。
 
 ```sh
-go build -o bin/native/cluster-server ../cmd/likedocker
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o bin/cluster-worker ../cmd/likedocker
+go build -o bin/native/cluster-server ../cmd/basalt
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o bin/cluster-worker ../cmd/basalt
 python3 tests/cluster-lima.py --server-bin ./bin/native/cluster-server --worker-bin ./bin/cluster-worker \
-  likedocker-sandbox-a likedocker-sandbox-b
+  basalt-sandbox-a basalt-sandbox-b
 ```

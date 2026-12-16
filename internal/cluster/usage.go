@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/metering"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/metering"
 )
 
 func (s *server) usage(w http.ResponseWriter, r *http.Request, p Principal) error {
@@ -54,7 +54,7 @@ func (s *server) usage(w http.ResponseWriter, r *http.Request, p Principal) erro
 	if len(rows) > limit {
 		rows = rows[:limit]
 		next = rows[limit-1].Sandbox
-		w.Header().Set("X-Likedocker-Next", next)
+		w.Header().Set("X-Basalt-Next", next)
 	}
 	if r.Header.Get("Accept") == "application/x-ndjson" {
 		w.Header().Set("Content-Type", "application/x-ndjson")

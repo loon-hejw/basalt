@@ -7,14 +7,14 @@ import (
 )
 
 func TestStorePath(t *testing.T) {
-	s := NewStore("/var/lib/likedocker")
-	if got := s.Path("data"); got != "/var/lib/likedocker/volumes/.v2/data" {
+	s := NewStore("/var/lib/basalt")
+	if got := s.Path("data"); got != "/var/lib/basalt/volumes/.v2/data" {
 		t.Errorf("Path = %q", got)
 	}
 }
 
 func TestDefaultStoreRoot(t *testing.T) {
-	if s := DefaultStore(); s.Root != "/var/lib/likedocker" {
+	if s := DefaultStore(); s.Root != "/var/lib/basalt" {
 		t.Errorf("DefaultStore root = %q", s.Root)
 	}
 }

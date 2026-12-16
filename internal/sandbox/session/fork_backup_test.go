@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
-	"github.com/hejw/likedocker/internal/snapshot"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/snapshot"
+	"github.com/hejw/basalt/internal/workspace"
 )
 
 func TestForkRestoredOnNewHostKeepsItsBaseAndParent(t *testing.T) {

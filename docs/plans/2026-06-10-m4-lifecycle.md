@@ -1,4 +1,4 @@
-# likedocker M4: 状态持久化 + 容器生命周期 Implementation Plan
+# basalt M4: 状态持久化 + 容器生命周期 Implementation Plan
 
 **Goal:** 把容器从"run 完即清理的临时进程"变成"可管理的持久对象":容器元数据落盘,支持后台运行(-d),提供 ps/inspect/logs/stop/rm/exec 完整生命周期命令,并用状态对账(reconcile)在无 daemon 架构下保持状态准确。
 
@@ -6,7 +6,7 @@
 
 **Tech Stack:** Go 1.22 标准库(encoding/json、os、syscall、os/signal),Linux setns(经 nsenter 语义)、setsid。无新外部依赖。
 
-**运行约定(与前序里程碑相同):** 代码在宿主 macOS `/Users/hejw/likedocker` 编辑。所有 `go build`/`go test`/运行 `likedocker` 在 **Lima VM `likedocker` 内**执行:`limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && <命令>'`。涉及 namespace/cgroup/写 /var/lib 需 root(sudo)。VM 内 Go 1.22.2 linux/arm64。GOPROXY 已配 goproxy.cn,不要用 apt。git 在宿主跑;commit author 用 `git -c user.name="likedocker" -c user.email="dev@likedocker.local"`。alpine:latest 镜像已在 /var/lib/likedocker(M2 导入)。
+**运行约定(与前序里程碑相同):** 代码在宿主 macOS `/Users/hejw/basalt` 编辑。所有 `go build`/`go test`/运行 `basalt` 在 **Lima VM `basalt` 内**执行:`limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && <命令>'`。涉及 namespace/cgroup/写 /var/lib 需 root(sudo)。VM 内 Go 1.22.2 linux/arm64。GOPROXY 已配 goproxy.cn,不要用 apt。git 在宿主跑;commit author 用 `git -c user.name="basalt" -c user.email="dev@basalt.local"`。alpine:latest 镜像已在 /var/lib/basalt(M2 导入)。
 
 **前置:** 开始前创建并切换到特性分支 `m4-lifecycle`(从 master 切出)。
 
@@ -23,7 +23,7 @@
 
 **前台 vs 后台:**
 - 前台(默认):run 阻塞等待容器退出,退出后更新 config status=exited+exit_code,**不删容器**(可被 ps 看到、被 rm 删)。
-- 后台(`-d`):run 启动容器、写 config、打印容器 id 后**立即返回**,容器进程在后台继续。需要容器进程脱离父进程(否则父进程是 likedocker CLI,它返回后容器会被 reparent 但仍在跑)。
+- 后台(`-d`):run 启动容器、写 config、打印容器 id 后**立即返回**,容器进程在后台继续。需要容器进程脱离父进程(否则父进程是 basalt CLI,它返回后容器会被 reparent 但仍在跑)。
 
 ---
 
@@ -63,7 +63,7 @@
 
 - [ ] **Step 1: 写失败的测试**
 
-创建 `/Users/hejw/likedocker/internal/state/store_test.go`:
+创建 `/Users/hejw/basalt/internal/state/store_test.go`:
 
 ```go
 package state
@@ -151,13 +151,13 @@ func TestListEmpty(t *testing.T) {
 - [ ] **Step 2: 运行测试确认失败**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go test ./internal/state/ -v'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go test ./internal/state/ -v'
 ```
 Expected: 编译失败,Container/Store/NewStore 等未定义。
 
 - [ ] **Step 3: 写 Container 模型**
 
-创建 `/Users/hejw/likedocker/internal/state/container.go`:
+创建 `/Users/hejw/basalt/internal/state/container.go`:
 
 ```go
 // Package state persists container metadata to disk so containers survive as
@@ -206,7 +206,7 @@ type Container struct {
 
 - [ ] **Step 4: 写 StateStore**
 
-创建 `/Users/hejw/likedocker/internal/state/store.go`:
+创建 `/Users/hejw/basalt/internal/state/store.go`:
 
 ```go
 package state
@@ -219,7 +219,7 @@ import (
 )
 
 // DefaultRoot is the default on-disk location, matching the image store root.
-const DefaultRoot = "/var/lib/likedocker"
+const DefaultRoot = "/var/lib/basalt"
 
 // Store reads and writes container metadata under <root>/containers/<id>/.
 type Store struct {
@@ -311,14 +311,14 @@ func (s *Store) Remove(id string) error {
 - [ ] **Step 5: 运行测试确认通过**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go test ./internal/state/ -v'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go test ./internal/state/ -v'
 ```
 Expected: PASS(TestSaveLoad、TestLoadMissing、TestList、TestRemove、TestListEmpty 全过)。
 
 - [ ] **Step 6: 提交**
 
 ```
-cd /Users/hejw/likedocker && git add internal/state/container.go internal/state/store.go internal/state/store_test.go && git -c user.name="likedocker" -c user.email="dev@likedocker.local" commit -m "feat(state): add container model and metadata store"
+cd /Users/hejw/basalt && git add internal/state/container.go internal/state/store.go internal/state/store_test.go && git -c user.name="basalt" -c user.email="dev@basalt.local" commit -m "feat(state): add container model and metadata store"
 ```
 
 ---
@@ -333,7 +333,7 @@ cd /Users/hejw/likedocker && git add internal/state/container.go internal/state/
 
 - [ ] **Step 1: 写失败的测试**
 
-创建 `/Users/hejw/likedocker/internal/state/reconcile_test.go`:
+创建 `/Users/hejw/basalt/internal/state/reconcile_test.go`:
 
 ```go
 package state
@@ -388,13 +388,13 @@ func TestReconcileIgnoresExited(t *testing.T) {
 - [ ] **Step 2: 运行测试确认失败**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go test ./internal/state/ -run "TestPidAlive|TestReconcile" -v'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go test ./internal/state/ -run "TestPidAlive|TestReconcile" -v'
 ```
 Expected: 编译失败,pidAlive/reconcile 未定义。
 
 - [ ] **Step 3: 写实现**
 
-创建 `/Users/hejw/likedocker/internal/state/reconcile.go`:
+创建 `/Users/hejw/basalt/internal/state/reconcile.go`:
 
 ```go
 package state
@@ -442,7 +442,7 @@ func (s *Store) Reconcile(c *Container) error {
 - [ ] **Step 4: 运行测试确认通过**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go test ./internal/state/ -v'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go test ./internal/state/ -v'
 ```
 Expected: PASS(reconcile 测试 + Task 1 的 store 测试)。
 
@@ -451,7 +451,7 @@ Expected: PASS(reconcile 测试 + Task 1 的 store 测试)。
 - [ ] **Step 5: 提交**
 
 ```
-cd /Users/hejw/likedocker && git add internal/state/reconcile.go internal/state/reconcile_test.go && git -c user.name="likedocker" -c user.email="dev@likedocker.local" commit -m "feat(state): add status reconciliation for dead container processes"
+cd /Users/hejw/basalt && git add internal/state/reconcile.go internal/state/reconcile_test.go && git -c user.name="basalt" -c user.email="dev@basalt.local" commit -m "feat(state): add status reconciliation for dead container processes"
 ```
 
 ---
@@ -466,7 +466,7 @@ cd /Users/hejw/likedocker && git add internal/state/reconcile.go internal/state/
 
 - [ ] **Step 1: 写失败的测试**
 
-创建 `/Users/hejw/likedocker/internal/runtime/logs_test.go`:
+创建 `/Users/hejw/basalt/internal/runtime/logs_test.go`:
 
 ```go
 package runtime
@@ -478,8 +478,8 @@ import (
 )
 
 func TestLogPath(t *testing.T) {
-	got := logPath("/var/lib/likedocker", "abc")
-	want := "/var/lib/likedocker/containers/abc/output.log"
+	got := logPath("/var/lib/basalt", "abc")
+	want := "/var/lib/basalt/containers/abc/output.log"
 	if got != want {
 		t.Errorf("logPath = %q, want %q", got, want)
 	}
@@ -518,13 +518,13 @@ func TestReadLogsMissing(t *testing.T) {
 - [ ] **Step 2: 运行测试确认失败**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go test ./internal/runtime/ -run "TestLogPath|TestReadLogs" -v'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go test ./internal/runtime/ -run "TestLogPath|TestReadLogs" -v'
 ```
 Expected: 编译失败,logPath/ReadLogs 未定义。
 
 - [ ] **Step 3: 写实现**
 
-创建 `/Users/hejw/likedocker/internal/runtime/logs.go`:
+创建 `/Users/hejw/basalt/internal/runtime/logs.go`:
 
 ```go
 package runtime
@@ -570,14 +570,14 @@ func ReadLogs(root, id string) ([]byte, error) {
 - [ ] **Step 4: 运行测试确认通过**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go test ./internal/runtime/ -run "TestLogPath|TestReadLogs" -v'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go test ./internal/runtime/ -run "TestLogPath|TestReadLogs" -v'
 ```
 Expected: PASS(TestLogPath、TestReadLogs、TestReadLogsMissing)。
 
 - [ ] **Step 5: 提交**
 
 ```
-cd /Users/hejw/likedocker && git add internal/runtime/logs.go internal/runtime/logs_test.go && git -c user.name="likedocker" -c user.email="dev@likedocker.local" commit -m "feat(runtime): add container log file helpers"
+cd /Users/hejw/basalt && git add internal/runtime/logs.go internal/runtime/logs_test.go && git -c user.name="basalt" -c user.email="dev@basalt.local" commit -m "feat(runtime): add container log file helpers"
 ```
 
 ---
@@ -592,7 +592,7 @@ cd /Users/hejw/likedocker && git add internal/runtime/logs.go internal/runtime/l
 
 - [ ] **Step 1: 改 ContainerSpec 加 Name/Detach 字段**
 
-用 Edit 改 `/Users/hejw/likedocker/internal/runtime/parent.go`。将 ContainerSpec:
+用 Edit 改 `/Users/hejw/basalt/internal/runtime/parent.go`。将 ContainerSpec:
 ```go
 // ContainerSpec describes what to run inside the new namespaces.
 type ContainerSpec struct {
@@ -769,8 +769,8 @@ import (
 	"os/exec"
 	"syscall"
 
-	"github.com/hejw/likedocker/internal/cgroups"
-	"github.com/hejw/likedocker/internal/image"
+	"github.com/hejw/basalt/internal/cgroups"
+	"github.com/hejw/basalt/internal/image"
 )
 ```
 替换为:
@@ -782,20 +782,20 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hejw/likedocker/internal/cgroups"
-	"github.com/hejw/likedocker/internal/image"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/cgroups"
+	"github.com/hejw/basalt/internal/image"
+	"github.com/hejw/basalt/internal/state"
 )
 ```
 
 - [ ] **Step 4: 构建确认编译通过**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go build ./...'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go build ./...'
 ```
 Expected: 编译失败!因为 cmd/run.go 调用的是旧的 `Run(spec) error`(单返回值),现在 Run 返回 `(string, error)`。这是预期的——下一步 Task 5 改 cmd/run.go。**但本任务要保证 internal/runtime 包自身能编译**。先单独测 runtime 包的编译(不含 cmd):
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go build ./internal/...'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go build ./internal/...'
 ```
 Expected: internal 包编译通过。cmd 包会因签名不匹配报错,那是 Task 5 修。
 
@@ -803,7 +803,7 @@ Expected: internal 包编译通过。cmd 包会因签名不匹配报错,那是 T
 
 parent_test.go 测的是 buildInitCommand(签名没变),不测 Run。确认它仍通过:
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go test ./internal/runtime/ -run TestBuildInitCommand -v'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go test ./internal/runtime/ -run TestBuildInitCommand -v'
 ```
 Expected: buildInitCommand 相关测试 PASS。
 
@@ -811,7 +811,7 @@ Expected: buildInitCommand 相关测试 PASS。
 
 注意:此时 cmd 包编译不过(Run 签名变了),但这是计划内的——Task 5 会修。只提交 internal 改动:
 ```
-cd /Users/hejw/likedocker && git add internal/runtime/parent.go && git -c user.name="likedocker" -c user.email="dev@likedocker.local" commit -m "feat(runtime): persist container state, support detach; defer cleanup to rm"
+cd /Users/hejw/basalt && git add internal/runtime/parent.go && git -c user.name="basalt" -c user.email="dev@basalt.local" commit -m "feat(runtime): persist container state, support detach; defer cleanup to rm"
 ```
 
 ---
@@ -824,7 +824,7 @@ cd /Users/hejw/likedocker && git add internal/runtime/parent.go && git -c user.n
 
 - [ ] **Step 1: 改 cmd/run.go 适配新 Run 签名 + 加 -d/--name**
 
-用 Edit 改 `/Users/hejw/likedocker/cmd/run.go`。
+用 Edit 改 `/Users/hejw/basalt/cmd/run.go`。
 
 (1a) 变量块加 detach/name。将:
 ```go
@@ -885,7 +885,7 @@ var (
 import (
 	"errors"
 
-	"github.com/hejw/likedocker/internal/runtime"
+	"github.com/hejw/basalt/internal/runtime"
 	"github.com/spf13/cobra"
 )
 ```
@@ -894,7 +894,7 @@ import (
 import (
 	"fmt"
 
-	"github.com/hejw/likedocker/internal/runtime"
+	"github.com/hejw/basalt/internal/runtime"
 	"github.com/spf13/cobra"
 )
 ```
@@ -915,7 +915,7 @@ import (
 
 - [ ] **Step 2: 写 ps 命令**
 
-创建 `/Users/hejw/likedocker/cmd/ps.go`:
+创建 `/Users/hejw/basalt/cmd/ps.go`:
 
 ```go
 package cmd
@@ -925,7 +925,7 @@ import (
 	"os"
 	"text/tabwriter"
 
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/state"
 	"github.com/spf13/cobra"
 )
 
@@ -967,35 +967,35 @@ func init() {
 - [ ] **Step 3: 构建 + 全部测试**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go build -o likedocker . && go vet ./... && go test ./...'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go build -o basalt . && go vet ./... && go test ./...'
 ```
 Expected: 编译通过(Run 签名匹配了);所有测试 PASS。
 
 - [ ] **Step 4: 端到端 — 前台 run 后 ps 能看到 exited 容器**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && sudo ./likedocker run --image alpine:latest --name fgtest -- /bin/sh -c "echo hi" && echo "--- ps -a ---" && sudo ./likedocker ps -a'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && sudo ./basalt run --image alpine:latest --name fgtest -- /bin/sh -c "echo hi" && echo "--- ps -a ---" && sudo ./basalt ps -a'
 ```
 Expected: 容器跑完打印 hi;`ps -a` 显示一行 fgtest 容器,STATUS=exited。
 
 - [ ] **Step 5: 端到端 — 后台 run(-d)打印 id,ps 显示 running**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && id=$(sudo ./likedocker run -d --image alpine:latest --name bgtest -- /bin/sh -c "sleep 5") && echo "started: $id" && echo "--- ps ---" && sudo ./likedocker ps'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && id=$(sudo ./basalt run -d --image alpine:latest --name bgtest -- /bin/sh -c "sleep 5") && echo "started: $id" && echo "--- ps ---" && sudo ./basalt ps'
 ```
 Expected: 打印容器 id(12 hex);`ps`(不带 -a)显示 bgtest 容器 STATUS=running、PID 非零。
 
 - [ ] **Step 6: 端到端 — reconcile:等后台容器退出后 ps 显示 exited**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && sudo ./likedocker run -d --image alpine:latest --name recon -- /bin/sh -c "sleep 2" >/dev/null; echo "waiting for it to exit..."; sleep 3; echo "--- ps -a (should show exited after reconcile) ---"; sudo ./likedocker ps -a | grep recon'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && sudo ./basalt run -d --image alpine:latest --name recon -- /bin/sh -c "sleep 2" >/dev/null; echo "waiting for it to exit..."; sleep 3; echo "--- ps -a (should show exited after reconcile) ---"; sudo ./basalt ps -a | grep recon'
 ```
 Expected: sleep 2 的容器退出后,`ps -a` 经 reconcile 把它标记为 exited(STATUS=exited)。这验证了无 daemon 的状态对账。
 
 - [ ] **Step 7: 提交**
 
 ```
-cd /Users/hejw/likedocker && git add cmd/run.go cmd/ps.go && git -c user.name="likedocker" -c user.email="dev@likedocker.local" commit -m "feat(cmd): wire run to state with -d/--name; add ps with reconcile"
+cd /Users/hejw/basalt && git add cmd/run.go cmd/ps.go && git -c user.name="basalt" -c user.email="dev@basalt.local" commit -m "feat(cmd): wire run to state with -d/--name; add ps with reconcile"
 ```
 
 ---
@@ -1008,7 +1008,7 @@ cd /Users/hejw/likedocker && git add cmd/run.go cmd/ps.go && git -c user.name="l
 
 - [ ] **Step 1: 写 inspect 命令**
 
-创建 `/Users/hejw/likedocker/cmd/inspect.go`:
+创建 `/Users/hejw/basalt/cmd/inspect.go`:
 
 ```go
 package cmd
@@ -1017,7 +1017,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/state"
 	"github.com/spf13/cobra"
 )
 
@@ -1050,7 +1050,7 @@ func init() {
 
 - [ ] **Step 2: 写 logs 命令**
 
-创建 `/Users/hejw/likedocker/cmd/logs.go`:
+创建 `/Users/hejw/basalt/cmd/logs.go`:
 
 ```go
 package cmd
@@ -1058,8 +1058,8 @@ package cmd
 import (
 	"os"
 
-	"github.com/hejw/likedocker/internal/runtime"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/runtime"
+	"github.com/hejw/basalt/internal/state"
 	"github.com/spf13/cobra"
 )
 
@@ -1090,28 +1090,28 @@ func init() {
 - [ ] **Step 3: 构建 + 测试**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go build -o likedocker . && go test ./...'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go build -o basalt . && go test ./...'
 ```
 Expected: 编译通过;测试 PASS。
 
 - [ ] **Step 4: 端到端 — inspect 打印容器 JSON**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && id=$(sudo ./likedocker run -d --image alpine:latest --name insp -- /bin/sh -c "sleep 3") && echo "--- inspect ---" && sudo ./likedocker inspect "$id"'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && id=$(sudo ./basalt run -d --image alpine:latest --name insp -- /bin/sh -c "sleep 3") && echo "--- inspect ---" && sudo ./basalt inspect "$id"'
 ```
 Expected: 打印该容器的 config JSON,含 id/name=insp/image=alpine:latest/status=running/pid 等字段。
 
 - [ ] **Step 5: 端到端 — logs 显示后台容器输出**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && id=$(sudo ./likedocker run -d --image alpine:latest --name logtest -- /bin/sh -c "echo line1; echo line2") && sleep 1 && echo "--- logs ---" && sudo ./likedocker logs "$id"'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && id=$(sudo ./basalt run -d --image alpine:latest --name logtest -- /bin/sh -c "echo line1; echo line2") && sleep 1 && echo "--- logs ---" && sudo ./basalt logs "$id"'
 ```
 Expected: 打印 `line1` 和 `line2`(后台容器的 stdout 被重定向到 output.log,logs 读取它)。
 
 - [ ] **Step 6: 提交**
 
 ```
-cd /Users/hejw/likedocker && git add cmd/inspect.go cmd/logs.go && git -c user.name="likedocker" -c user.email="dev@likedocker.local" commit -m "feat(cmd): add inspect and logs commands"
+cd /Users/hejw/basalt && git add cmd/inspect.go cmd/logs.go && git -c user.name="basalt" -c user.email="dev@basalt.local" commit -m "feat(cmd): add inspect and logs commands"
 ```
 
 ---
@@ -1124,7 +1124,7 @@ cd /Users/hejw/likedocker && git add cmd/inspect.go cmd/logs.go && git -c user.n
 
 - [ ] **Step 1: 写 StopContainer 实现**
 
-创建 `/Users/hejw/likedocker/internal/runtime/stop.go`:
+创建 `/Users/hejw/basalt/internal/runtime/stop.go`:
 
 ```go
 package runtime
@@ -1134,7 +1134,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/state"
 )
 
 // StopContainer sends SIGTERM to the container's process and updates its state
@@ -1174,7 +1174,7 @@ func StopContainer(st *state.Store, id string) error {
 
 - [ ] **Step 2: 写 stop 命令**
 
-创建 `/Users/hejw/likedocker/cmd/stop.go`:
+创建 `/Users/hejw/basalt/cmd/stop.go`:
 
 ```go
 package cmd
@@ -1182,8 +1182,8 @@ package cmd
 import (
 	"fmt"
 
-	"github.com/hejw/likedocker/internal/runtime"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/runtime"
+	"github.com/hejw/basalt/internal/state"
 	"github.com/spf13/cobra"
 )
 
@@ -1209,21 +1209,21 @@ func init() {
 - [ ] **Step 3: 构建 + 测试**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go build -o likedocker . && go test ./...'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go build -o basalt . && go test ./...'
 ```
 Expected: 编译通过;测试 PASS。
 
 - [ ] **Step 4: 端到端 — stop 一个后台容器**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && id=$(sudo ./likedocker run -d --image alpine:latest --name stoptest -- /bin/sh -c "sleep 30") && echo "running: $id" && sudo ./likedocker ps | grep stoptest && echo "--- stop ---" && sudo ./likedocker stop "$id" && sleep 1 && echo "--- ps -a after stop ---" && sudo ./likedocker ps -a | grep stoptest; sudo ./likedocker rm -f "$id" >/dev/null 2>&1 || true'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && id=$(sudo ./basalt run -d --image alpine:latest --name stoptest -- /bin/sh -c "sleep 30") && echo "running: $id" && sudo ./basalt ps | grep stoptest && echo "--- stop ---" && sudo ./basalt stop "$id" && sleep 1 && echo "--- ps -a after stop ---" && sudo ./basalt ps -a | grep stoptest; sudo ./basalt rm -f "$id" >/dev/null 2>&1 || true'
 ```
 Expected: 容器先 running;stop 后 `ps -a` 显示 STATUS=stopped,不再 running。证明 SIGTERM 终止了 sleep 30。
 
 - [ ] **Step 5: 提交**
 
 ```
-cd /Users/hejw/likedocker && git add internal/runtime/stop.go cmd/stop.go && git -c user.name="likedocker" -c user.email="dev@likedocker.local" commit -m "feat: add stop command (SIGTERM with SIGKILL escalation)"
+cd /Users/hejw/basalt && git add internal/runtime/stop.go cmd/stop.go && git -c user.name="basalt" -c user.email="dev@basalt.local" commit -m "feat: add stop command (SIGTERM with SIGKILL escalation)"
 ```
 
 ---
@@ -1239,7 +1239,7 @@ rm 承接了原本 M1-M3 在 Run 退出时做的清理(卸载 overlay、删 cgro
 
 - [ ] **Step 1: 给 cgroups 包加 FromID 构造函数**
 
-用 Edit 改 `/Users/hejw/likedocker/internal/cgroups/cgroups.go`,在 `New` 函数之后添加:
+用 Edit 改 `/Users/hejw/basalt/internal/cgroups/cgroups.go`,在 `New` 函数之后添加:
 ```go
 
 // FromID returns a Cgroup handle for an existing container id without creating
@@ -1250,13 +1250,13 @@ func FromID(id string) *Cgroup {
 ```
 验证编译:
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go build ./internal/cgroups/'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go build ./internal/cgroups/'
 ```
 Expected: 编译通过。
 
 - [ ] **Step 2: 写 RemoveContainer 实现**
 
-创建 `/Users/hejw/likedocker/internal/runtime/remove.go`:
+创建 `/Users/hejw/basalt/internal/runtime/remove.go`:
 
 ```go
 package runtime
@@ -1266,8 +1266,8 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/hejw/likedocker/internal/cgroups"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/cgroups"
+	"github.com/hejw/basalt/internal/state"
 )
 
 // RemoveContainer tears down a container: refuses if still running (unless
@@ -1314,7 +1314,7 @@ func RemoveContainer(st *state.Store, id string, force bool) error {
 
 - [ ] **Step 3: 写 rm 命令**
 
-创建 `/Users/hejw/likedocker/cmd/rm.go`:
+创建 `/Users/hejw/basalt/cmd/rm.go`:
 
 ```go
 package cmd
@@ -1322,8 +1322,8 @@ package cmd
 import (
 	"fmt"
 
-	"github.com/hejw/likedocker/internal/runtime"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/runtime"
+	"github.com/hejw/basalt/internal/state"
 	"github.com/spf13/cobra"
 )
 
@@ -1352,35 +1352,35 @@ func init() {
 - [ ] **Step 4: 构建 + vet + 测试**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go build -o likedocker . && go vet ./... && go test ./...'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go build -o basalt . && go vet ./... && go test ./...'
 ```
 Expected: 编译通过;测试 PASS。
 
 - [ ] **Step 5: 端到端 — rm 清理 exited 容器,目录被删**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && id=$(sudo ./likedocker run -d --image alpine:latest --name rmtest -- /bin/sh -c "echo bye") && sleep 1 && echo "--- before rm ---" && sudo ls -d /var/lib/likedocker/containers/$id && echo "--- rm ---" && sudo ./likedocker rm "$id" && echo "--- after rm ---" && (sudo ls -d /var/lib/likedocker/containers/$id 2>&1 || echo "GOOD: container dir removed")'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && id=$(sudo ./basalt run -d --image alpine:latest --name rmtest -- /bin/sh -c "echo bye") && sleep 1 && echo "--- before rm ---" && sudo ls -d /var/lib/basalt/containers/$id && echo "--- rm ---" && sudo ./basalt rm "$id" && echo "--- after rm ---" && (sudo ls -d /var/lib/basalt/containers/$id 2>&1 || echo "GOOD: container dir removed")'
 ```
 Expected: rm 前目录存在;rm 后目录被删(打印 GOOD)。
 
 - [ ] **Step 6: 端到端 — rm 拒绝 running 容器(除非 --force)**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && id=$(sudo ./likedocker run -d --image alpine:latest --name rmrun -- /bin/sh -c "sleep 30") && echo "--- rm without force ---" && (sudo ./likedocker rm "$id" 2>&1 || echo "GOOD: refused running") && echo "--- rm --force ---" && sudo ./likedocker rm -f "$id" && sleep 1 && (sudo ls -d /var/lib/likedocker/containers/$id 2>&1 || echo "GOOD: force-removed")'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && id=$(sudo ./basalt run -d --image alpine:latest --name rmrun -- /bin/sh -c "sleep 30") && echo "--- rm without force ---" && (sudo ./basalt rm "$id" 2>&1 || echo "GOOD: refused running") && echo "--- rm --force ---" && sudo ./basalt rm -f "$id" && sleep 1 && (sudo ls -d /var/lib/basalt/containers/$id 2>&1 || echo "GOOD: force-removed")'
 ```
 Expected: 不带 -f 拒绝(GOOD: refused);带 -f SIGKILL 并删除(GOOD: force-removed)。
 
 - [ ] **Step 7: 端到端 — rm 后无残留 overlay 挂载**
 
 ```
-limactl shell likedocker -- bash -lc 'echo "--- leftover overlay mounts? ---" && (mount | grep -E "overlay on /var/lib/likedocker/containers" || echo "GOOD: no leftover overlay mounts")'
+limactl shell basalt -- bash -lc 'echo "--- leftover overlay mounts? ---" && (mount | grep -E "overlay on /var/lib/basalt/containers" || echo "GOOD: no leftover overlay mounts")'
 ```
 Expected: 无残留容器 overlay 挂载。
 
 - [ ] **Step 8: 提交**
 
 ```
-cd /Users/hejw/likedocker && git add internal/runtime/remove.go internal/cgroups/cgroups.go cmd/rm.go && git -c user.name="likedocker" -c user.email="dev@likedocker.local" commit -m "feat: add rm command; cleanup overlay/cgroup/dir on removal"
+cd /Users/hejw/basalt && git add internal/runtime/remove.go internal/cgroups/cgroups.go cmd/rm.go && git -c user.name="basalt" -c user.email="dev@basalt.local" commit -m "feat: add rm command; cleanup overlay/cgroup/dir on removal"
 ```
 
 ---
@@ -1395,7 +1395,7 @@ exec 用 nsenter 进入目标容器全部 namespace 后执行命令。Go 原生 
 
 - [ ] **Step 1: 写 ExecInContainer 实现**
 
-创建 `/Users/hejw/likedocker/internal/runtime/exec.go`:
+创建 `/Users/hejw/basalt/internal/runtime/exec.go`:
 
 ```go
 package runtime
@@ -1406,7 +1406,7 @@ import (
 	"os/exec"
 	"strconv"
 
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/state"
 )
 
 // ExecInContainer runs a command inside a running container's namespaces by
@@ -1445,14 +1445,14 @@ func ExecInContainer(st *state.Store, id string, args []string) error {
 
 - [ ] **Step 2: 写 exec 命令**
 
-创建 `/Users/hejw/likedocker/cmd/exec.go`:
+创建 `/Users/hejw/basalt/cmd/exec.go`:
 
 ```go
 package cmd
 
 import (
-	"github.com/hejw/likedocker/internal/runtime"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/runtime"
+	"github.com/hejw/basalt/internal/state"
 	"github.com/spf13/cobra"
 )
 
@@ -1475,28 +1475,28 @@ func init() {
 - [ ] **Step 3: 构建 + 测试**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go build -o likedocker . && go test ./...'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go build -o basalt . && go test ./...'
 ```
 Expected: 编译通过;测试 PASS。
 
 - [ ] **Step 4: 端到端 — exec 进入运行容器看到隔离视图**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && id=$(sudo ./likedocker run -d --image alpine:latest --hostname exectest -- /bin/sh -c "sleep 30") && sleep 1 && echo "--- exec hostname ---" && sudo ./likedocker exec "$id" -- /bin/hostname && echo "--- exec os-release ---" && sudo ./likedocker exec "$id" -- /bin/cat /etc/os-release | head -1 && sudo ./likedocker rm -f "$id" >/dev/null'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && id=$(sudo ./basalt run -d --image alpine:latest --hostname exectest -- /bin/sh -c "sleep 30") && sleep 1 && echo "--- exec hostname ---" && sudo ./basalt exec "$id" -- /bin/hostname && echo "--- exec os-release ---" && sudo ./basalt exec "$id" -- /bin/cat /etc/os-release | head -1 && sudo ./basalt rm -f "$id" >/dev/null'
 ```
 Expected: hostname=exectest(UTS ns),os-release 是 Alpine(mount ns 的 rootfs)。证明 nsenter 进入了容器 namespace。
 
 - [ ] **Step 5: 端到端 — exec 拒绝非运行容器**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && id=$(sudo ./likedocker run --image alpine:latest --name execdone -- /bin/sh -c "true") && echo "--- exec on exited (should fail) ---" && (sudo ./likedocker exec "$id" -- /bin/echo hi 2>&1 || echo "GOOD: refused non-running") && sudo ./likedocker rm "$id" >/dev/null'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && id=$(sudo ./basalt run --image alpine:latest --name execdone -- /bin/sh -c "true") && echo "--- exec on exited (should fail) ---" && (sudo ./basalt exec "$id" -- /bin/echo hi 2>&1 || echo "GOOD: refused non-running") && sudo ./basalt rm "$id" >/dev/null'
 ```
 Expected: 对已退出容器 exec 报错(GOOD: refused non-running)。
 
 - [ ] **Step 6: 提交**
 
 ```
-cd /Users/hejw/likedocker && git add internal/runtime/exec.go cmd/exec.go && git -c user.name="likedocker" -c user.email="dev@likedocker.local" commit -m "feat: add exec command via nsenter into container namespaces"
+cd /Users/hejw/basalt && git add internal/runtime/exec.go cmd/exec.go && git -c user.name="basalt" -c user.email="dev@basalt.local" commit -m "feat: add exec command via nsenter into container namespaces"
 ```
 
 ---
@@ -1508,24 +1508,24 @@ cd /Users/hejw/likedocker && git add internal/runtime/exec.go cmd/exec.go && git
 - [ ] **Step 1: 清理之前测试遗留的容器**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && for id in $(sudo ./likedocker ps -a 2>/dev/null | tail -n +2 | awk "{print \$1}"); do sudo ./likedocker rm -f "$id" 2>/dev/null; done; echo "--- ps -a ---"; sudo ./likedocker ps -a'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && for id in $(sudo ./basalt ps -a 2>/dev/null | tail -n +2 | awk "{print \$1}"); do sudo ./basalt rm -f "$id" 2>/dev/null; done; echo "--- ps -a ---"; sudo ./basalt ps -a'
 ```
 Expected: 清理后 `ps -a` 只剩表头。
 
 - [ ] **Step 2: 完整生命周期 run -d → ps → inspect → logs → exec → stop → rm**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && set -e
-echo "=== 1. run -d ==="; id=$(sudo ./likedocker run -d --image alpine:latest --name lifecycle --memory 64m -- /bin/sh -c "echo started; sleep 30"); echo "id=$id"
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && set -e
+echo "=== 1. run -d ==="; id=$(sudo ./basalt run -d --image alpine:latest --name lifecycle --memory 64m -- /bin/sh -c "echo started; sleep 30"); echo "id=$id"
 sleep 1
-echo "=== 2. ps ==="; sudo ./likedocker ps
-echo "=== 3. inspect ==="; sudo ./likedocker inspect "$id" | head -12
-echo "=== 4. logs ==="; sudo ./likedocker logs "$id"
-echo "=== 5. exec ==="; sudo ./likedocker exec "$id" -- /bin/hostname
-echo "=== 6. stop ==="; sudo ./likedocker stop "$id"; sleep 1
-echo "=== 7. ps -a ==="; sudo ./likedocker ps -a | grep lifecycle
-echo "=== 8. rm ==="; sudo ./likedocker rm "$id"
-echo "=== 9. ps -a (gone) ==="; sudo ./likedocker ps -a
+echo "=== 2. ps ==="; sudo ./basalt ps
+echo "=== 3. inspect ==="; sudo ./basalt inspect "$id" | head -12
+echo "=== 4. logs ==="; sudo ./basalt logs "$id"
+echo "=== 5. exec ==="; sudo ./basalt exec "$id" -- /bin/hostname
+echo "=== 6. stop ==="; sudo ./basalt stop "$id"; sleep 1
+echo "=== 7. ps -a ==="; sudo ./basalt ps -a | grep lifecycle
+echo "=== 8. rm ==="; sudo ./basalt rm "$id"
+echo "=== 9. ps -a (gone) ==="; sudo ./basalt ps -a
 '
 ```
 Expected: 完整走通——run 打印 id;ps 显示 running;inspect 显示元数据;logs 显示 "started";exec 显示 hostname;stop 后 ps -a 显示 stopped;rm 后 ps -a 只剩表头。
@@ -1533,21 +1533,21 @@ Expected: 完整走通——run 打印 id;ps 显示 running;inspect 显示元数
 - [ ] **Step 3: 验证无残留(挂载 + cgroup + 目录)**
 
 ```
-limactl shell likedocker -- bash -lc 'echo "--- overlay ---"; (mount | grep "overlay on /var/lib/likedocker/containers" || echo "GOOD: no overlay leftover"); echo "--- dirs ---"; (sudo find /var/lib/likedocker/containers -mindepth 1 -maxdepth 1 -type d 2>/dev/null || echo "GOOD: no container dirs"); echo "--- cgroups ---"; (sudo find /sys/fs/cgroup/likedocker -mindepth 1 -type d 2>/dev/null || echo "GOOD: no leftover cgroups")'
+limactl shell basalt -- bash -lc 'echo "--- overlay ---"; (mount | grep "overlay on /var/lib/basalt/containers" || echo "GOOD: no overlay leftover"); echo "--- dirs ---"; (sudo find /var/lib/basalt/containers -mindepth 1 -maxdepth 1 -type d 2>/dev/null || echo "GOOD: no container dirs"); echo "--- cgroups ---"; (sudo find /sys/fs/cgroup/basalt -mindepth 1 -type d 2>/dev/null || echo "GOOD: no leftover cgroups")'
 ```
 Expected: 全程清理干净——无残留 overlay、无容器目录、无残留 cgroup。
 
 - [ ] **Step 4: 无 limit 前台 run 回归**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && sudo ./likedocker run --image alpine:latest -- /bin/sh -c "echo foreground-ok"; echo "exit=$?"; for id in $(sudo ./likedocker ps -a | tail -n +2 | awk "{print \$1}"); do sudo ./likedocker rm -f "$id" >/dev/null; done; echo cleaned'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && sudo ./basalt run --image alpine:latest -- /bin/sh -c "echo foreground-ok"; echo "exit=$?"; for id in $(sudo ./basalt ps -a | tail -n +2 | awk "{print \$1}"); do sudo ./basalt rm -f "$id" >/dev/null; done; echo cleaned'
 ```
 Expected: 前台 run 打印 foreground-ok,exit=0;之后清理干净。
 
 - [ ] **Step 5: 全部单元测试最终确认**
 
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go build ./... && go vet ./... && go test ./...'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go build ./... && go vet ./... && go test ./...'
 ```
 Expected: 编译通过;vet 无问题;state/runtime/image/cgroups 全部测试 PASS。
 

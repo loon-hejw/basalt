@@ -15,14 +15,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/storage"
-	"github.com/hejw/likedocker/internal/core/userns"
-	"github.com/hejw/likedocker/internal/network"
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/userns"
+	"github.com/hejw/basalt/internal/network"
+	"github.com/hejw/basalt/internal/state"
 	"golang.org/x/sys/unix"
 )
 
-const rootlessMarker = "LIKEDOCKER_ROOTLESS_SERVICE"
+const rootlessMarker = "BASALT_ROOTLESS_SERVICE"
 
 func outerRoot(path string) (int, int) {
 	data, err := os.ReadFile(path)
@@ -89,14 +89,14 @@ func EnterRootless(root, op string, parsed []string) error {
 	if err != nil {
 		return err
 	}
-	env := append(os.Environ(), rootlessMarker+"=1", "LIKEDOCKER_ROOT="+root)
-	if cg := os.Getenv("LIKEDOCKER_CGROUP_ROOT"); cg == "" {
+	env := append(os.Environ(), rootlessMarker+"=1", "BASALT_ROOT="+root)
+	if cg := os.Getenv("BASALT_CGROUP_ROOT"); cg == "" {
 		uid := strconv.Itoa(os.Getuid())
 		base := "/sys/fs/cgroup/user.slice/user-" + uid + ".slice/user@" + uid + ".service"
 		if info, e := os.Stat(base); e != nil || !info.IsDir() {
-			return errors.New("rootless services require a delegated cgroup v2 directory in LIKEDOCKER_CGROUP_ROOT or a systemd user manager")
+			return errors.New("rootless services require a delegated cgroup v2 directory in BASALT_CGROUP_ROOT or a systemd user manager")
 		}
-		env = append(env, "LIKEDOCKER_CGROUP_ROOT="+filepath.Join(base, "likedocker"))
+		env = append(env, "BASALT_CGROUP_ROOT="+filepath.Join(base, "basalt"))
 	}
 	opts := []string{"--user", "--map-root-user", "--mount", "--propagation", "private"}
 	usr, e := user.Current()
@@ -111,7 +111,7 @@ func EnterRootless(root, op string, parsed []string) error {
 	}
 	program := "unshare"
 	// Ubuntu's packaged Podman userns launcher has a distribution AppArmor
-	// profile. Only the namespace setup runs there; likedocker owns the service.
+	// profile. Only the namespace setup runs there; basalt owns the service.
 	// Always handle exec first so exec enters the running container's userns.
 	if op == "exec" && len(parsed) > 0 {
 		c, e := state.NewStore(root).Load(parsed[0])
@@ -145,7 +145,7 @@ func EnterRootless(root, op string, parsed []string) error {
 		// A login scope cannot move processes below user@UID.service. A user
 		// scope puts this launcher and its children under the delegated ancestor.
 		self, _ := os.ReadFile("/proc/self/cgroup")
-		if !strings.Contains(string(self), "/user@"+usr.Uid+".service/") && os.Getenv("LIKEDOCKER_CGROUP_ROOT") == "" {
+		if !strings.Contains(string(self), "/user@"+usr.Uid+".service/") && os.Getenv("BASALT_CGROUP_ROOT") == "" {
 			sc, e := exec.LookPath("systemd-run")
 			if e != nil {
 				return e

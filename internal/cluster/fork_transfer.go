@@ -9,9 +9,9 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/workspace"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -107,14 +107,14 @@ func (v remoteForkView) measure(ctx context.Context, part string) (filetree.Arch
 	default:
 		return u, false, fmt.Errorf("size fork snapshot: %s", resp.Status)
 	}
-	if resp.Header.Get("X-Likedocker-Fork-Bytes") == "" {
+	if resp.Header.Get("X-Basalt-Fork-Bytes") == "" {
 		return u, false, nil
 	}
-	u.Bytes, err = strconv.ParseInt(resp.Header.Get("X-Likedocker-Fork-Bytes"), 10, 64)
+	u.Bytes, err = strconv.ParseInt(resp.Header.Get("X-Basalt-Fork-Bytes"), 10, 64)
 	if err != nil || u.Bytes <= 0 || u.Bytes > filetree.DefaultArchiveBytes {
 		return u, false, filetree.ErrArchiveLimit
 	}
-	u.Paths, err = strconv.ParseInt(resp.Header.Get("X-Likedocker-Fork-Paths"), 10, 64)
+	u.Paths, err = strconv.ParseInt(resp.Header.Get("X-Basalt-Fork-Paths"), 10, 64)
 	if err != nil || u.Paths < 0 || u.Paths > filetree.MaxArchiveEntries {
 		return u, false, filetree.ErrArchiveLimit
 	}
@@ -172,7 +172,7 @@ func (s *server) mergeRemote(ctx context.Context, w http.ResponseWriter, parent,
 }
 
 func transferMerge(ctx context.Context, w http.ResponseWriter, c, p remoteForkView) error {
-	base, err := os.CreateTemp("", "likedocker-merge-base-")
+	base, err := os.CreateTemp("", "basalt-merge-base-")
 	if err != nil {
 		return err
 	}
@@ -220,7 +220,7 @@ func serveForkFiles(w http.ResponseWriter, r *http.Request, view workspace.View,
 			panic(http.ErrAbortHandler)
 		}
 	case "workspace":
-		f, err := os.CreateTemp("", "likedocker-fork-files-")
+		f, err := os.CreateTemp("", "basalt-fork-files-")
 		if err != nil {
 			http.Error(w, err.Error(), 500)
 			return
@@ -282,7 +282,7 @@ func forkSizeReply(w http.ResponseWriter, f *os.File) {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 		return
 	}
-	w.Header().Set("X-Likedocker-Fork-Bytes", strconv.FormatInt(u.Bytes, 10))
-	w.Header().Set("X-Likedocker-Fork-Paths", strconv.FormatInt(u.Paths, 10))
+	w.Header().Set("X-Basalt-Fork-Bytes", strconv.FormatInt(u.Bytes, 10))
+	w.Header().Set("X-Basalt-Fork-Paths", strconv.FormatInt(u.Paths, 10))
 	w.WriteHeader(http.StatusOK)
 }

@@ -173,9 +173,9 @@ if __name__ == "__main__":
     parser.add_argument("--memory-mib",type=int,default=2048)
     parser.add_argument("--disk-gib",type=int,default=8)
     args=parser.parse_args()
-    clients=[API(args.url.rstrip("/"),args.ca,token) for token in os.environ.get("LIKEDOCKER_PILOT_TOKENS","").split()]
+    clients=[API(args.url.rstrip("/"),args.ca,token) for token in os.environ.get("BASALT_PILOT_TOKENS","").split()]
     if not clients:
-        parser.error("set LIKEDOCKER_PILOT_TOKENS to space-separated test-user tokens")
+        parser.error("set BASALT_PILOT_TOKENS to space-separated test-user tokens")
     for _ in range(args.rounds):
         for level in map(int,args.levels.split(",")):
             sample(clients,level,{"storage":args.storage,"cpus":args.cpus,"memory_mib":args.memory_mib,

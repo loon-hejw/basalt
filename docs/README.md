@@ -1,10 +1,10 @@
-# likedocker 架构与设计文档索引
+# basalt 架构与设计文档索引
 
-本目录收录 `likedocker` 的架构决策、技术设计和里程碑实施计划。
+本目录收录 `basalt` 的架构决策、技术设计和里程碑实施计划。
 
 ## 架构决策记录（ADR）
 
-- [ADR-0001：将 likedocker 定位为云原生与 AI 沙箱的共同基础底座](adr/0001-cloud-native-and-ai-sandbox-substrate.md)（2026-12-02，Accepted）
+- [ADR-0001：将 basalt 定位为云原生与 AI 沙箱的共同基础底座](adr/0001-cloud-native-and-ai-sandbox-substrate.md)（2026-12-02，Accepted）
 - [ADR-0002：面向下一代 AI 智能体与云原生工作负载的 Phase 5–6 演进决策](adr/0002-phase5-to-phase6-agent-substrate-evolution.md)（2026-12-04，Accepted）
 
 ## 设计规范与技术评估（Specs）
@@ -15,17 +15,17 @@
 - [macOS 上的 Linux OCI 沙箱评估（Go vz vs Apple container）](specs/2026-12-01-macos-microvm-evaluation.md)（2026-12-01）
 - [统一容器与沙箱架构设计（Phase 1）](specs/2026-11-30-unified-container-sandbox-design.md)（2026-11-30）
 - 历史核心运行时设计：
-  - [likedocker 初始架构设计（M1–M7）](specs/2026-06-10-likedocker-design.md)
+  - [basalt 初始架构设计（M1–M7）](specs/2026-06-10-basalt-design.md)
   - [M8：OCI Registry 拉取与内容寻址层设计](specs/2026-06-11-m8-registry-design.md)
   - [M10：流水线 Context 源码挂载、纯 Entrypoint 运行与共享层 GC](specs/2026-06-11-m10-design.md)
-  - [M12：`--privileged` 嵌套 likedocker 设计](specs/2026-06-11-m12-privileged-nested-design.md)
+  - [M12：`--privileged` 嵌套 basalt 设计](specs/2026-06-11-m12-privileged-nested-design.md)
 
 ## 当前实施计划
 
 - [Phase 2 实施与验收](plans/2026-12-02-phase2-implementation.md)（2026-12-02，已完成并联合验收）涵盖 Linux 容器与 Firecracker 的交互进程、OCI 多层挂载、认证预览及客户端契约。
-- [Phase 3 实施计划](plans/2026-12-03-phase3-implementation.md)（2026-12-03，本地代码与单测已落地，待 Linux KVM / K8s 实机验收）涵盖 Firecracker 内存快照与 UFFD 评估、OCI Runtime 与 `containerd-shim-likedocker-v2`、Rootless 常驻服务及 Lazy Pull 评估。
+- [Phase 3 实施计划](plans/2026-12-03-phase3-implementation.md)（2026-12-03，本地代码与单测已落地，待 Linux KVM / K8s 实机验收）涵盖 Firecracker 内存快照与 UFFD 评估、OCI Runtime 与 `containerd-shim-basalt-v2`、Rootless 常驻服务及 Lazy Pull 评估。
 - [Phase 4 实施计划](plans/2026-12-03-phase4-implementation.md)（2026-12-03，本地代码、边界门禁与单测已落地，待 Linux KVM / K8s / 签名 macOS 实机验收）涵盖 Apple Silicon `Go vz` 正式驱动、K8s `agent-sandbox` 控制器与控制面热备、租户计量 / OTel / CDI GPU 及生态互操作。
-- [Phase 5 实施计划](plans/2026-12-04-phase5-implementation.md)（2026-12-04，本地代码、边界门禁与单测已落地，待 Linux KVM / K8s 实机验收）涵盖 UFFD `< 150 ms` 与 `Checkpoint / Rewind / Memory Fork`、Local-First 同构体验（`Sandboxfile` + 本地 SDK + MCP Tool Bundle）以及 `likedocker-microvm-oci` Pod VM。
+- [Phase 5 实施计划](plans/2026-12-04-phase5-implementation.md)（2026-12-04，本地代码、边界门禁与单测已落地，待 Linux KVM / K8s 实机验收）涵盖 UFFD `< 150 ms` 与 `Checkpoint / Rewind / Memory Fork`、Local-First 同构体验（`Sandboxfile` + 本地 SDK + MCP Tool Bundle）以及 `basalt-microvm-oci` Pod VM。
 - [Phase 6 实施计划](plans/2026-12-04-phase6-implementation.md)（2026-12-04，本地代码、模板套件与单测已落地，待 Linux GPU / KVM 实机验收）涵盖多模态沙箱套件（Code Interpreter / Browser-Use / Desktop）、MicroVM 内 Safe DinD 与只读 OCI Image Volumes、L7 细粒度出口治理及实机 CDI GPU / TEE 预研。
 
 ## 历史实现计划（Plans）

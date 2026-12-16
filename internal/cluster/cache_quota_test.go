@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/cachemount"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/policy"
+	"github.com/hejw/basalt/internal/cachemount"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/policy"
 )
 
 func TestRemoteContainerDiskReservation(t *testing.T) {

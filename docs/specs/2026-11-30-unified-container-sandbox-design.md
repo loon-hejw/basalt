@@ -1,8 +1,8 @@
-# likedocker 容器与沙箱统一架构设计
+# basalt 容器与沙箱统一架构设计
 
 - 日期：2026-11-30
 - 状态：Phase 1 至 Phase 5 已实施
-- 范围：将根模块 `likedocker`（容器运行时）与 `sandbox` 子模块（Agent 沙箱与集群）整合为统一多后端运行时平台
+- 范围：将根模块 `basalt`（容器运行时）与 `sandbox` 子模块（Agent 沙箱与集群）整合为统一多后端运行时平台
 
 ---
 
@@ -14,8 +14,8 @@
 
 | 项目 | 模块 | Go 版本 | 主要能力 |
 | --- | --- | --- | --- |
-| 容器运行时 | `github.com/hejw/likedocker` | 1.22 | Linux namespaces、overlayfs、cgroup v2、bridge/veth/NAT、OCI 镜像拉取与分层存储、Volume、CI Pipeline、嵌套运行 |
-| Agent 沙箱 | `github.com/hejw/likedocker/sandbox` | 1.25 | Firecracker microVM、Linux bubblewrap 原生沙箱、macOS Seatbelt、防 SSRF 出口代理（`egress`）、有界工具 RPC 与 MCP、三路合并工作区同步（`workspace` + `snapshot`）、PostgreSQL 多节点集群（`cluster`） |
+| 容器运行时 | `github.com/hejw/basalt` | 1.22 | Linux namespaces、overlayfs、cgroup v2、bridge/veth/NAT、OCI 镜像拉取与分层存储、Volume、CI Pipeline、嵌套运行 |
+| Agent 沙箱 | `github.com/hejw/basalt/sandbox` | 1.25 | Firecracker microVM、Linux bubblewrap 原生沙箱、macOS Seatbelt、防 SSRF 出口代理（`egress`）、有界工具 RPC 与 MCP、三路合并工作区同步（`workspace` + `snapshot`）、PostgreSQL 多节点集群（`cluster`） |
 
 ### 1.2 割裂带来的问题
 
@@ -23,12 +23,12 @@
 - **隔离能力割裂**：容器引擎缺少 rootless userns、seccomp、cap-drop 和出口代理；沙箱的 Linux 原生后端却依赖外部 `bwrap`，没有 cgroup 配额，也不支持 OCI 镜像。
 - **镜像不通**：沙箱的 Firecracker 只能使用预构建 ext4 模板，无法直接使用容器侧已有的 OCI 镜像存储。
 - **调度单一**：集群只能调度 Firecracker，没有 KVM 的 Linux 节点无法参与。
-- **入口分裂**：`likedocker` 与 `likedocker-sandbox` 两个 CLI 各自维护平台守卫与命令树。
+- **入口分裂**：`basalt` 与 `basalt-sandbox` 两个 CLI 各自维护平台守卫与命令树。
 
 ### 1.3 已对齐的四项架构原则
 
 1. **统一多后端运行时平台**：底层抽象多种隔离驱动（容器 / microVM / Native），共享镜像与基础库，上层同时服务容器 CLI、CI Pipeline 与 Agent 沙箱/集群。
-2. **单一 Go Module + 多角色二进制**：合并为单一 Go 1.25 Module，按角色构建少量二进制：`likedocker` 主程序、`likedocker-guest`、`likedocker-proxy`。
+2. **单一 Go Module + 多角色二进制**：合并为单一 Go 1.25 Module，按角色构建少量二进制：`basalt` 主程序、`basalt-guest`、`basalt-proxy`。
 3. **四项跨界能力打通**：OCI 镜像直通沙箱、自研容器引擎替代 Linux bubblewrap、安全与基础能力双向复用、Cluster 控制面多后端化。
 4. **分阶段演进**：先落地底座合并与统一抽象，再逐阶段推进，每个阶段独立可编译、可测试、可交付。
 
@@ -39,7 +39,7 @@
 ```mermaid
 flowchart TB
     subgraph L5["L5 接入与控制面层"]
-        CLI["cmd/likedocker 统一 Cobra 入口"]
+        CLI["cmd/basalt 统一 Cobra 入口"]
         MCP["internal/tools MCP 服务"]
         Cluster["internal/cluster 多后端调度"]
     end
@@ -91,13 +91,13 @@ flowchart TB
 ### 3.1 目标目录树
 
 ```text
-likedocker/
-├── go.mod                          # 唯一产品模块 github.com/hejw/likedocker (go 1.25.0)
+basalt/
+├── go.mod                          # 唯一产品模块 github.com/hejw/basalt (go 1.25.0)
 ├── Makefile                        # 统一构建与发布入口
 ├── cmd/
-│   ├── likedocker/                 # 统一主二进制
-│   ├── likedocker-guest/           # Firecracker 客机代理（零重依赖）
-│   └── likedocker-proxy/           # netns 出口代理垫片（零重依赖）
+│   ├── basalt/                 # 统一主二进制
+│   ├── basalt-guest/           # Firecracker 客机代理（零重依赖）
+│   └── basalt-proxy/           # netns 出口代理垫片（零重依赖）
 ├── internal/
 │   ├── cli/                        # 原根 cmd/ 迁入，按命令组注册
 │   ├── driver/                     # Phase 2 起：Backend 接口与三驱动
@@ -136,11 +136,11 @@ likedocker/
 | --- | --- | --- |
 | `go.mod`（Go 1.22）+ `sandbox/go.mod`（Go 1.25） | 根 `go.mod`（Go 1.25） | 合并依赖，统一 `golang.org/x/sys`；删除 `sandbox/go.mod` 与 `sandbox/go.sum` |
 | `cmd/*.go` | `internal/cli/` | 释放 `cmd/` 给多二进制布局 |
-| `main.go` | `cmd/likedocker/main.go` | 两个入口共用 `cli.Main`，先分发 `__init` 与 `_supervise`，保留根目录构建方式 |
+| `main.go` | `cmd/basalt/main.go` | 两个入口共用 `cli.Main`，先分发 `__init` 与 `_supervise`，保留根目录构建方式 |
 | `cmd/root_other.go` | `internal/cli/root_other.go` | 一刀切拦截改为按命令注解控制 |
-| `sandbox/cmd/likedocker-guest` | `cmd/likedocker-guest` | 保持零重依赖 |
-| `sandbox/cmd/likedocker-proxy` | `cmd/likedocker-proxy` | 保持零重依赖 |
-| `sandbox/cmd/likedocker-sandbox` | `cmd/likedocker` | 管理命令与 MCP 归入 `likedocker sandbox` |
+| `sandbox/cmd/basalt-guest` | `cmd/basalt-guest` | 保持零重依赖 |
+| `sandbox/cmd/basalt-proxy` | `cmd/basalt-proxy` | 保持零重依赖 |
+| `sandbox/cmd/basalt-sandbox` | `cmd/basalt` | 管理命令与 MCP 归入 `basalt sandbox` |
 | `internal/storage` | `internal/core/storage` | 统一原子 JSON、flock、路径约定 |
 | `sandbox/internal/taskid` | `internal/core/id` | 实例默认生成 24 位 hex，Pipeline 生成 12 位。已有容器 ID 由状态存储读取 |
 | `sandbox/internal/taskstate` | `internal/core/taskstate` | |
@@ -256,7 +256,7 @@ Phase 2 切换 Pipeline 前，作业契约需覆盖等待结束、退出码、�
 | `--cap-drop ALL` | 在 init 阶段 `exec` 前清空 Effective、Permitted、Inheritable、Ambient 能力集并丢弃 bounding set |
 | `--seccomp 3` | `internal/driver/container/isolation/seccomp_linux.go` 过滤系统调用架构、`io_uring_setup` 和 socket 族 |
 | `--ro-bind /usr /etc`、`--remount-ro /`、`--bind workspace/home/tmp` | 支持 OverlayFS（OCI 镜像）与 ReadOnlyBind（离线 Bundle）两种 rootfs 形态，统一 `pivot_root` |
-| `--unshare-net` + Unix socket 代理 + `likedocker-proxy` | 接入统一 `network.ModeEgress`：宿主启动 `internal/egress` 代理，只读 bind 进容器，由 `likedocker-proxy` 暴露容器内 `127.0.0.1:3128` |
+| `--unshare-net` + Unix socket 代理 + `basalt-proxy` | 接入统一 `network.ModeEgress`：宿主启动 `internal/egress` 代理，只读 bind 进容器，由 `basalt-proxy` 暴露容器内 `127.0.0.1:3128` |
 
 ### 4.3 Linux 容器和 microVM 使用 OCI 镜像（Phase 4）
 
@@ -293,13 +293,13 @@ flowchart LR
 
 ### 5.1 CLI 统一入口
 
-- 统一主入口为 `likedocker`：原容器命令（`run`、`ps`、`inspect`、`logs`、`stop`、`rm`、`exec`、`pull`、`images`、`rmi`、`image`、`login`、`logout`、`volume`、`pipeline`）保持完全兼容。
-- 沙箱与集群命令归入 `likedocker sandbox ...`、`likedocker server`、`likedocker worker`。
-- 过渡期已结束。管理、集群和 MCP 使用 `cmd/likedocker`，Linux 客机与出口代理分别使用 `cmd/likedocker-guest` 和 `cmd/likedocker-proxy`。
+- 统一主入口为 `basalt`：原容器命令（`run`、`ps`、`inspect`、`logs`、`stop`、`rm`、`exec`、`pull`、`images`、`rmi`、`image`、`login`、`logout`、`volume`、`pipeline`）保持完全兼容。
+- 沙箱与集群命令归入 `basalt sandbox ...`、`basalt server`、`basalt worker`。
+- 过渡期已结束。管理、集群和 MCP 使用 `cmd/basalt`，Linux 客机与出口代理分别使用 `cmd/basalt-guest` 和 `cmd/basalt-proxy`。
 
 ### 5.2 guest 与 proxy 的零重依赖红线
 
-`cmd/likedocker-guest`（放进 Firecracker ext4 根盘）与 `cmd/likedocker-proxy`（放进容器/沙箱网络命名空间）必须保持精简，禁止间接依赖：
+`cmd/basalt-guest`（放进 Firecracker ext4 根盘）与 `cmd/basalt-proxy`（放进容器/沙箱网络命名空间）必须保持精简，禁止间接依赖：
 
 - `github.com/aws/aws-sdk-go-v2`
 - `github.com/lib/pq`
@@ -315,7 +315,7 @@ flowchart LR
 合并前的 `cmd/root_other.go` 在非 Linux 平台统一拦截子命令。Phase 1 在 `internal/cli/root_other.go` 按命令及其祖先的注解判断。
 
 - 标注 `linux_only` 的命令（`run`、`ps`、`inspect`、`logs`、`stop`、`rm`、`exec`、`volume`）在 macOS 返回 `ErrRequiresLinux`；
-- `sandbox`（macOS Seatbelt）、`pipeline`（native 或远程运行）、`worker`（native）、`server`、`pull`、`images`、`rmi`、`image`、`login`、`logout` 可在 macOS 正常运行，镜像使用 `~/Library/Application Support/likedocker`；
+- `sandbox`（macOS Seatbelt）、`pipeline`（native 或远程运行）、`worker`（native）、`server`、`pull`、`images`、`rmi`、`image`、`login`、`logout` 可在 macOS 正常运行，镜像使用 `~/Library/Application Support/basalt`；
 - 同时补充 `__completeNoDesc` 的放行，并避免子命令定义自己的 `PersistentPreRunE` 遮蔽根守卫。
 
 ### 5.4 ID 格式兼容
@@ -334,7 +334,7 @@ flowchart LR
 
 | 阶段 | 核心交付 | 风险 | 验收标准 |
 | --- | --- | --- | --- |
-| Phase 1 | 合并单一 `go.mod`（Go 1.25）、整合 `internal/core/*` 基座、平迁沙箱业务包、建立 `cmd/likedocker` 统一 CLI 骨架、guest/proxy 依赖门禁 | 低（纯结构整合，不改运行时语义） | 根目录 `go test ./...` 全绿；macOS 与 Linux arm64/amd64 交叉编译全绿；guest/proxy 门禁通过 |
+| Phase 1 | 合并单一 `go.mod`（Go 1.25）、整合 `internal/core/*` 基座、平迁沙箱业务包、建立 `cmd/basalt` 统一 CLI 骨架、guest/proxy 依赖门禁 | 低（纯结构整合，不改运行时语义） | 根目录 `go test ./...` 全绿；macOS 与 Linux arm64/amd64 交叉编译全绿；guest/proxy 门禁通过 |
 | Phase 2 | 落地 `internal/driver` 接口，封装 container/microvm/native 三驱动；`pipeline` 改基于 `driver.Backend` | 中 | 三驱动通过统一契约测试；`pipeline run --driver` 可切换后端 |
 | Phase 3 | 强化 `driver/container`：rootless userns、seccomp、cap-drop、`ModeEgress`、`ModeSession` RPC/MCP/Workspace，替代 Linux bwrap | 中高 | 无 root Linux 用户可运行容器沙箱并通过原 `native-e2e.py` 隔离用例 |
 | Phase 4 | 实现 `internal/image/ext4`（OCI 到稀疏 ext4 缓存），打通 `--image` 到 Firecracker 与容器沙箱 | 中 | `--driver microvm --image alpine:latest` 在 KVM 节点跑通 |
@@ -350,7 +350,7 @@ Phase 1 遵循“零行为回归、先合骨架与底座”：不改变容器、
 
 1. 根 `go.mod` 升级为 `go 1.25.0`，合入 `sandbox/go.mod` 的直接依赖（`aws-sdk-go-v2`、`aws-sdk-go-v2/service/s3`、`lib/pq`、`mdlayher/vsock`、`modelcontextprotocol/go-sdk`），统一 `golang.org/x/sys`，执行 `go mod tidy`。
 2. 删除 `sandbox/go.mod` 与 `sandbox/go.sum`。
-3. 新增根 `Makefile`：`build-native`、`build-linux`（产出 `likedocker`、`likedocker-guest`、`likedocker-proxy`、`likedocker-sandbox`）、`test`、`vet`、`linux-release`、`macos-release`。
+3. 新增根 `Makefile`：`build-native`、`build-linux`（产出 `basalt`、`basalt-guest`、`basalt-proxy`、`basalt-sandbox`）、`test`、`vet`、`linux-release`、`macos-release`。
 4. 保留 `sandbox/Makefile` 并转发到根 Makefile，同时更新 `sandbox/scripts/*` 中的构建路径引用，保证现有发布流程不断裂。
 
 ### 7.2 公共基座整合
@@ -361,19 +361,19 @@ Phase 1 遵循“零行为回归、先合骨架与底座”：不改变容器、
 
 ### 7.3 业务包平迁
 
-按 3.2 节映射表迁移 `egress`、`snapshot`、`workspace`、`rpc`、`tools`、`cluster`，并将 `native` 与 `host` 分别迁入 `internal/sandbox/native` 与 `internal/sandbox/microvm`；全部 import 路径改写为 `github.com/hejw/likedocker/internal/...`。
+按 3.2 节映射表迁移 `egress`、`snapshot`、`workspace`、`rpc`、`tools`、`cluster`，并将 `native` 与 `host` 分别迁入 `internal/sandbox/native` 与 `internal/sandbox/microvm`；全部 import 路径改写为 `github.com/hejw/basalt/internal/...`。
 
 ### 7.4 二进制入口与 CLI
 
 1. 根 `cmd/*.go` 迁入 `internal/cli/`，按命令组注册。
-2. 新建 `cmd/likedocker/main.go`：优先拦截 `runtime.IsInitProcess(os.Args)` 与 Linux 下的 `_supervise`（通过平台 helper 解耦），其余交给 `cli.Execute()`。
-3. `cmd/likedocker-guest`、`cmd/likedocker-proxy` 自 `sandbox/cmd/` 迁入。
-4. `cmd/likedocker-sandbox` 作为过渡兼容入口。
+2. 新建 `cmd/basalt/main.go`：优先拦截 `runtime.IsInitProcess(os.Args)` 与 Linux 下的 `_supervise`（通过平台 helper 解耦），其余交给 `cli.Execute()`。
+3. `cmd/basalt-guest`、`cmd/basalt-proxy` 自 `sandbox/cmd/` 迁入。
+4. `cmd/basalt-sandbox` 作为过渡兼容入口。
 5. 平台守卫按 5.3 节改为命令注解。
 
 ### 7.5 依赖门禁测试
 
-新增 `tests/depguard_test.go`，用 `go list -deps ./cmd/likedocker-guest ./cmd/likedocker-proxy`（`GOOS=linux`）断言不含 5.2 节所列依赖。
+新增 `tests/depguard_test.go`，用 `go list -deps ./cmd/basalt-guest ./cmd/basalt-proxy`（`GOOS=linux`）断言不含 5.2 节所列依赖。
 
 ### 7.6 验证命令
 
@@ -384,13 +384,13 @@ go test -v ./tests -run TestBinaryDependencyBoundaries
 
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath ./cmd/...
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath ./cmd/...
-CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o bin/darwin-arm64/likedocker ./cmd/likedocker
-CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o bin/darwin-amd64/likedocker ./cmd/likedocker
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o bin/darwin-arm64/basalt ./cmd/basalt
+CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o bin/darwin-amd64/basalt ./cmd/basalt
 
-go build -o bin/native/likedocker ./cmd/likedocker
-./bin/native/likedocker --help
-./bin/native/likedocker sandbox --help
-./bin/native/likedocker server --help
+go build -o bin/native/basalt ./cmd/basalt
+./bin/native/basalt --help
+./bin/native/basalt sandbox --help
+./bin/native/basalt server --help
 ```
 
 macOS 与 Linux ARM64 上的单元测试和发布包 E2E 已通过。两端均验证了新 CLI 配原离线运行时读取旧任务、传递退出码、重启后保留工作区，并通过目录与 S3 快照恢复测试。Linux 另外验证了读取既有 12 位容器 ID、容器 PID 1、Firecracker 启动就绪通知，以及两个 KVM 节点间的冷迁移。amd64 的验收覆盖 macOS 和 Linux 交叉编译及 Linux guest/proxy 依赖检查。

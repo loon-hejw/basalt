@@ -2,7 +2,7 @@
 public class TestMain {
     public static void main(String[] args) {
         String g = Main.greeting();
-        if (!g.startsWith("hello from likedocker CI")) {
+        if (!g.startsWith("hello from basalt CI")) {
             System.err.println("FAIL: unexpected greeting: " + g);
             System.exit(1);
         }

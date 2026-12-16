@@ -52,7 +52,7 @@ func TestForegroundHelperBuild(t *testing.T) {
 }
 
 func TestForegroundHelperEntry(t *testing.T) {
-	const probe = "LIKEDOCKER_TEST_EXEC_DUMP_MODE"
+	const probe = "BASALT_TEST_EXEC_DUMP_MODE"
 	if want := os.Getenv(probe); want != "" {
 		mode, err := unix.PrctlRetInt(unix.PR_GET_DUMPABLE, 0, 0, 0, 0)
 		if err != nil || strconv.Itoa(mode) != want {

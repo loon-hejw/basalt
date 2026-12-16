@@ -1,4 +1,4 @@
-"""Exercise likedocker's OCI CLI with a local, static BusyBox in a private bundle."""
+"""Exercise basalt's OCI CLI with a local, static BusyBox in a private bundle."""
 import argparse
 import json
 import os
@@ -10,7 +10,7 @@ import time
 
 
 def exercise(binary):
-    with tempfile.TemporaryDirectory(prefix="likedocker-oci-") as temp:
+    with tempfile.TemporaryDirectory(prefix="basalt-oci-") as temp:
         base = Path(temp)
         base.chmod(0o711)  # mapped root must traverse to its bundle
         bundle = base / "bundle"

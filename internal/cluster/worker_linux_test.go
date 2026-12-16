@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/safefs"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver/microvm"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/safefs"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver/microvm"
 	"golang.org/x/sys/unix"
 )
 
@@ -22,7 +22,7 @@ func TestWorkerDiscardsClaimThatFinishesStartingOnNFS(t *testing.T) {
 
 func testCancelStartingClaim(t *testing.T, missedSocket bool) {
 	t.Helper()
-	mount := os.Getenv("LIKEDOCKER_TEST_FORK_NFS")
+	mount := os.Getenv("BASALT_TEST_FORK_NFS")
 	if mount == "" {
 		t.Skip("requires a scratch NFS mount")
 	}

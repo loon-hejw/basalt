@@ -14,9 +14,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/snapshot"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/snapshot"
+	"github.com/hejw/basalt/internal/workspace"
 )
 
 func workingCopy(t *testing.T) workspace.Slot {

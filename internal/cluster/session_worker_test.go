@@ -6,13 +6,13 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/storage"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/driver/native"
-	"github.com/hejw/likedocker/internal/sandbox/session"
-	"github.com/hejw/likedocker/internal/snapshot"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/storage"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/driver/native"
+	"github.com/hejw/basalt/internal/sandbox/session"
+	"github.com/hejw/basalt/internal/snapshot"
+	"github.com/hejw/basalt/internal/workspace"
 )
 
 // Populate a stopped task just as a previous worker process would leave it.

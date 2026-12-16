@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/netutil"
-	"github.com/hejw/likedocker/internal/policy"
+	"github.com/hejw/basalt/internal/core/netutil"
+	"github.com/hejw/basalt/internal/policy"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
 )

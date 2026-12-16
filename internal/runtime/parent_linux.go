@@ -13,15 +13,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hejw/likedocker/internal/cgroups"
-	taskid "github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/netutil"
-	"github.com/hejw/likedocker/internal/core/storage"
-	"github.com/hejw/likedocker/internal/image"
-	"github.com/hejw/likedocker/internal/network"
-	"github.com/hejw/likedocker/internal/policy"
-	"github.com/hejw/likedocker/internal/state"
-	"github.com/hejw/likedocker/internal/volume"
+	"github.com/hejw/basalt/internal/cgroups"
+	taskid "github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/netutil"
+	"github.com/hejw/basalt/internal/core/storage"
+	"github.com/hejw/basalt/internal/image"
+	"github.com/hejw/basalt/internal/network"
+	"github.com/hejw/basalt/internal/policy"
+	"github.com/hejw/basalt/internal/state"
+	"github.com/hejw/basalt/internal/volume"
 )
 
 // Set the namespace flags at construction so every init command is isolated.
@@ -183,11 +183,11 @@ func (s *startup) prepare(spec *ContainerSpec, w io.Writer) error {
 		}
 		if spec.NetworkMode == network.ModeHost {
 			if err = writeHostResolvConf(rootfs); err != nil {
-				fmt.Fprintf(w, "likedocker: warning: write resolv.conf: %v\n", err)
+				fmt.Fprintf(w, "basalt: warning: write resolv.conf: %v\n", err)
 			}
 		} else if spec.NetworkMode != network.ModeNone && spec.NetworkMode != network.ModeEgress {
 			if err = writeResolvConf(rootfs); err != nil {
-				fmt.Fprintf(w, "likedocker: warning: write resolv.conf: %v\n", err)
+				fmt.Fprintf(w, "basalt: warning: write resolv.conf: %v\n", err)
 			}
 		}
 	}
@@ -345,7 +345,7 @@ func (s *startup) configureNetwork(spec ContainerSpec, w io.Writer) error {
 		c.IP, c.HostVeth, c.Ports = res.IP, res.HostVeth, res.Ports
 		if res.DNS != "" && c.Rootfs != "" {
 			if dnsErr := writeImageConfig(c.Rootfs, "etc/resolv.conf", "nameserver "+res.DNS+"\n"); dnsErr != nil {
-				fmt.Fprintf(w, "likedocker: warning: write rootless resolv.conf: %v\n", dnsErr)
+				fmt.Fprintf(w, "basalt: warning: write rootless resolv.conf: %v\n", dnsErr)
 			}
 		}
 	}
@@ -358,11 +358,11 @@ func (s *startup) configureNetwork(spec ContainerSpec, w io.Writer) error {
 			hostIP = "127.0.0.1"
 		}
 		if err = writeHosts(c.Rootfs, hostIP, spec.Hostname); err != nil {
-			fmt.Fprintf(w, "likedocker: warning: write hosts: %v\n", err)
+			fmt.Fprintf(w, "basalt: warning: write hosts: %v\n", err)
 		}
 	} else if c.Rootfs != "" && mode != network.ModeNone {
 		if err = writeHosts(c.Rootfs, c.IP, spec.Hostname); err != nil {
-			fmt.Fprintf(w, "likedocker: warning: write hosts: %v\n", err)
+			fmt.Fprintf(w, "basalt: warning: write hosts: %v\n", err)
 		}
 	}
 	return nil

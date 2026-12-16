@@ -4,8 +4,8 @@ import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 const { APIError, Client } = await import(pathToFileURL(process.argv[2]));
-const client = new Client(process.env.LIKEDOCKER_SERVER, process.env.LIKEDOCKER_TOKEN);
-const spec = JSON.parse(process.env.LIKEDOCKER_TEST_SPEC);
+const client = new Client(process.env.BASALT_SERVER, process.env.BASALT_TOKEN);
+const spec = JSON.parse(process.env.BASALT_TEST_SPEC);
 const key = randomUUID();
 const { id } = await client.create(spec, key);
 try {
@@ -29,8 +29,8 @@ try {
   await client.remove(id);
   await client.wait(id, "deleted");
 }
-if (process.env.LIKEDOCKER_TEST_TEMPLATE) {
-  const { id } = await client.claim(process.env.LIKEDOCKER_TEST_TEMPLATE);
+if (process.env.BASALT_TEST_TEMPLATE) {
+  const { id } = await client.claim(process.env.BASALT_TEST_TEMPLATE);
   try {
     await client.wait(id);
   } finally {

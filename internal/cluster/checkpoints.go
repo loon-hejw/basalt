@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	taskid "github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/tracecontext"
+	taskid "github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/tracecontext"
 )
 
 const checkpointSchema = `
@@ -235,6 +235,6 @@ func (s *server) rewindSandbox(w http.ResponseWriter, r *http.Request, p Princip
 		}
 		t.State = taskstate.Running
 	}
-	w.Header().Set("X-Likedocker-Resume", "memory")
+	w.Header().Set("X-Basalt-Resume", "memory")
 	return s.show(w, ctx, http.StatusOK, t)
 }

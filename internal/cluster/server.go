@@ -7,7 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/hejw/likedocker/internal/tracecontext"
+	"github.com/hejw/basalt/internal/tracecontext"
 	"log"
 	"net/http"
 	"reflect"
@@ -15,10 +15,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/keylock"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/preview"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/core/keylock"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/preview"
+	"github.com/hejw/basalt/internal/rpc"
 )
 
 type server struct {

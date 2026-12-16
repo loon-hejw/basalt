@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-# Bind CDP strictly to loopback; external callers must traverse likedocker's authenticated preview gateway.
+# Bind CDP strictly to loopback; external callers must traverse basalt's authenticated preview gateway.
 exec chromium \
   --headless=new \
   --no-sandbox \

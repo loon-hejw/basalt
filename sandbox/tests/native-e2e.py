@@ -15,7 +15,7 @@ import zipfile
 
 ARCHIVE, S3RVER = [Path(p).resolve() for p in sys.argv[1:]]
 RELEASE = ARCHIVE.name.removesuffix(".tar.gz")
-LINUX = RELEASE.startswith("likedocker-sandbox-linux-")
+LINUX = RELEASE.startswith("basalt-sandbox-linux-")
 
 
 @contextmanager
@@ -62,7 +62,7 @@ def packages(directory):
 def test(directory, port):
     subprocess.run(["/usr/bin/tar", "-xzf", ARCHIVE, "-C", directory], check=True)
     bundle = directory / RELEASE
-    command = [bundle / "likedocker", "sandbox", "--driver", "container" if LINUX else "native"]
+    command = [bundle / "basalt", "sandbox", "--driver", "container" if LINUX else "native"]
     shared = directory / "shared"
     shared.mkdir()
     (bundle / "config.json").write_text(json.dumps({"storage": {
@@ -160,7 +160,7 @@ os.unlink('/dev/shm/mount-check')
         try:
             init = rpc(proc, "initialize", {"protocolVersion":"2025-06-18", "capabilities":{},
                                             "clientInfo":{"name":"release-test","version":"1"}}, 1)
-            assert init["serverInfo"]["name"] == "likedocker-sandbox"
+            assert init["serverInfo"]["name"] == "basalt-sandbox"
             rpc(proc, "notifications/initialized", {})
             assert sorted(t["name"] for t in rpc(proc, "tools/list", {}, 2)["tools"]) == ["exec","read_file","write_file"]
             def tool(name, args, number):
@@ -222,7 +222,7 @@ os.unlink('/dev/shm/mount-check')
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="likedocker release test ") as temp:
+    with tempfile.TemporaryDirectory(prefix="basalt release test ") as temp:
         directory = Path(temp).resolve()
         with local_s3(directory / "s3-objects") as port:
             test(directory, port)

@@ -1,8 +1,8 @@
-# likedocker
+# basalt
 
 **English** · [中文](README.zh-CN.md)
 
-likedocker is a Go runtime for AI sandboxes and Linux containers. Use `likedocker sandbox` to give an agent a workspace where it can run code and edit files across calls. Use `likedocker run` to keep a Linux service running with its own filesystem, network and volumes.
+basalt is a Go runtime for AI sandboxes and Linux containers. Use `basalt sandbox` to give an agent a workspace where it can run code and edit files across calls. Use `basalt run` to keep a Linux service running with its own filesystem, network and volumes.
 
 ## Choose a runtime
 
@@ -17,34 +17,34 @@ likedocker is a Go runtime for AI sandboxes and Linux containers. Use `likedocke
 
 The Linux offline bundle includes Python. Unpack the `amd64` or `arm64` archive for your CPU into a writable directory. The sandbox process needs permission to traverse its parent directories. [Linux bundle setup](sandbox/README.md#linux-离线发行包) · [Apple Silicon setup](sandbox/README.md#在-apple-silicon-mac-运行)
 
-Run the example from the directory containing `likedocker` and `runtime/`. Use a root shell or an account allowed to create user namespaces. For the latter, point `LIKEDOCKER_CGROUP_ROOT` at a writable, empty cgroup subtree with the `pids` controller delegated to that account.
+Run the example from the directory containing `basalt` and `runtime/`. Use a root shell or an account allowed to create user namespaces. For the latter, point `BASALT_CGROUP_ROOT` at a writable, empty cgroup subtree with the `pids` controller delegated to that account.
 
 ```sh
-sandbox_id=$(./likedocker sandbox --driver container create)
-./likedocker sandbox --driver container exec "$sandbox_id" -- python -c 'print(6 * 7)'
-./likedocker sandbox --driver container rm -f "$sandbox_id"
+sandbox_id=$(./basalt sandbox --driver container create)
+./basalt sandbox --driver container exec "$sandbox_id" -- python -c 'print(6 * 7)'
+./basalt sandbox --driver container rm -f "$sandbox_id"
 ```
 
 Python prints `42`. You can use the same ID for more calls before the final command removes the session and its private files. Use a named workspace to publish project files for another session. [Sharing workspaces](sandbox/README.md#在多个-ai-会话之间保存项目文件)
 
 ## Run an Alpine container
 
-Run this example from the repository root on Linux with Go 1.25+, Make and access to Docker Hub for the initial pull. For `likedocker exec` on a restricted container, the host needs `nsenter` and a statically linked CLI. The `make build-native` command below builds that CLI on Linux. Check that `sysctl -n fs.suid_dumpable` prints `0` or `2` on the host.
+Run this example from the repository root on Linux with Go 1.25+, Make and access to Docker Hub for the initial pull. For `basalt exec` on a restricted container, the host needs `nsenter` and a statically linked CLI. The `make build-native` command below builds that CLI on Linux. Check that `sysctl -n fs.suid_dumpable` prints `0` or `2` on the host.
 
 ```sh
 make build-native
-sudo ./bin/native/likedocker pull alpine:latest
-container_id=$(sudo ./bin/native/likedocker run -d --name likedocker-demo --network none --image alpine:latest -- sleep 300)
-sudo ./bin/native/likedocker exec "$container_id" -- cat /etc/alpine-release
-sudo ./bin/native/likedocker stop "$container_id"
-sudo ./bin/native/likedocker rm "$container_id"
+sudo ./bin/native/basalt pull alpine:latest
+container_id=$(sudo ./bin/native/basalt run -d --name basalt-demo --network none --image alpine:latest -- sleep 300)
+sudo ./bin/native/basalt exec "$container_id" -- cat /etc/alpine-release
+sudo ./bin/native/basalt stop "$container_id"
+sudo ./bin/native/basalt rm "$container_id"
 ```
 
 `run -d` prints the container ID. `exec` uses that ID to print the Alpine release, then `stop` and `rm` clean up the container. For a networked service, the default bridge supports `-p HOST_PORT:CONTAINER_PORT` and requires `iptables`. Use `-v` for a named volume or host directory.
 
-Restricted classic services reserve a separate block of 65,536 IDs from both `/etc/subuid` and `/etc/subgid` for each container. Delegate ranges to `root` or `likedocker` outside the sandbox image range 100000–165535. Named volumes use idmapped mounts so independently mapped services can share data. For legacy services using host UID 65534, stop the service and migrate or export its private upper layer and volume ownership before recreating it. Existing task data is retained on a migration error.
+Restricted classic services reserve a separate block of 65,536 IDs from both `/etc/subuid` and `/etc/subgid` for each container. Delegate ranges to `root` or `basalt` outside the sandbox image range 100000–165535. Named volumes use idmapped mounts so independently mapped services can share data. For legacy services using host UID 65534, stop the service and migrate or export its private upper layer and volume ownership before recreating it. Existing task data is retained on a migration error.
 
-Restricted named volumes use a reserved 65,536-ID backing range in addition to each service range. The store and volume management directories require mode 0700. Stop every consumer of a legacy volume, then run `likedocker volume migrate NAME`. Migration verifies and copies data, clears file privilege bits and capabilities, and keeps the original under `volumes/.retired/`. For the historical nobody layout, confirm the mapping using `--legacy-nobody`. A volume binds to one privilege class on first use.
+Restricted named volumes use a reserved 65,536-ID backing range in addition to each service range. The store and volume management directories require mode 0700. Stop every consumer of a legacy volume, then run `basalt volume migrate NAME`. Migration verifies and copies data, clears file privilege bits and capabilities, and keeps the original under `volumes/.retired/`. For the historical nobody layout, confirm the mapping using `--legacy-nobody`. A volume binds to one privilege class on first use.
 
 ## Files, permissions and network access
 
@@ -57,20 +57,20 @@ Restricted named volumes use a reserved 65,536-ID backing range in addition to e
 
 - **MCP and SDKs.** Connect an agent to a local session over stdio, or point the Python or TypeScript SDK at the HTTPS controller to create sessions, execute commands and exchange files. [Local MCP setup](sandbox/README.md#普通用户运行原生进程沙箱) · [Cluster and remote MCP](sandbox/README.md#cluster) · [SDK examples](sdk/README.md)
 - **Warm pools.** The controller can keep template instances ready for a claim. Across five warm Firecracker claims on Linux arm64, P95 was **57.5 ms** from request to runnable and **352.1 ms** from request to first command completion. [Pool configuration](sandbox/README.md#预热池和模板认领) · [Benchmark conditions and cold-start results](sandbox/README.md#linux-启动延迟基线)
-- **CI pipelines.** `likedocker pipeline run` executes YAML stages in a shared workspace and streams their logs. Stages can run locally or on cluster workers. [Go build and test walkthrough](examples/go-ci/README.md) · [Python](examples/python-ci/pipeline.yaml) · [Node.js](examples/node-ci/pipeline.yaml) · [Java](examples/java-ci/pipeline.yaml) · [Dependency caches](sandbox/README.md#依赖缓存)
+- **CI pipelines.** `basalt pipeline run` executes YAML stages in a shared workspace and streams their logs. Stages can run locally or on cluster workers. [Go build and test walkthrough](examples/go-ci/README.md) · [Python](examples/python-ci/pipeline.yaml) · [Node.js](examples/node-ci/pipeline.yaml) · [Java](examples/java-ci/pipeline.yaml) · [Dependency caches](sandbox/README.md#依赖缓存)
 
 ## How images run
 
 On Linux, image import and pull prepare read-only OverlayFS layers keyed by DiffID. Classic services and container sandboxes mount those layers with their own UID/GID mappings and private writes. Existing images and filesystems that need the materialized root tree can still use it. A Firecracker VM boots a trusted guest and attaches the OCI filesystem as a separate disk. Stopping the VM preserves its disk. Starting it boots a new kernel and userspace.
 
-Image pulls and imports allow up to 4 GiB and 250,000 entries per layer by default. On the host or worker, set `LIKEDOCKER_IMAGE_LAYER_MAX_BYTES` (in bytes, up to 1 PiB) and `LIKEDOCKER_IMAGE_LAYER_MAX_ENTRIES` to positive integers to change these limits. The byte limit applies to both the uncompressed tar stream and the sum of logical file sizes. The entry limit applies to both tar members and distinct filesystem paths, including implicit parent directories.
+Image pulls and imports allow up to 4 GiB and 250,000 entries per layer by default. On the host or worker, set `BASALT_IMAGE_LAYER_MAX_BYTES` (in bytes, up to 1 PiB) and `BASALT_IMAGE_LAYER_MAX_ENTRIES` to positive integers to change these limits. The byte limit applies to both the uncompressed tar stream and the sum of logical file sizes. The entry limit applies to both tar members and distinct filesystem paths, including implicit parent directories.
 
 In 50 Linux arm64 trials with a 1 GiB image, first creation through command completion after import took **28.04 ms P50** and **92.25 ms P95**. Including import, P50 was **1,059.55 ms**. [Measurement conditions and raw samples](docs/plans/2026-12-02-phase2-implementation.md)
 
-Linux container and Firecracker sessions support background processes, reconnectable PTYs and authenticated browser previews. Use `likedocker exec -it` to open a terminal in a classic container. The remote CLI, Python and TypeScript clients use the same controller API. [SDK examples](sdk/README.md) · [HTTP and WebSocket contract](docs/openapi.yaml)
+Linux container and Firecracker sessions support background processes, reconnectable PTYs and authenticated browser previews. Use `basalt exec -it` to open a terminal in a classic container. The remote CLI, Python and TypeScript clients use the same controller API. [SDK examples](sdk/README.md) · [HTTP and WebSocket contract](docs/openapi.yaml)
 
 Lazy pulls, memory-state resume and Kubernetes integration are planned for later phases. [Architecture and roadmap](docs/specs/2026-12-02-phase2-to-phase4-roadmap-design.md)
 
 ## License
 
-likedocker is licensed under the [Apache License, Version 2.0](LICENSE). Offline bundles include the project license and third-party notices in `licenses/`.
+basalt is licensed under the [Apache License, Version 2.0](LICENSE). Offline bundles include the project license and third-party notices in `licenses/`.

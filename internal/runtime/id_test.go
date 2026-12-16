@@ -3,7 +3,7 @@ package runtime
 import (
 	"testing"
 
-	"github.com/hejw/likedocker/internal/core/id"
+	"github.com/hejw/basalt/internal/core/id"
 )
 
 func TestNewContainerID(t *testing.T) {

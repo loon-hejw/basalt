@@ -9,8 +9,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
-	taskid "github.com/hejw/likedocker/internal/core/id"
+	"github.com/hejw/basalt/internal/core/filetree"
+	taskid "github.com/hejw/basalt/internal/core/id"
 )
 
 // View operations are called with this task's tools drained.

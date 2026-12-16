@@ -5,7 +5,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hejw/likedocker/internal/state"
+	"github.com/hejw/basalt/internal/state"
 )
 
 // StopContainer sends SIGTERM to the container's process and updates its state

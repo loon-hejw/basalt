@@ -13,7 +13,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/hejw/likedocker/internal/core/storage"
+	"github.com/hejw/basalt/internal/core/storage"
 )
 
 var runtimeID = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
@@ -27,13 +27,13 @@ func Runtime(args []string) error {
 	}
 	index := -1
 	global := []string{}
-	root := "/run/likedocker-oci"
+	root := "/run/basalt-oci"
 	if os.Geteuid() != 0 {
 		base := os.Getenv("XDG_RUNTIME_DIR")
 		if !filepath.IsAbs(base) {
 			return errors.New("XDG_RUNTIME_DIR is required for rootless OCI")
 		}
-		root = filepath.Join(base, "likedocker-oci")
+		root = filepath.Join(base, "basalt-oci")
 	}
 	for i := 0; i < len(args); i++ {
 		opt, val, has := strings.Cut(args[i], "=")
@@ -50,7 +50,7 @@ func Runtime(args []string) error {
 				if !absolute(val) || val == "/" {
 					return errors.New("invalid runtime state root")
 				}
-				root = filepath.Join(val, "likedocker")
+				root = filepath.Join(val, "basalt")
 			} else {
 				global = append(global, opt, val)
 			}

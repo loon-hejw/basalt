@@ -1,6 +1,6 @@
 version: 1
 name: browser-use
-image: ghcr.io/likedocker/browser-use:latest
+image: ghcr.io/basalt/browser-use:latest
 driver: auto
 working_dir: /workspace
 resources:

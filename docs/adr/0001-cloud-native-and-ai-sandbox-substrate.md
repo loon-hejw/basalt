@@ -1,4 +1,4 @@
-# ADR-0001：将 likedocker 定位为云原生与 AI 沙箱的共同基础底座
+# ADR-0001：将 basalt 定位为云原生与 AI 沙箱的共同基础底座
 
 - **状态**：已采纳（Accepted）
 - **日期**：2026-12-02
@@ -9,7 +9,7 @@
 
 ## 背景（Context）
 
-截至首版（Phase 1，基线提交 `d583bb9`），`likedocker` 已将经典 Linux 容器运行时与多租户 AI 沙箱整合到同一个 Go 1.25 代码库中，形成了统一且经多轮安全审计验证的运行时基线：
+截至首版（Phase 1，基线提交 `d583bb9`），`basalt` 已将经典 Linux 容器运行时与多租户 AI 沙箱整合到同一个 Go 1.25 代码库中，形成了统一且经多轮安全审计验证的运行时基线：
 
 - **强隔离原语**：默认 Linux 用户命名空间 + IPC 隔离、Moby v28.0.1 白名单 Seccomp（`SECCOMP_FILTER_FLAG_TSYNC`）、全线程能力清零 + `0711` 密封 `memfd` 受限 `exec`、基于独立从属 UID 与 `MOUNT_ATTR_IDMAP` 的命名卷隔离、XFS 项目硬配额、Landlock LSM 回退、Firecracker 无 `systemd` PID 1 + `SCM_RIGHTS` 刷盘封盘。
 - **网络与凭据安全**：默认断网、Policy-as-Code 域名白名单、带 SNI 校验的宿主出口代理、零明文密钥入沙箱的每会话临时 CA 凭据注入代理。
@@ -21,7 +21,7 @@
 
 ## 决策（Decision）
 
-**将 `likedocker` 建设为云原生工作负载与 AI 智能体沙箱的共同运行时基础底座（Common Foundational Substrate）**，并围绕以下三项核心原则推进后续所有阶段：
+**将 `basalt` 建设为云原生工作负载与 AI 智能体沙箱的共同运行时基础底座（Common Foundational Substrate）**，并围绕以下三项核心原则推进后续所有阶段：
 
 ### 1. 采用四层“共享底座内核 + 双标准接入面”架构
 
@@ -29,7 +29,7 @@
 flowchart TB
   subgraph CN["云原生接入面 (Cloud-Native Surface)"]
     OCI["OCI Runtime Spec<br/>create / start / state / kill / delete"]
-    SHIM["containerd-shim-likedocker-v2<br/>Kubernetes RuntimeClass + CNI + CSI"]
+    SHIM["containerd-shim-basalt-v2<br/>Kubernetes RuntimeClass + CNI + CSI"]
     K8S["K8s agent-sandbox CRD 适配<br/>Template / WarmPool / Claim"]
   end
 
@@ -67,14 +67,14 @@ flowchart TB
 1. **底座内核零上层依赖**：`internal/core/*`、`internal/image/*`、`internal/policy/*`、`internal/egress/*`、`internal/procman/*`、`internal/driver/*` **严禁**反向引入 Kubernetes、containerd、PostgreSQL 或 MCP 依赖；该红线由 CI 中的 `tests/TestCoreDependencyBoundaries` 与 `tests/TestBinaryDependencyBoundaries` 持续强制校验。
 2. **一套执行底座，两种编排形态**：
    - **独立轻量形态（Standalone）**：保留内置 PostgreSQL 控制面 + HTTPS API / MCP / SDK，满足单机、私有化小集群与独立 AI 平台开箱即用；
-   - **云原生集群形态（Kubernetes）**：通过 `containerd-shim-likedocker-v2` 注册 `RuntimeClass`（同时提供 `likedocker-container` 与 `likedocker-microvm`），直接复用 Kubernetes 的调度、CNI 网络、CSI 存储与探针，并在其上对接 `agent-sandbox` CRD 提供 WarmPool / Claim / Fork。
+   - **云原生集群形态（Kubernetes）**：通过 `containerd-shim-basalt-v2` 注册 `RuntimeClass`（同时提供 `basalt-container` 与 `basalt-microvm`），直接复用 Kubernetes 的调度、CNI 网络、CSI 存储与探针，并在其上对接 `agent-sandbox` CRD 提供 WarmPool / Claim / Fork。
 
 ### 3. 按“共享依赖最优序”推进演进
 
 所有同时服务云原生与 AI 沙箱的底层原语优先沉淀进共享内核，再向上暴露双接入面，避免重复实现：
 
 - **Phase 2**：先补齐**直挂多层 OCI OverlayFS + `MOUNT_ATTR_IDMAP`**、**统一 `internal/procman`（异步进程 + PTY）**、**策略打通 `ModeService` + 认证 Preview URL**、以及 **OpenAPI 3.1 + 远程集群 CLI**；
-- **Phase 3**：基于 Phase 2 的共享原语，向上接入 **OCI Runtime Spec + `containerd-shim-likedocker-v2`**（免重复写镜像展开与 PTY），向下打通 **Firecracker 内存快照（`pause`/`resume`）+ UFFD 评估**、**Rootless 常驻服务**与 **`LayerProvider` 按需拉取评估**；
+- **Phase 3**：基于 Phase 2 的共享原语，向上接入 **OCI Runtime Spec + `containerd-shim-basalt-v2`**（免重复写镜像展开与 PTY），向下打通 **Firecracker 内存快照（`pause`/`resume`）+ UFFD 评估**、**Rootless 常驻服务**与 **`LayerProvider` 按需拉取评估**；
 - **Phase 4**：将已验证的 **Apple Silicon `Go vz` 原型**产品化为正式 `--driver microvm`（CGO 隔离在独立 helper 进程），并完善 **K8s `agent-sandbox` CRD 适配、控制面 `LISTEN/NOTIFY` 热备、租户计量、OpenTelemetry 与 CDI GPU 调度**。
 
 ---
@@ -93,10 +93,10 @@ flowchart TB
 
 ### 正向收益
 - **安全加固一次落地、全场景生效**：任何隔离、Seccomp、挂载校验或镜像解包加固同时保护经典容器、K8s Pod 与 AI 沙箱。
-- **零重复核心引擎**：`internal/procman` 同时服务 AI 沙箱 PTY/MCP、`likedocker exec -it` 与 `containerd-shim` Pod exec；多层 IDMAP OverlayFS 同时加速 K8s Pod 与 AI 沙箱冷启动。
-- **本地开发与生产一致**：同一套 `likedocker-guest` 与 OCI 镜像管线贯穿 Linux Firecracker KVM、Linux Container 与未来 Apple Silicon `Go vz`。
+- **零重复核心引擎**：`internal/procman` 同时服务 AI 沙箱 PTY/MCP、`basalt exec -it` 与 `containerd-shim` Pod exec；多层 IDMAP OverlayFS 同时加速 K8s Pod 与 AI 沙箱冷启动。
+- **本地开发与生产一致**：同一套 `basalt-guest` 与 OCI 镜像管线贯穿 Linux Firecracker KVM、Linux Container 与未来 Apple Silicon `Go vz`。
 
 ### 需要持续管控的风险
 - **边界腐化风险**：随着 K8s/containerd 代码引入，需在 `tests/` 中持续扩展依赖门禁，防止上层依赖渗入底座。
-- **跨平台构建复杂性**：macOS `Go vz` 依赖 CGO 与 Apple `com.apple.security.virtualization` entitlement，必须通过独立 `cmd/likedocker-vz-helper` 子进程隔离，确保主 `likedocker` 二进制维持 `CGO_ENABLED=0` 静态构建。
+- **跨平台构建复杂性**：macOS `Go vz` 依赖 CGO 与 Apple `com.apple.security.virtualization` entitlement，必须通过独立 `cmd/basalt-vz-helper` 子进程隔离，确保主 `basalt` 二进制维持 `CGO_ENABLED=0` 静态构建。
 - **内存快照安全边界**：Firecracker 内存快照严禁跨租户复用带密钥或租户数据的内存态；恢复时必须由 Guest 强制注入宿主新熵（`RNDADDENTROPY`）、推进单调缓存序号并重建临时凭据代理 CA。

@@ -5,9 +5,9 @@ package state
 import (
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/network"
-	"github.com/hejw/likedocker/internal/volume"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/network"
+	"github.com/hejw/basalt/internal/volume"
 )
 
 // Status values for a container's lifecycle.

@@ -3,9 +3,9 @@ package cli
 import (
 	"fmt"
 
-	"github.com/hejw/likedocker/internal/auth"
-	"github.com/hejw/likedocker/internal/image"
-	"github.com/hejw/likedocker/internal/registry"
+	"github.com/hejw/basalt/internal/auth"
+	"github.com/hejw/basalt/internal/image"
+	"github.com/hejw/basalt/internal/registry"
 	"github.com/spf13/cobra"
 )
 

@@ -17,7 +17,7 @@ from pathlib import Path
 
 def run(args, state):
     started = time.monotonic_ns()
-    result = subprocess.run(args, env={**os.environ, "LIKEDOCKER_ROOT": str(state)},
+    result = subprocess.run(args, env={**os.environ, "BASALT_ROOT": str(state)},
                             check=False, capture_output=True, text=True)
     if result.returncode:
         raise RuntimeError(f"{args[1:]} exited {result.returncode}: {result.stderr[-1000:]}")
@@ -114,7 +114,7 @@ def trial(options, root, rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--progress", action="store_true", help="write one status line per trial to stderr")
-    parser.add_argument("--binary", default="likedocker")
+    parser.add_argument("--binary", default="basalt")
     parser.add_argument("--driver", choices=("microvm", "container"), required=True)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--image", help="registry reference pinned with @sha256")
@@ -142,7 +142,7 @@ def main():
     args.command = args.command or ["sh", "-c", "exit 0"]
     rows = {k: [] for k in ("cold_create", "cached_create", "disk_restart", "hot_exec")}
     for index in range(args.iterations):
-        with tempfile.TemporaryDirectory(dir=args.root_parent, prefix="likedocker-latency-") as state:
+        with tempfile.TemporaryDirectory(dir=args.root_parent, prefix="basalt-latency-") as state:
             trial(args, Path(state), rows)
         if args.progress:
             progress = {"trial": index + 1, "results": {k: v[-1] for k, v in rows.items()}}

@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/driver"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/driver"
 )
 
 func sandboxBranch(ctx context.Context, b driver.Backend, op string, args []string, streams driver.JobIO) error {

@@ -1,4 +1,4 @@
-// Package ocispec maps the supported Linux OCI runtime bundle to a likedocker
+// Package ocispec maps the supported Linux OCI runtime bundle to a basalt
 // workload. It deliberately has no dependency on containerd or Kubernetes.
 package ocispec
 
@@ -13,8 +13,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/policy"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/policy"
 )
 
 type Process struct {

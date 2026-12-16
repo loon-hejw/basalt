@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/hejw/likedocker/internal/driver/cdi"
+	"github.com/hejw/basalt/internal/driver/cdi"
 )
 
 // ResolveCDI validates and resolves requested CDI device IDs against the host

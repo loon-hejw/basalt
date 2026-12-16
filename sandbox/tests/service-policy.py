@@ -15,10 +15,10 @@ parser.add_argument("binary", type=Path)
 parser.add_argument("--busybox", type=Path, default=Path("/usr/bin/busybox"))
 options = parser.parse_args()
 
-with tempfile.TemporaryDirectory(prefix="likedocker-classic-policy-") as work:
+with tempfile.TemporaryDirectory(prefix="basalt-classic-policy-") as work:
     base = Path(work)
-    env = dict(os.environ, LIKEDOCKER_ROOT=str(base / "state"),
-               LIKEDOCKER_CREDENTIALS=str(base / "catalog.json"))
+    env = dict(os.environ, BASALT_ROOT=str(base / "state"),
+               BASALT_CREDENTIALS=str(base / "catalog.json"))
 
     def call(*args, check=True):
         result = subprocess.run([str(options.binary.resolve()), *args], env=env, text=True,
@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix="likedocker-classic-policy-") as work:
     probe = b"""set -eu
 test "$APP_SETTING" = active
 test ! -s /private
-test "$GITHUB_TOKEN" = LIKEDOCKER_SECRET_GITHUB_TOKEN
+test "$GITHUB_TOKEN" = BASALT_SECRET_GITHUB_TOKEN
 test "$HTTPS_PROXY" = http://127.0.0.1:3128
 /bin/busybox grep -q 'BEGIN CERTIFICATE' "$SSL_CERT_FILE"
 case "$(/bin/busybox cat /proc/net/dev)" in *eth0*) exit 1;; esac
@@ -75,7 +75,7 @@ echo policy-probe-passed
             time.sleep(.1)
         assert "policy-probe-passed" in logs, logs
         assert "policy-probe-passed" in call("exec", key, "--", "/bin/busybox", "sh", "/probe").stdout
-        group = Path("/sys/fs/cgroup/likedocker") / key
+        group = Path("/sys/fs/cgroup/basalt") / key
         assert (group / "pids.max").read_text().strip() == "128"
         assert (group / "memory.max").read_text().strip() == str(128 << 20)
         quota, period = (group / "cpu.max").read_text().split()

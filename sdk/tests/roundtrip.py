@@ -4,13 +4,13 @@ import os
 import ssl
 import uuid
 
-from likedocker import APIError, Client
+from basalt import APIError, Client
 
 
 def main():
-    client = Client(os.environ["LIKEDOCKER_SERVER"], os.environ["LIKEDOCKER_TOKEN"],
-                    tls=ssl.create_default_context(cafile=os.getenv("LIKEDOCKER_CA")))
-    spec = json.loads(os.environ["LIKEDOCKER_TEST_SPEC"])
+    client = Client(os.environ["BASALT_SERVER"], os.environ["BASALT_TOKEN"],
+                    tls=ssl.create_default_context(cafile=os.getenv("BASALT_CA")))
+    spec = json.loads(os.environ["BASALT_TEST_SPEC"])
     key = uuid.uuid4().hex
     sid = client.create(spec, idempotency_key=key)["id"]
     try:
@@ -36,7 +36,7 @@ def main():
     finally:
         client.remove(sid)
         client.wait(sid, "deleted")
-    if template := os.getenv("LIKEDOCKER_TEST_TEMPLATE"):
+    if template := os.getenv("BASALT_TEST_TEMPLATE"):
         sid = client.claim(template)["id"]
         try:
             client.wait(sid)

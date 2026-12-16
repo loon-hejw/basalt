@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hejw/likedocker/internal/driver"
+	"github.com/hejw/basalt/internal/driver"
 )
 
 func TestCreateChecksKVMBeforeStorageAndImage(t *testing.T) {

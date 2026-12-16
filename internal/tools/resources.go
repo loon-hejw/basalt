@@ -6,12 +6,12 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/rpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func addResources(s *mcp.Server, call rpc.Handler, sandboxID string) {
-	base := "likedocker://sandbox/" + sandboxID + "/"
+	base := "basalt://sandbox/" + sandboxID + "/"
 	read := func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 		loc, ok := strings.CutPrefix(req.Params.URI, base)
 		if !ok {

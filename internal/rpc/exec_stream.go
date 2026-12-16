@@ -10,7 +10,7 @@ import (
 	"net/http"
 )
 
-const ExecStreamType = "application/vnd.likedocker.exec-ndjson"
+const ExecStreamType = "application/vnd.basalt.exec-ndjson"
 
 func (r Request) Streaming() bool {
 	return r.Op == OpExec && (r.Stdout != nil || r.Stderr != nil)

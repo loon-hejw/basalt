@@ -4,7 +4,7 @@
 
 **Architecture:** Three independent slices on top of M9. (1) `internal/pipeline` gains a `Context` field + a pure `copyTree` helper + a pure `ResolveContext` path resolver; `cmd/pipeline.go` adds a `--context` flag and resolves the final absolute path before `Execute`. (2) `cmd/run.go` relaxes its arg gate and validates via a pure `validateRunArgs`; `internal/runtime` adds a defensive empty-args guard. (3) `internal/image.Store` gains `PruneLayers`; `cmd/image.go` adds an `image prune` subcommand.
 
-**Tech Stack:** Go 1.22, cobra, spf13/cobra; tests are plain `go test` with temp dirs (no root). All build/test runs happen inside the Lima VM: `limactl shell likedocker -- bash -lc '<cmd>'`.
+**Tech Stack:** Go 1.22, cobra, spf13/cobra; tests are plain `go test` with temp dirs (no root). All build/test runs happen inside the Lima VM: `limactl shell basalt -- bash -lc '<cmd>'`.
 
 **Spec:** `docs/specs/2026-06-11-m10-design.md`
 
@@ -90,7 +90,7 @@ func TestCopyTreeMissingSrc(t *testing.T) {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go test ./internal/pipeline/ -run TestCopyTree -v'`
+Run: `limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go test ./internal/pipeline/ -run TestCopyTree -v'`
 Expected: FAIL — `undefined: copyTree`.
 
 - [ ] **Step 3: Write minimal implementation**
@@ -164,7 +164,7 @@ func copyFile(src, dst string, perm os.FileMode) error {
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go test ./internal/pipeline/ -run TestCopyTree -v'`
+Run: `limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go test ./internal/pipeline/ -run TestCopyTree -v'`
 Expected: PASS (both `TestCopyTree` and `TestCopyTreeMissingSrc`).
 
 - [ ] **Step 5: Commit**
@@ -217,7 +217,7 @@ func TestResolveContext(t *testing.T) {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go test ./internal/pipeline/ -run "TestParseContext|TestResolveContext" -v'`
+Run: `limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go test ./internal/pipeline/ -run "TestParseContext|TestResolveContext" -v'`
 Expected: FAIL — `p.Context` undefined field and `undefined: ResolveContext`.
 
 - [ ] **Step 3: Add the field and resolver to `pipeline.go`**
@@ -259,7 +259,7 @@ Add `"path/filepath"` to the imports of `pipeline.go`.
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go test ./internal/pipeline/ -run "TestParseContext|TestResolveContext" -v'`
+Run: `limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go test ./internal/pipeline/ -run "TestParseContext|TestResolveContext" -v'`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -293,7 +293,7 @@ In `executor.go`, after the workspace is created (after the `os.MkdirAll(workspa
 
 - [ ] **Step 2: Verify the package still builds and existing tests pass**
 
-Run: `limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go build ./... && go test ./internal/pipeline/ -v'`
+Run: `limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go build ./... && go test ./internal/pipeline/ -v'`
 Expected: PASS (all existing pipeline tests + Task 1/2 tests). `Execute`'s container path is exercised end-to-end in Task 8, not here (it needs root + namespaces).
 
 - [ ] **Step 3: Commit**
@@ -321,7 +321,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/hejw/likedocker/internal/pipeline"
+	"github.com/hejw/basalt/internal/pipeline"
 	"github.com/spf13/cobra"
 )
 
@@ -364,7 +364,7 @@ func init() {
 
 - [ ] **Step 2: Verify build**
 
-Run: `limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go build ./... && go vet ./cmd/...'`
+Run: `limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go build ./... && go vet ./cmd/...'`
 Expected: builds clean, no vet errors.
 
 - [ ] **Step 3: Commit**
@@ -407,7 +407,7 @@ func TestValidateRunArgs(t *testing.T) {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go test ./cmd/ -run TestValidateRunArgs -v'`
+Run: `limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go test ./cmd/ -run TestValidateRunArgs -v'`
 Expected: FAIL — `undefined: validateRunArgs`.
 
 - [ ] **Step 3: Implement and wire it**
@@ -438,7 +438,7 @@ In `RunE`, as the first statement:
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go test ./cmd/ -run TestValidateRunArgs -v && go build ./...'`
+Run: `limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go test ./cmd/ -run TestValidateRunArgs -v && go build ./...'`
 Expected: PASS and clean build.
 
 - [ ] **Step 5: Commit**
@@ -469,7 +469,7 @@ This catches the case where `--image` is set but the image manifest has no entry
 
 - [ ] **Step 2: Verify build and existing tests**
 
-Run: `limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go build ./... && go test ./internal/runtime/...'`
+Run: `limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go build ./... && go test ./internal/runtime/...'`
 Expected: builds clean; existing runtime tests pass (this guard is verified end-to-end/manually in Task 8, since reaching it requires root + a mounted image).
 
 - [ ] **Step 3: Commit**
@@ -578,7 +578,7 @@ func TestPruneLayersNoLayersDir(t *testing.T) {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go test ./internal/image/ -run TestPruneLayers -v'`
+Run: `limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go test ./internal/image/ -run TestPruneLayers -v'`
 Expected: FAIL — `s.PruneLayers undefined`.
 
 - [ ] **Step 3: Implement `PruneLayers` in `manifest.go`**
@@ -661,7 +661,7 @@ Add `"strings"` to the imports of `manifest.go` (`fs`, `os`, `filepath` are alre
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go test ./internal/image/ -run TestPruneLayers -v'`
+Run: `limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go test ./internal/image/ -run TestPruneLayers -v'`
 Expected: PASS (both `TestPruneLayers` and `TestPruneLayersNoLayersDir`).
 
 - [ ] **Step 5: Add the `image prune` subcommand**
@@ -689,7 +689,7 @@ In `init()`, add `imageCmd.AddCommand(imagePruneCmd)` next to the existing `imag
 
 - [ ] **Step 6: Run full image package tests + build**
 
-Run: `limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go build ./... && go test ./internal/image/...'`
+Run: `limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go build ./... && go test ./internal/image/...'`
 Expected: clean build, all image tests pass.
 
 - [ ] **Step 7: Commit**
@@ -712,13 +712,13 @@ git commit -m "feat(image): add PruneLayers and image prune command for shared-l
 Drop the base64 `scaffold` stage. The context dir must contain both `app/` and `Dockerfile`. The repo has `examples/go-ci/app/` and `examples/go-ci/Dockerfile`, so the context is `examples/go-ci` itself — but that also contains `pipeline.yaml` and `README.md`, which is harmless to copy. Set `context: .` (relative to the yaml's own directory):
 
 ```yaml
-# likedocker CI example: build + test a Go app, then build a container image
+# basalt CI example: build + test a Go app, then build a container image
 # with kaniko — all as ordered pipeline stages sharing one workspace.
 #
 # Run (build-only, no registry needed):
-#   sudo likedocker pull golang:alpine
-#   sudo likedocker pull gcr.io/kaniko-project/executor:debug
-#   sudo likedocker pipeline run examples/go-ci/pipeline.yaml
+#   sudo basalt pull golang:alpine
+#   sudo basalt pull gcr.io/kaniko-project/executor:debug
+#   sudo basalt pipeline run examples/go-ci/pipeline.yaml
 #
 # The workspace is seeded from `context:` (this directory), so app/ and
 # Dockerfile are present without any scaffold step. Override the source dir
@@ -754,13 +754,13 @@ stages:
 
 Read the current README, then replace any description of the base64 `scaffold` stage with the `context:` mechanism: the workspace is seeded from the `context` directory (defaulting to the example dir), and `--context <dir>` overrides it. Remove instructions that reference decoding base64. Keep the push/registry section intact.
 
-Run first: `limactl shell likedocker -- bash -lc 'cat /Users/hejw/likedocker/examples/go-ci/README.md'` then edit the scaffold-related prose only.
+Run first: `limactl shell basalt -- bash -lc 'cat /Users/hejw/basalt/examples/go-ci/README.md'` then edit the scaffold-related prose only.
 
 - [ ] **Step 3: End-to-end pipeline run (requires root + pulled images)**
 
 Run:
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go build -o likedocker . && sudo ./likedocker pull golang:alpine && sudo ./likedocker pull gcr.io/kaniko-project/executor:debug && sudo HTTPS_PROXY=http://192.168.5.2:10809 ./likedocker pipeline run examples/go-ci/pipeline.yaml'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go build -o basalt . && sudo ./basalt pull golang:alpine && sudo ./basalt pull gcr.io/kaniko-project/executor:debug && sudo HTTPS_PROXY=http://192.168.5.2:10809 ./basalt pipeline run examples/go-ci/pipeline.yaml'
 ```
 Expected: `copied context ... into workspace` line, then build/test/image stages all succeed, ending `pipeline <id>: success (3 stages)`. (Pull needs the proxy per project memory; if images already pulled, the pull is a no-op.)
 
@@ -768,15 +768,15 @@ Expected: `copied context ... into workspace` line, then build/test/image stages
 
 Run:
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && sudo ./likedocker run --image golang:alpine'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && sudo ./basalt run --image golang:alpine'
 ```
-Expected: runs the image's default entrypoint/cmd (golang:alpine has no entrypoint and cmd is typically a shell; if it errors, it should be the clear `no command to run: image ... has no entrypoint or cmd` message — verify the message is the guard's, not a raw exec failure). Also verify `sudo ./likedocker run` with no image errors with the CLI message.
+Expected: runs the image's default entrypoint/cmd (golang:alpine has no entrypoint and cmd is typically a shell; if it errors, it should be the clear `no command to run: image ... has no entrypoint or cmd` message — verify the message is the guard's, not a raw exec failure). Also verify `sudo ./basalt run` with no image errors with the CLI message.
 
 - [ ] **Step 5: End-to-end prune**
 
 Run:
 ```
-limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && sudo ./likedocker rmi gcr.io/kaniko-project/executor:debug && sudo ./likedocker image prune && sudo ./likedocker images'
+limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && sudo ./basalt rmi gcr.io/kaniko-project/executor:debug && sudo ./basalt image prune && sudo ./basalt images'
 ```
 Expected: `image prune` reports removed layers + reclaimed MB; `images` no longer lists kaniko; layers shared with remaining images are NOT removed (golang:alpine still works on a subsequent run).
 
@@ -792,11 +792,11 @@ git commit -m "docs(examples): use pipeline context: instead of base64 scaffold 
 ## Task 9: Full test sweep + update project memory
 
 **Files:**
-- Modify: `/Users/hejw/.claude/projects/-Users-hejw-likedocker/memory/project_milestones.md`
+- Modify: `/Users/hejw/.claude/projects/-Users-hejw-basalt/memory/project_milestones.md`
 
 - [ ] **Step 1: Run the whole unit suite**
 
-Run: `limactl shell likedocker -- bash -lc 'cd /Users/hejw/likedocker && go build ./... && go test ./...'`
+Run: `limactl shell basalt -- bash -lc 'cd /Users/hejw/basalt && go build ./... && go test ./...'`
 Expected: all packages pass (root-requiring runtime/network integration paths may skip or pass per existing behavior; no new failures).
 
 - [ ] **Step 2: Update milestones memory**

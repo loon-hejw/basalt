@@ -2,17 +2,17 @@ package cli
 
 import (
 	"errors"
-	"github.com/hejw/likedocker/internal/ocispec"
+	"github.com/hejw/basalt/internal/ocispec"
 	"os"
 	"path/filepath"
 	"strconv"
 
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/driver/container/isolation"
-	"github.com/hejw/likedocker/internal/driver/microvm"
-	"github.com/hejw/likedocker/internal/image"
-	ctr "github.com/hejw/likedocker/internal/runtime"
-	"github.com/hejw/likedocker/internal/sandbox/session"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/driver/container/isolation"
+	"github.com/hejw/basalt/internal/driver/microvm"
+	"github.com/hejw/basalt/internal/image"
+	ctr "github.com/hejw/basalt/internal/runtime"
+	"github.com/hejw/basalt/internal/sandbox/session"
 )
 
 func operatorUID(name string) (int, error) {
@@ -28,7 +28,7 @@ func runSupervisor(args []string) error {
 	if (len(args) != 4 && len(args) != 5) || os.Geteuid() != 0 {
 		return errors.New("invalid supervisor invocation")
 	}
-	b, err := microvm.OpenBackend(os.Getenv("LIKEDOCKER_VM_CONFIG"), "", "")
+	b, err := microvm.OpenBackend(os.Getenv("BASALT_VM_CONFIG"), "", "")
 	if err != nil {
 		return err
 	}
@@ -44,7 +44,7 @@ func runSupervisor(args []string) error {
 }
 
 func dispatchSandboxInit(args []string) bool {
-	if filepath.Base(os.Args[0]) == "likedocker-oci" {
+	if filepath.Base(os.Args[0]) == "basalt-oci" {
 		exitOnError(foregroundExit(ocispec.Runtime(args)), "oci: ")
 		return true
 	}

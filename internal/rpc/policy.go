@@ -1,6 +1,6 @@
 package rpc
 
-import "github.com/hejw/likedocker/internal/policy"
+import "github.com/hejw/basalt/internal/policy"
 
 const OpPolicy = "configure_policy_v1"
 

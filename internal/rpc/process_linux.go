@@ -3,7 +3,7 @@ package rpc
 import (
 	"encoding/json"
 
-	"github.com/hejw/likedocker/internal/procman"
+	"github.com/hejw/basalt/internal/procman"
 )
 
 // ManagedProcess dispatches the bounded control operations for both Linux

@@ -14,13 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hejw/likedocker/internal/cachemount"
-	"github.com/hejw/likedocker/internal/core/filetree"
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/driver/container/isolation"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/workspace"
+	"github.com/hejw/basalt/internal/cachemount"
+	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/driver/container/isolation"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/workspace"
 	"golang.org/x/sys/unix"
 )
 
@@ -59,7 +59,7 @@ func TestMain(m *testing.M) {
 				c.Close()
 			}
 		case "workspace-fixture":
-			if _, e := os.Stat("/run/.likedocker-workspace-source/task.json"); !errors.Is(e, os.ErrNotExist) {
+			if _, e := os.Stat("/run/.basalt-workspace-source/task.json"); !errors.Is(e, os.ErrNotExist) {
 				err = fmt.Errorf("private parent exposed: %v", e)
 				break
 			}
@@ -88,8 +88,8 @@ func TestMain(m *testing.M) {
 }
 
 func TestResidentProcesses(t *testing.T) {
-	if os.Getenv("LIKEDOCKER_PROCESS_E2E") != "1" {
-		t.Skip("set LIKEDOCKER_PROCESS_E2E=1 on a Linux namespace host with the static test binary")
+	if os.Getenv("BASALT_PROCESS_E2E") != "1" {
+		t.Skip("set BASALT_PROCESS_E2E=1 on a Linux namespace host with the static test binary")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()

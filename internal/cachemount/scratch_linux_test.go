@@ -7,7 +7,7 @@ import (
 )
 
 func TestFormattedDiskFitsCacheMounts(t *testing.T) {
-	if os.Getenv("LIKEDOCKER_TEST_CACHE_MOUNT") == "" {
+	if os.Getenv("BASALT_TEST_CACHE_MOUNT") == "" {
 		t.Skip("requires a configured host cache filesystem")
 	}
 	var mounts []Mount
@@ -15,10 +15,10 @@ func TestFormattedDiskFitsCacheMounts(t *testing.T) {
 		mounts = append(mounts, Mount{Tool: tool, Mode: "locked"})
 		t.Run(tool, func(t *testing.T) {
 			if len(mounts) == 1 {
-				t.Setenv("LIKEDOCKER_CACHE_ENTRY_BYTES", "134217728")
+				t.Setenv("BASALT_CACHE_ENTRY_BYTES", "134217728")
 			}
 			if len(mounts) == 3 {
-				t.Setenv("LIKEDOCKER_CACHE_TENANT_BYTES", "2147483648")
+				t.Setenv("BASALT_CACHE_TENANT_BYTES", "2147483648")
 			}
 			p, err := Plan(mounts)
 			if err != nil {

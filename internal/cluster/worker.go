@@ -5,7 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"github.com/hejw/likedocker/internal/tracecontext"
+	"github.com/hejw/basalt/internal/tracecontext"
 	"io"
 	"log"
 	"net/http"
@@ -15,15 +15,15 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/hejw/likedocker/internal/core/filetree"
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/keylock"
-	"github.com/hejw/likedocker/internal/core/storage"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/driver/container"
-	"github.com/hejw/likedocker/internal/driver/local"
-	"github.com/hejw/likedocker/internal/rpc"
-	"github.com/hejw/likedocker/internal/sandbox/session"
+	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/keylock"
+	"github.com/hejw/basalt/internal/core/storage"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/driver/container"
+	"github.com/hejw/basalt/internal/driver/local"
+	"github.com/hejw/basalt/internal/rpc"
+	"github.com/hejw/basalt/internal/sandbox/session"
 )
 
 type nodeBackend interface {
@@ -132,7 +132,7 @@ func RunWorker(ctx context.Context, cfg WorkerConfig, exe string) error {
 			}
 		}
 	}()
-	stageBytes, err := storage.ByteLimit("LIKEDOCKER_STAGE_CACHE_BYTES", 16<<30)
+	stageBytes, err := storage.ByteLimit("BASALT_STAGE_CACHE_BYTES", 16<<30)
 	if err != nil {
 		return err
 	}

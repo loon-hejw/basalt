@@ -7,13 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/hejw/likedocker/internal/tracecontext"
+	"github.com/hejw/basalt/internal/tracecontext"
 	"net/http"
 
-	"github.com/hejw/likedocker/internal/core/id"
-	"github.com/hejw/likedocker/internal/core/taskstate"
-	"github.com/hejw/likedocker/internal/driver"
-	"github.com/hejw/likedocker/internal/rpc"
+	"github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/rpc"
 	"github.com/lib/pq"
 )
 
@@ -372,9 +372,9 @@ func (s *server) submitClaim(w http.ResponseWriter, r *http.Request, p Principal
 	}
 	w.Header().Set("Location", "/v1/sandboxes/"+t.ID)
 	if hot {
-		w.Header().Set("X-Likedocker-Claim", "warm")
+		w.Header().Set("X-Basalt-Claim", "warm")
 	} else {
-		w.Header().Set("X-Likedocker-Claim", "cold")
+		w.Header().Set("X-Basalt-Claim", "cold")
 	}
 	code := http.StatusAccepted
 	if t.State == taskstate.Running {
