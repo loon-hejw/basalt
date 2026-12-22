@@ -90,4 +90,12 @@ func TestSetupHostModeNoOpAndRejectsPorts(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected host mode with published ports to be rejected")
 	}
+	if _, err := Setup(t.TempDir(), Request{
+		ContainerID: "c1",
+		PID:         1,
+		Mode:        "macvlan:eth0,10.242.0.21/24",
+		Ports:       []PortMapping{{Host: 8080, Container: 80}},
+	}); err == nil {
+		t.Fatal("expected macvlan mode with published ports to be rejected")
+	}
 }

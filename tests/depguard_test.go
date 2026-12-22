@@ -139,6 +139,14 @@ func TestMainBinaryAndSubmoduleBoundaries(t *testing.T) {
 			cgo:       "1",
 			forbidden: []string{"k8s.io", "sigs.k8s.io/controller-runtime", "github.com/containerd/containerd"},
 		},
+		{
+			name:      "net-bridge",
+			dir:       "../cmd/basalt-net-bridge",
+			platform:  "linux",
+			arch:      "arm64",
+			cgo:       "0",
+			forbidden: []string{"github.com/Code-Hex/vz", "github.com/containerd/containerd", "github.com/modelcontextprotocol/go-sdk"},
+		},
 	}
 	for _, sm := range submodules {
 		t.Run(sm.name, func(t *testing.T) {

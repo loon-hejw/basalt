@@ -6,9 +6,13 @@
 
 - [ADR-0001：将 basalt 定位为云原生与 AI 沙箱的共同基础底座](adr/0001-cloud-native-and-ai-sandbox-substrate.md)（2026-12-02，Accepted）
 - [ADR-0002：面向下一代 AI 智能体与云原生工作负载的 Phase 5–6 演进决策](adr/0002-phase5-to-phase6-agent-substrate-evolution.md)（2026-12-04，Accepted）
+- [ADR-0003：外部 LB 节点与 RKE2 集群内部网络（Service VIP / Pod CIDR）的 BGP 原生打通架构](adr/0003-external-lb-and-cluster-network-interconnect.md)（2026-12-22，Accepted）
+- [ADR-0004：通用虚拟 K8s 网络节点（`basalt-net-bridge`）——零 Kubelet 适配全主流 CNI 的外部 LB 集群直通底座](adr/0004-universal-virtual-k8s-network-node.md)（2026-12-22，Proposed）
 
 ## 设计规范与技术评估（Specs）
 
+- [`basalt-net-bridge` 通用虚拟 K8s 网络节点架构设计](specs/2026-12-22-basalt-net-bridge-design.md)（2026-12-22）
+- [外部 LB 节点与 RKE2 集群内部网络打通架构设计](specs/2026-12-22-external-lb-cluster-interconnect-design.md)（2026-12-22）
 - [Phase 5–6 演进架构与技术设计](specs/2026-12-04-phase5-to-phase6-evolution-design.md)（2026-12-04）
 - [MicroVM VFIO GPU 直通与机密计算（CoCo / TEE）技术评估](specs/2026-12-04-vfio-gpu-and-confidential-microvm-evaluation.md)（2026-12-04）
 - [Phase 2–4 长期架构路线图与技术设计](specs/2026-12-02-phase2-to-phase4-roadmap-design.md)（2026-12-02）
@@ -27,6 +31,8 @@
 - [Phase 4 实施计划](plans/2026-12-03-phase4-implementation.md)（2026-12-03，本地代码、边界门禁与单测已落地，待 Linux KVM / K8s / 签名 macOS 实机验收）涵盖 Apple Silicon `Go vz` 正式驱动、K8s `agent-sandbox` 控制器与控制面热备、租户计量 / OTel / CDI GPU 及生态互操作。
 - [Phase 5 实施计划](plans/2026-12-04-phase5-implementation.md)（2026-12-04，本地代码、边界门禁与单测已落地，待 Linux KVM / K8s 实机验收）涵盖 UFFD `< 150 ms` 与 `Checkpoint / Rewind / Memory Fork`、Local-First 同构体验（`Sandboxfile` + 本地 SDK + MCP Tool Bundle）以及 `basalt-microvm-oci` Pod VM。
 - [Phase 6 实施计划](plans/2026-12-04-phase6-implementation.md)（2026-12-04，本地代码、模板套件与单测已落地，待 Linux GPU / KVM 实机验收）涵盖多模态沙箱套件（Code Interpreter / Browser-Use / Desktop）、MicroVM 内 Safe DinD 与只读 OCI Image Volumes、L7 细粒度出口治理及实机 CDI GPU / TEE 预研。
+- [RKE2 Cilium BGP + Basalt 外部 LB 标准化部署实施计划](plans/2026-12-22-external-lb-rke2-deployment-plan.md)（2026-12-22，已在 `10.216.189.152` 完成 5 项全链路实机门禁验收）涵盖外部 LB 节点零 `--privileged` 运行 Keepalived + BIRD2 + HAProxy，以及与 RKE2 Cilium/Calico BGP 打通内部 Service VIP 与 Pod CIDR 的全流程与故障演练门禁。
+- [`basalt-net-bridge` 通用虚拟 K8s 网络节点实施计划](plans/2026-12-22-basalt-net-bridge-implementation.md)（2026-12-22，架构设计已就绪，待启动 Phase A）涵盖独立子模块 `cmd/basalt-net-bridge`、Flannel/Canal、Calico、Cilium、Kube-OVN 与 WireGuard 全主流 CNI 驱动及本地 IPVS / Proxy Sync / `SafetyGuard`（`RTPROT_BASALT=188`）。
 
 ## 历史实现计划（Plans）
 

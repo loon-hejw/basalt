@@ -91,17 +91,23 @@ func addRunCommands(rootCmd *cobra.Command, root string) {
 				}
 				return nil
 			}
-			if mode != "" && mode != network.ModeNone && mode != network.ModeBridge && mode != network.ModeHost && mode != network.ModeEgress {
+			isMacvlan := network.IsMacvlanMode(mode)
+			if isMacvlan {
+				if _, _, err := network.ParseMacvlanMode(mode); err != nil {
+					return err
+				}
+			}
+			if mode != "" && mode != network.ModeNone && mode != network.ModeBridge && mode != network.ModeHost && mode != network.ModeEgress && !isMacvlan {
 				return fmt.Errorf("unknown network mode %q", runNetwork)
 			}
-			if mode == network.ModeHost && len(runPublish) > 0 {
+			if (mode == network.ModeHost || isMacvlan) && len(runPublish) > 0 {
 				return fmt.Errorf("port publishing requires bridge networking")
 			}
 			if runPrivileged && len(caps) > 0 {
 				return fmt.Errorf("--cap-add cannot be combined with --privileged")
 			}
-			if servicePolicy != nil && (mode == network.ModeHost || len(caps) > 0) {
-				return fmt.Errorf("service policy does not allow host networking or extra capabilities")
+			if servicePolicy != nil && (mode == network.ModeHost || isMacvlan || len(caps) > 0) {
+				return fmt.Errorf("service policy does not allow host/macvlan networking or extra capabilities")
 			}
 			hostname := runHostname
 			if mode == network.ModeHost && !cmd.Flags().Changed("hostname") {
@@ -163,7 +169,7 @@ func addRunCommands(rootCmd *cobra.Command, root string) {
 	runCmd.Flags().StringVar(&runCPU, "cpu", "", "cpu limit, e.g. 0.5 or 50%; empty means no limit")
 	runCmd.Flags().StringVar(&runName, "name", "", "assign a name to the container")
 	runCmd.Flags().BoolVarP(&runDetach, "detach", "d", false, "run container in background and print its id")
-	runCmd.Flags().StringVar(&runNetwork, "network", "bridge", "network mode: bridge, host, none or proxy-only egress")
+	runCmd.Flags().StringVar(&runNetwork, "network", "bridge", "network mode: bridge, host, macvlan:<parent>,<ip>/<prefix>[,gw=<gw>], none or proxy-only egress")
 	runCmd.Flags().StringArrayVarP(&runEnv, "env", "e", nil, "set a workload environment variable (NAME=value)")
 	runCmd.Flags().StringArrayVarP(&runPublish, "publish", "p", nil, "publish a container port to the host (host:container)")
 	runCmd.Flags().StringArrayVarP(&runVolumes, "volume", "v", nil, "bind mount a volume (name:/path or /host/path:/path)")

@@ -3,3 +3,4 @@
 /basalt
 bin/
 .DS_Store
+.hosts.ini

@@ -90,6 +90,18 @@ func TestRunAtRejectsInvalidHostNetAndCapabilityCombinations(t *testing.T) {
 			name: "unsupported_cap",
 			spec: ContainerSpec{Image: "alpine:3.20", Args: []string{"/bin/true"}, Capabilities: []string{"SYS_ADMIN"}},
 		},
+		{
+			name: "macvlan_with_ports",
+			spec: ContainerSpec{Image: "alpine:3.20", Args: []string{"/bin/true"}, NetworkMode: "macvlan:eth0,10.242.0.21/24", Ports: []network.PortMapping{{Host: 8080, Container: 80}}},
+		},
+		{
+			name: "macvlan_invalid_spec",
+			spec: ContainerSpec{Image: "alpine:3.20", Args: []string{"/bin/true"}, NetworkMode: "macvlan:eth0,bad"},
+		},
+		{
+			name: "policy_with_macvlan",
+			spec: ContainerSpec{Image: "alpine:3.20", Args: []string{"/bin/true"}, NetworkMode: "macvlan:eth0,10.242.0.21/24", Policy: &policy.Policy{Version: 1, Network: "none"}},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1,0 +1,68 @@
+apiVersion: basalt.io/v1alpha1
+kind: NetBridgeConfig
+
+cluster:
+  kubeconfig: /etc/basalt-net-bridge/kubeconfig
+  resyncPeriod: 30s
+
+virtualNode:
+  name: basalt-vnode-lb-1
+  publicIP: 10.216.8.11
+  returnCIDR: 10.42.254.0/25
+  returnIP: 10.42.254.1
+  registerNode: true
+  heartbeatInterval: 30s
+
+cni:
+  # Supported: auto | flannel-vxlan | flannel-hostgw | calico-vxlan | calico-ipip | bgp-bird | wireguard | cilium-external | kubeovn-gateway
+  driver: auto
+  vxlan:
+    interface: flannel.1
+    vni: 1
+    port: 8472
+    mtu: 1450
+  ipip:
+    interface: tunl0
+    mtu: 1480
+  bgp:
+    localASN: 64512
+    clusterASN: 64512
+    holdTime: 9
+    keepaliveTime: 3
+    birdConfigPath: /etc/bird/bird.conf
+    birdReloadCmd: "birdc configure"
+  wireguard:
+    interface: wg-basalt0
+    listenPort: 51820
+    privateKeyFile: /etc/basalt-net-bridge/wg.key
+    mtu: 1420
+
+scope:
+  allowedPodCIDRs:
+    - 10.42.0.0/16
+  allowedServiceCIDRs:
+    - 10.43.0.0/16
+  allowedNamespaces:
+    - default
+    - prod
+  serviceSelector: "expose.basalt.io/external-lb=true"
+  routeProtocol: 188
+
+servicePlane:
+  ipvs:
+    enabled: true
+    dummyInterface: kube-ipvs0
+    scheduler: rr
+  proxySync:
+    enabled: false
+    backend: haproxy
+    outputPath: /etc/haproxy/upstreams.cfg
+    reloadCmd: ""
+  dnsForward:
+    enabled: false
+    listenAddr: 127.0.0.1:10053
+    clusterDomain: cluster.local
+    coreDNSClusterIP: 10.43.0.10
+
+health:
+  listenAddr: 127.0.0.1:19090

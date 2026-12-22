@@ -55,6 +55,12 @@ func RunAt(st *state.Store, spec ContainerSpec) (string, error) {
 		return "", err
 	}
 	spec.Capabilities = caps
+	isMacvlan := network.IsMacvlanMode(spec.NetworkMode)
+	if isMacvlan {
+		if _, _, err := network.ParseMacvlanMode(spec.NetworkMode); err != nil {
+			return "", err
+		}
+	}
 	if rootlessService() {
 		if spec.Privileged {
 			return "", errors.New("rootless services cannot be privileged")
@@ -62,17 +68,20 @@ func RunAt(st *state.Store, spec ContainerSpec) (string, error) {
 		if spec.NetworkMode == network.ModeHost {
 			return "", errors.New("rootless services cannot use host networking")
 		}
+		if isMacvlan {
+			return "", errors.New("rootless services cannot use macvlan networking")
+		}
 		if len(spec.Capabilities) > 0 {
 			return "", errors.New("rootless services cannot add Linux capabilities")
 		}
 	}
-	if os.Geteuid() != 0 && (spec.NetworkMode == network.ModeHost || len(spec.Capabilities) > 0) {
-		return "", errors.New("host networking and Linux capabilities require root")
+	if os.Geteuid() != 0 && (spec.NetworkMode == network.ModeHost || isMacvlan || len(spec.Capabilities) > 0) {
+		return "", errors.New("host/macvlan networking and Linux capabilities require root")
 	}
 	if spec.Privileged && len(spec.Capabilities) > 0 {
 		return "", errors.New("--cap-add cannot be combined with --privileged")
 	}
-	if spec.NetworkMode == network.ModeHost && len(spec.Ports) > 0 {
+	if (spec.NetworkMode == network.ModeHost || isMacvlan) && len(spec.Ports) > 0 {
 		return "", errors.New("port publishing requires bridge networking")
 	}
 	spec.restricted = !spec.Privileged
@@ -181,7 +190,7 @@ func (s *startup) prepare(spec *ContainerSpec, w io.Writer) error {
 		if len(spec.Args) == 0 {
 			spec.Args = append(append([]string{}, m.Entrypoint...), m.Cmd...)
 		}
-		if spec.NetworkMode == network.ModeHost {
+		if spec.NetworkMode == network.ModeHost || network.IsMacvlanMode(spec.NetworkMode) {
 			if err = writeHostResolvConf(rootfs); err != nil {
 				fmt.Fprintf(w, "basalt: warning: write resolv.conf: %v\n", err)
 			}

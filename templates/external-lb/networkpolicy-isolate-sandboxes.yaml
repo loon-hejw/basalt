@@ -1,0 +1,19 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-external-lb-to-agent-sandboxes
+  namespace: agent-sandboxes
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agent-sandboxes
+        - ipBlock:
+            cidr: 10.42.0.0/16
+            except:
+              # Block returnCIDRs assigned to external LB virtual nodes
+              - 10.42.254.0/24

@@ -73,7 +73,7 @@ linux-e2e:
 	@test -x "$(S3RVER)" || { echo "set S3RVER to the test s3rver executable" >&2; exit 1; }
 	$(BUILD_PYTHON) sandbox/tests/native-e2e.py sandbox/bin/basalt-sandbox-linux-$(GOARCH).tar.gz "$(S3RVER)"
 
-.PHONY: vz-helper vz-notarize k8s-controller containerd-shim
+.PHONY: vz-helper vz-notarize k8s-controller containerd-shim net-bridge
 vz-helper:
 	mkdir -p "$(NATIVE_BIN)"
 	cd cmd/basalt-vz-helper && CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -mod=readonly -trimpath -o "$(abspath $(NATIVE_BIN))/basalt-vz-helper" .
@@ -86,3 +86,6 @@ containerd-shim:
 	mkdir -p "$(LINUX_BIN)"
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) go build -mod=readonly -trimpath -o "$(LINUX_BIN)/basalt-microvm-oci" ./cmd/basalt-microvm-oci
 	cd cmd/containerd-shim-basalt-v2 && CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) go build -mod=readonly -trimpath -o "$(abspath $(LINUX_BIN))/containerd-shim-basalt-v2" .
+net-bridge:
+	mkdir -p "$(LINUX_BIN)"
+	cd cmd/basalt-net-bridge && CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) go build -mod=readonly -trimpath -o "$(abspath $(LINUX_BIN))/basalt-net-bridge" .

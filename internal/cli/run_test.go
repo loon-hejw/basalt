@@ -30,8 +30,8 @@ func TestRunFlagsHostNetworkAndCapAdd(t *testing.T) {
 	if runCmd.Flags().Lookup("cap-add") == nil {
 		t.Fatal("missing --cap-add flag on run command")
 	}
-	if netFlag := runCmd.Flags().Lookup("network"); netFlag == nil || !strings.Contains(netFlag.Usage, "host") {
-		t.Fatalf("expected --network usage to mention host, got %+v", netFlag)
+	if netFlag := runCmd.Flags().Lookup("network"); netFlag == nil || !strings.Contains(netFlag.Usage, "host") || !strings.Contains(netFlag.Usage, "macvlan") {
+		t.Fatalf("expected --network usage to mention host and macvlan, got %+v", netFlag)
 	}
 	if runtime.GOOS != "linux" {
 		return
@@ -60,6 +60,16 @@ func TestRunFlagsHostNetworkAndCapAdd(t *testing.T) {
 			name: "egress_with_cap_add",
 			args: []string{"run", "--network", "egress", "--cap-add", "NET_RAW", "--image", "alpine:3.20", "--", "/bin/true"},
 			want: "egress runs are foreground sandbox jobs",
+		},
+		{
+			name: "macvlan_with_publish",
+			args: []string{"run", "--network", "macvlan:eth0,10.242.0.21/24", "-p", "8080:80", "--image", "alpine:3.20", "--", "/bin/true"},
+			want: "port publishing requires bridge networking",
+		},
+		{
+			name: "macvlan_invalid_cidr",
+			args: []string{"run", "--network", "macvlan:eth0,not-a-cidr", "--image", "alpine:3.20", "--", "/bin/true"},
+			want: "invalid macvlan IPv4 CIDR",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
