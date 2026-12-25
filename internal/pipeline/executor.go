@@ -20,18 +20,16 @@ import (
 	"github.com/hejw/basalt/internal/state"
 )
 
-// StageResult records how one stage finished.
 type StageResult struct {
 	Name     string `json:"name"`
 	ExitCode int    `json:"exit_code"`
-	Status   string `json:"status"` // "success" or "failed"
+	Status   string `json:"status"`
 	LogFile  string `json:"log_file"`
 }
 
-// RunRecord is the persisted summary of a pipeline run.
 type RunRecord struct {
 	RunID     string        `json:"run_id"`
-	Status    string        `json:"status"` // "success" or "failed"
+	Status    string        `json:"status"`
 	Stages    []StageResult `json:"stages"`
 	CreatedAt time.Time     `json:"created_at"`
 }
@@ -49,30 +47,16 @@ func NewExecutor(st *state.Store, stdout, stderr io.Writer) Executor {
 	return Executor{Store: st, Stdout: stdout, Stderr: stderr}
 }
 
-// Execute runs every stage of the pipeline in order, sharing a workspace
-// directory bind-mounted into each stage container. It aborts on the first
-// stage whose command exits non-zero. A run record is persisted under
-// pipelines/<run-id>/. It returns an error if any stage fails or cannot run.
-//
-// Unless keepWorkspace is set, the workspace directory (build artifacts, copied
-// context, etc.) is removed when the run finishes — on success or failure —
-// leaving only run.json and logs/ under pipelines/<run-id>/.
-func Execute(p *Pipeline, keepWorkspace bool) error {
-	return NewExecutor(state.DefaultStore(), os.Stdout, os.Stderr).Execute(p, keepWorkspace)
-}
-
 func (e Executor) Execute(p *Pipeline, keepWorkspace bool) error {
 	return e.ExecuteContext(context.Background(), p, keepWorkspace)
 }
 
 func (e Executor) ExecuteContext(ctx context.Context, p *Pipeline, keepWorkspace bool) error {
-	st := e.Store
 	if err := safefs.WorkspaceTarget(p.WorkdirOrDefault()); err != nil {
 		return err
 	}
-
 	if e.Backend == nil {
-		b, err := local.Open(driver.Container, local.Options{StateRoot: st.Root})
+		b, err := local.Open(driver.Container, local.Options{StateRoot: e.Store.Root})
 		if err != nil {
 			return err
 		}
@@ -82,7 +66,7 @@ func (e Executor) ExecuteContext(ctx context.Context, p *Pipeline, keepWorkspace
 	if err != nil {
 		return err
 	}
-	runDir := filepath.Join(st.Root, "pipelines", runID)
+	runDir := filepath.Join(e.Store.Root, "pipelines", runID)
 	workspace := filepath.Join(runDir, "workspace")
 	if err := os.MkdirAll(workspace, 0700); err != nil {
 		return fmt.Errorf("create workspace: %w", err)
@@ -94,21 +78,16 @@ func (e Executor) ExecuteContext(ctx context.Context, p *Pipeline, keepWorkspace
 			}
 		}()
 	}
-
 	if p.Context != "" {
 		if err := copyTree(p.Context, workspace); err != nil {
 			return fmt.Errorf("copy context into workspace: %w", err)
 		}
 		fmt.Fprintf(e.Stdout, "copied context %s into workspace\n", p.Context)
 	}
-
 	fmt.Fprintf(e.Stdout, "pipeline run %s (workspace %s)\n", runID, workspace)
-
 	rec := RunRecord{RunID: runID, Status: "success", CreatedAt: time.Now().UTC()}
-
 	for i, stage := range p.Stages {
 		fmt.Fprintf(e.Stdout, "=== stage: %s ===\n", stage.Name)
-
 		sr, err := e.runStage(ctx, p, stage, workspace, runDir, stageLogName(i, stage.Name))
 		rec.Stages = append(rec.Stages, sr)
 		if err != nil {
@@ -139,15 +118,18 @@ func (e Executor) runStage(ctx context.Context, p *Pipeline, stage Stage, worksp
 		return result, err
 	}
 	defer log.Close()
-	wd := p.WorkdirOrDefault()
-	spec := driver.Spec{CacheMounts: stage.CacheMounts, CacheProject: p.CacheProject, Mode: driver.ModeJob, Network: e.Network, Driver: e.Backend.Name(), Image: p.StageImage(stage), WorkingDir: wd, Storage: e.Storage, Args: []string{p.StageShell(stage), "-c", strings.Join(stage.Steps, " && ")}, Env: stageEnv(stage)}
-	spec.Policy = e.Policy
+	spec := driver.Spec{
+		CacheMounts: stage.CacheMounts, CacheProject: p.CacheProject, Mode: driver.ModeJob,
+		Network: e.Network, Driver: e.Backend.Name(), Image: p.StageImage(stage),
+		WorkingDir: p.WorkdirOrDefault(), Storage: e.Storage, Policy: e.Policy,
+		Args: []string{p.StageShell(stage), "-c", strings.Join(stage.Steps, " && ")},
+		Env:  stageEnv(stage),
+	}
 	if err = driver.ApplyPolicy(&spec); err != nil {
 		return result, err
 	}
 	streams := driver.JobIO{WorkspaceDir: workspace, Stdout: io.MultiWriter(e.Stdout, log), Stderr: io.MultiWriter(e.Stderr, log)}
-	result.ExitCode, err = e.Backend.RunJob(ctx, spec, streams)
-	if err != nil {
+	if result.ExitCode, err = e.Backend.RunJob(ctx, spec, streams); err != nil {
 		return result, fmt.Errorf("stage %q on %s: %w", stage.Name, e.Backend.Name(), err)
 	}
 	if result.ExitCode != 0 {
@@ -158,35 +140,26 @@ func (e Executor) runStage(ctx context.Context, p *Pipeline, stage Stage, worksp
 }
 
 func stageEnv(stage Stage) []string {
-	var env []string
+	env := make([]string, 0, len(stage.Env))
 	for k, v := range stage.Env {
 		env = append(env, k+"="+v)
 	}
 	return env
 }
 
-// sanitizeStage maps any character outside [A-Za-z0-9._-] to '-', so a stage
-// name is safe to use as a path component (no separators, no traversal).
 func sanitizeStage(name string) string {
 	return strings.Map(func(r rune) rune {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' {
 			return r
-		case r == '.' || r == '_' || r == '-':
-			return r
-		default:
-			return '-'
 		}
+		return '-'
 	}, name)
 }
 
-// stageLogName returns the run-dir-relative log path for a stage: a 0-based
-// index prefix keeps names unique even when (sanitized) names collide.
 func stageLogName(index int, name string) string {
 	return filepath.Join("logs", fmt.Sprintf("%02d-%s.log", index, sanitizeStage(name)))
 }
 
-// writeRunRecord persists the run summary to pipelines/<run-id>/run.json.
 func writeRunRecord(runDir string, rec RunRecord) error {
 	return storage.WriteJSON(filepath.Join(runDir, "run.json"), rec, 0755, 0644)
 }

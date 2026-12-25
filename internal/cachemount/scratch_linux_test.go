@@ -21,21 +21,13 @@ func TestFormattedDiskFitsCacheMounts(t *testing.T) {
 				t.Setenv("BASALT_CACHE_TENANT_BYTES", "2147483648")
 			}
 			p, err := Plan(mounts)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			dir := t.TempDir()
 			tree := filepath.Join(dir, "tree")
-			if err := os.Mkdir(tree, 0700); err != nil {
-				t.Fatal(err)
-			}
+			must(t, os.Mkdir(tree, 0700))
 			cleanup, err := mountScratch(t.Context(), dir, tree, p)
-			if err != nil {
-				t.Fatalf("%d mounts: %v", len(mounts), err)
-			}
-			if err := cleanup(); err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
+			must(t, cleanup())
 		})
 	}
 }

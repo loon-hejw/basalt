@@ -11,8 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// MaskReadPaths runs after entering the workload root in a private mount namespace.
-// Descriptor targets keep a concurrently renamed entry from redirecting a mount onto the host.
 func MaskReadPaths(denied []string, workspaceAt string) error {
 	for _, dir := range []string{"/proc", "/proc/self/fd"} {
 		fd, err := unix.Open(dir, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
@@ -68,6 +66,7 @@ func MaskReadPaths(denied []string, workspaceAt string) error {
 	}
 	return nil
 }
+
 func mask(root, null int, name string) error {
 	fd, err := unix.Openat2(root, name, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_SYMLINKS})
 	if err != nil {
@@ -88,16 +87,14 @@ func mask(root, null int, name string) error {
 	return unix.Mount("/proc/self/fd/"+strconv.Itoa(null), dest, "", unix.MS_BIND, "")
 }
 
-// MaskProc hides host-global kernel interfaces when the running kernel exposes them.
 func MaskProc() error {
 	var present []string
 	for _, name := range []string{"/proc/acpi", "/proc/asound", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/proc/timer_list", "/proc/timer_stats"} {
-		if _, err := os.Lstat(name); errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
+		if _, err := os.Lstat(name); err == nil {
+			present = append(present, name)
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		present = append(present, name)
 	}
 	return MaskReadPaths(present, "")
 }

@@ -1,14 +1,14 @@
-// Command basalt-k8s-controller reconciles the upstream agent-sandbox APIs
-// in a tenant namespace, using only basalt RuntimeClasses for its Pods.
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	core "k8s.io/api/core/v1"
@@ -25,38 +25,57 @@ import (
 	metrics "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
-// SandboxTemplate is the upstream immutable input to the Claim and WarmPool
-// reconcilers. Both reconcilers and the standalone Sandbox use this Pod client.
 type podClient struct {
 	client.Client
 	defaultClass string
 }
 
-func (c podClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+func (c podClient) check(obj client.Object) error {
 	if pod, ok := obj.(*core.Pod); ok {
-		if err := preparePod(pod, c.defaultClass); err != nil {
-			return err
-		}
+		return preparePod(pod, c.defaultClass)
+	}
+	return nil
+}
+
+func (c podClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if err := c.check(obj); err != nil {
+		return err
 	}
 	return c.Client.Create(ctx, obj, opts...)
 }
 func (c podClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
-	if pod, ok := obj.(*core.Pod); ok {
-		if err := preparePod(pod, c.defaultClass); err != nil {
-			return err
-		}
+	if err := c.check(obj); err != nil {
+		return err
 	}
 	return c.Client.Update(ctx, obj, opts...)
 }
 func (c podClient) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-	if pod, ok := obj.(*core.Pod); ok {
-		if err := preparePod(pod, c.defaultClass); err != nil {
-			return err
-		}
+	if err := c.check(obj); err != nil {
+		return err
 	}
 	return c.Client.Patch(ctx, obj, patch, opts...)
 }
+
 func validClass(s string) bool { return s == "basalt-container" || s == "basalt-microvm" }
+
+func checkContainerSecurity(kind, name string, sc *core.SecurityContext, envFrom []core.EnvFromSource, env []core.EnvVar, warm bool) error {
+	if sc != nil && sc.Privileged != nil && *sc.Privileged {
+		return fmt.Errorf("privileged sandbox %s %q", kind, name)
+	}
+	if !warm {
+		return nil
+	}
+	if len(envFrom) > 0 {
+		return errors.New("warm pool cannot import tenant environment")
+	}
+	for _, v := range env {
+		if v.ValueFrom != nil && (v.ValueFrom.SecretKeyRef != nil || v.ValueFrom.ConfigMapKeyRef != nil) {
+			return errors.New("warm pool cannot import tenant configuration")
+		}
+	}
+	return nil
+}
+
 func preparePod(p *core.Pod, defaultClass string) error {
 	if p.Spec.RuntimeClassName == nil {
 		p.Spec.RuntimeClassName = &defaultClass
@@ -72,16 +91,10 @@ func preparePod(p *core.Pod, defaultClass string) error {
 		b := false
 		p.Spec.AutomountServiceAccountToken = &b
 	}
-	warm := false
-	for _, o := range p.OwnerReferences {
-		if o.Controller != nil && *o.Controller && o.Kind == "SandboxWarmPool" {
-			warm = true
-		}
-	}
-	sa := p.Spec.ServiceAccountName
-	if sa == "" {
-		sa = p.Spec.DeprecatedServiceAccount
-	}
+	warm := slices.ContainsFunc(p.OwnerReferences, func(o meta.OwnerReference) bool {
+		return o.Controller != nil && *o.Controller && o.Kind == "SandboxWarmPool"
+	})
+	sa := cmp.Or(p.Spec.ServiceAccountName, p.Spec.DeprecatedServiceAccount)
 	if warm && (*p.Spec.AutomountServiceAccountToken || (sa != "" && sa != "default")) {
 		return errors.New("warm pool cannot carry workload credentials")
 	}
@@ -108,57 +121,31 @@ func preparePod(p *core.Pod, defaultClass string) error {
 			return fmt.Errorf("unsupported microVM volume %q", v.Name)
 		}
 	}
-	containers := append(append([]core.Container(nil), p.Spec.InitContainers...), p.Spec.Containers...)
-	for _, ctr := range containers {
-		sc := ctr.SecurityContext
-		if sc != nil && sc.Privileged != nil && *sc.Privileged {
-			return fmt.Errorf("privileged sandbox container %q", ctr.Name)
+	for _, ctr := range slices.Concat(p.Spec.InitContainers, p.Spec.Containers) {
+		if err := checkContainerSecurity("container", ctr.Name, ctr.SecurityContext, ctr.EnvFrom, ctr.Env, warm); err != nil {
+			return err
 		}
 		for _, port := range ctr.Ports {
 			if port.HostPort != 0 {
 				return fmt.Errorf("hostPort %d is unsupported on sandbox container %q", port.HostPort, ctr.Name)
 			}
 		}
-		if warm {
-			if len(ctr.EnvFrom) > 0 {
-				return errors.New("warm pool cannot import tenant environment")
-			}
-			for _, v := range ctr.Env {
-				if v.ValueFrom != nil && (v.ValueFrom.SecretKeyRef != nil || v.ValueFrom.ConfigMapKeyRef != nil) {
-					return errors.New("warm pool cannot import tenant configuration")
-				}
-			}
-		}
 		if class == "basalt-microvm" {
 			for _, m := range ctr.VolumeMounts {
-				for _, v := range p.Spec.Volumes {
-					if v.Name == m.Name && v.PersistentVolumeClaim != nil {
-						return fmt.Errorf("microVM PVC %q requires volumeDevices and volumeMode Block", v.Name)
-					}
+				if slices.ContainsFunc(p.Spec.Volumes, func(v core.Volume) bool { return v.Name == m.Name && v.PersistentVolumeClaim != nil }) {
+					return fmt.Errorf("microVM PVC %q requires volumeDevices and volumeMode Block", m.Name)
 				}
 			}
 		}
 	}
 	for _, ec := range p.Spec.EphemeralContainers {
-		sc := ec.SecurityContext
-		if sc != nil && sc.Privileged != nil && *sc.Privileged {
-			return fmt.Errorf("privileged sandbox ephemeral container %q", ec.Name)
-		}
-		if warm {
-			if len(ec.EnvFrom) > 0 {
-				return errors.New("warm pool cannot import tenant environment")
-			}
-			for _, v := range ec.Env {
-				if v.ValueFrom != nil && (v.ValueFrom.SecretKeyRef != nil || v.ValueFrom.ConfigMapKeyRef != nil) {
-					return errors.New("warm pool cannot import tenant configuration")
-				}
-			}
+		if err := checkContainerSecurity("ephemeral container", ec.Name, ec.SecurityContext, ec.EnvFrom, ec.Env, warm); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// The upstream reconcilers require an instrumenter even with tracing disabled.
 type instrumenter struct{}
 
 func (instrumenter) StartSpan(ctx context.Context, _ meta.Object, _ string, _ map[string]string) (context.Context, func()) {
@@ -186,28 +173,27 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, Cache: cache.Options{DefaultNamespaces: map[string]cache.Config{*ns: {}}}, Metrics: metrics.Options{BindAddress: "0"}, HealthProbeBindAddress: *probe, LeaderElection: *election, LeaderElectionNamespace: *ns, LeaderElectionID: "basalt-agent-sandbox"})
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme: scheme, Cache: cache.Options{DefaultNamespaces: map[string]cache.Config{*ns: {}}},
+		Metrics: metrics.Options{BindAddress: "0"}, HealthProbeBindAddress: *probe,
+		LeaderElection: *election, LeaderElectionNamespace: *ns, LeaderElectionID: "basalt-agent-sandbox",
+	})
 	if err != nil {
 		return err
 	}
 	cl := podClient{mgr.GetClient(), *runtime}
-	if err = (&controllers.SandboxReconciler{Client: cl, Scheme: scheme, Tracer: instrumenter{}}).SetupWithManager(mgr); err != nil {
-		return err
-	}
-	if err = (&pools.SandboxClaimReconciler{Client: cl, Scheme: scheme, Recorder: mgr.GetEventRecorderFor("basalt-claims"), Tracer: instrumenter{}}).SetupWithManager(mgr); err != nil {
-		return err
-	}
-	if err = (&pools.SandboxWarmPoolReconciler{Client: cl}).SetupWithManager(mgr); err != nil {
-		return err
-	}
-	if err = mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
-		return err
-	}
-	if err = mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+	if err := errors.Join(
+		(&controllers.SandboxReconciler{Client: cl, Scheme: scheme, Tracer: instrumenter{}}).SetupWithManager(mgr),
+		(&pools.SandboxClaimReconciler{Client: cl, Scheme: scheme, Recorder: mgr.GetEventRecorderFor("basalt-claims"), Tracer: instrumenter{}}).SetupWithManager(mgr),
+		(&pools.SandboxWarmPoolReconciler{Client: cl}).SetupWithManager(mgr),
+		mgr.AddHealthzCheck("healthz", healthz.Ping),
+		mgr.AddReadyzCheck("readyz", healthz.Ping),
+	); err != nil {
 		return err
 	}
 	return mgr.Start(ctrl.SetupSignalHandler())
 }
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

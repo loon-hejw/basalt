@@ -1,9 +1,8 @@
 package isolation
 
 import (
-	"bufio"
+	"cmp"
 	"context"
-	"debug/elf"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -28,27 +27,20 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const ProcessCommand = "__sandbox_process"
-const QuiesceProcesses = "quiesce_session_processes"
-const workspaceSource = "/run/.basalt-workspace-source"
+const (
+	ProcessCommand   = "__sandbox_process"
+	QuiesceProcesses = "quiesce_session_processes"
+	workspaceSource  = "/run/.basalt-workspace-source"
+)
 
 func openProcessHelper() (*os.File, error) {
 	f, err := os.Open("/proc/self/exe")
 	if err != nil {
 		return nil, err
 	}
-	binary, err := elf.NewFile(f)
-	if err == nil {
-		for _, p := range binary.Progs {
-			if p.Type == elf.PT_INTERP {
-				err = errors.New("session processes require the static Linux release")
-				break
-			}
-		}
-	}
-	if err != nil {
+	if err := process.CheckStaticELF(f); err != nil {
 		f.Close()
-		return nil, err
+		return nil, errors.New("session processes require the static Linux release")
 	}
 	return f, nil
 }
@@ -74,7 +66,6 @@ func serveProcesses(c Config, exe *os.File) error {
 		}
 		defer l.Close()
 		go netutil.Forward(l, func() (net.Conn, error) { return net.Dial("unix", netutil.NativeProxySocket) })
-
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
@@ -83,12 +74,12 @@ func serveProcesses(c Config, exe *os.File) error {
 	var manager procman.Manager
 	defer manager.Close()
 	server := rpc.NewServer(func(req context.Context, r rpc.Request) (rpc.Result, error) {
-		if r.Op == QuiesceProcesses {
+		switch r.Op {
+		case QuiesceProcesses:
 			quiesce()
 			manager.Close()
 			return rpc.Result{}, nil
-		}
-		if r.Op == rpc.OpStop {
+		case rpc.OpStop:
 			quiesce()
 			manager.Close()
 			return rpc.Result{AfterSend: stop}, nil
@@ -111,11 +102,8 @@ func serveProcesses(c Config, exe *os.File) error {
 		}
 		cfg := c
 		cfg.ProcessHandle = r.Op == rpc.OpProcessStart
-		cfg.Args = r.Args
-		cfg.Env = append(append([]string(nil), c.Env...), r.Env...)
-		if r.WorkingDir != "" {
-			cfg.WorkingDir = r.WorkingDir
-		}
+		cfg.Args, cfg.Env = r.Args, append(slices.Clone(c.Env), r.Env...)
+		cfg.WorkingDir = cmp.Or(r.WorkingDir, cfg.WorkingDir)
 		p := c.ProcessPolicy
 		if err := p.CheckEnv(r.Env); err != nil {
 			return rpc.Result{}, err
@@ -130,8 +118,7 @@ func serveProcesses(c Config, exe *os.File) error {
 		var release func(int) error
 		if len(c.ProcessCaches) != 0 {
 			var err error
-			caches, release, err = requestCacheFiles(req, channel)
-			if err != nil {
+			if caches, release, err = requestCacheFiles(req, channel); err != nil {
 				return rpc.Result{}, err
 			}
 			defer func() {
@@ -178,8 +165,7 @@ func serveProcesses(c Config, exe *os.File) error {
 			return rpc.ProcessResult(out), err
 		}
 		return rpc.ManagedProcess(&manager, r, func() (rpc.ProcessInfo, error) {
-			info, err := manager.Start(cmd, r.PTY, r.Rows, r.Cols, p.OutputLimit(), p.Timeout(r.Timeout), release)
-			return info, err
+			return manager.Start(cmd, r.PTY, r.Rows, r.Cols, p.OutputLimit(), p.Timeout(r.Timeout), release)
 		})
 	}, nil)
 	rpcHandler := server.Handler
@@ -191,39 +177,27 @@ func serveProcesses(c Config, exe *os.File) error {
 		rpcHandler.ServeHTTP(w, r)
 	})
 	go func() { <-ctx.Done(); _ = server.Close() }()
-	err = server.Serve(listener)
-	if errors.Is(err, http.ErrServerClosed) {
+	if err = server.Serve(listener); errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
 }
 
-// ProcessInit executes only in a newly created PID and mount namespace. The
-// bootstrap executable and checkouts are closed before any workload starts.
 func ProcessInit() error {
-	runtime.LockOSThread()
-	if os.Getpid() != 1 || os.Geteuid() != 1000 {
-		return errors.New("invalid process namespace")
-	}
-	var c Config
-	if err := json.Unmarshal([]byte(os.Getenv("BASALT_SANDBOX_INIT")), &c); err != nil {
+	c, err := initPreamble("invalid process namespace")
+	if err != nil {
 		return err
 	}
-	if !c.Resident {
+	if !c.Resident || !filepath.IsLocal(c.WorkspaceRelative) {
 		return errors.New("invalid process configuration")
 	}
 	_ = unix.Close(3)
-	if err := unix.Mount("", "/", "", unix.MS_PRIVATE|unix.MS_REC, ""); err != nil {
+	if err = unix.Mount("", "/", "", unix.MS_PRIVATE|unix.MS_REC, ""); err != nil {
 		return err
 	}
-	if err := unix.Mount("proc", "/proc", "proc", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
+	if err = unix.Mount("proc", "/proc", "proc", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
 		return err
 	}
-	if !filepath.IsLocal(c.WorkspaceRelative) {
-		return errors.New("invalid relative workspace")
-	}
-	// Directory exchanges preserve this parent. Reopen the current workspace
-	// inside the child's mount namespace before dropping the private source.
 	work, err := safefs.OpenPhysicalDirectory(filepath.Join(workspaceSource, c.WorkspaceRelative))
 	if err != nil {
 		return err
@@ -242,17 +216,18 @@ func ProcessInit() error {
 	}
 	for i, m := range c.CacheMounts {
 		fd := 4 + i
-		target, err := safefs.OpenPhysicalDirectory(m.Target())
-		if err == nil {
+		if target, e := safefs.OpenPhysicalDirectory(m.Target()); e == nil {
 			err = unix.MoveMount(fd, "", int(target.Fd()), "", unix.MOVE_MOUNT_F_EMPTY_PATH|unix.MOVE_MOUNT_T_EMPTY_PATH)
 			target.Close()
+		} else {
+			err = e
 		}
 		_ = unix.Close(fd)
 		if err != nil {
 			return err
 		}
 	}
-	if err := c.maskWorkload(); err != nil {
+	if err = c.maskWorkload(); err != nil {
 		return err
 	}
 	return enterWorkload(c)
@@ -283,13 +258,5 @@ func forwardProcessPort(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = conn.SetDeadline(time.Time{})
-	netutil.Relay(&bufferedConn{Conn: conn, r: rw.Reader}, dest)
+	netutil.Relay(&netutil.BufferedConn{Conn: conn, Reader: rw.Reader}, dest)
 }
-
-type bufferedConn struct {
-	net.Conn
-	r *bufio.Reader
-}
-
-func (c *bufferedConn) Read(b []byte) (int, error) { return c.r.Read(b) }
-func (c *bufferedConn) CloseWrite() error          { return c.Conn.(*net.UnixConn).CloseWrite() }

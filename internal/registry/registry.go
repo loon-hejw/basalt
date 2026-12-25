@@ -19,14 +19,9 @@ import (
 	"github.com/hejw/basalt/internal/image"
 )
 
-// PulledImage summarizes a completed pull.
 type PulledImage struct {
-	Name     string
-	Tag      string
-	Digest   string
-	Registry string
-	Platform string
-	Layers   []string // diffIDs, bottom->top
+	Name, Tag, Digest, Registry, Platform string
+	Layers                                []string
 }
 
 func Registry(ref string) (string, error) {
@@ -37,10 +32,19 @@ func Registry(ref string) (string, error) {
 	return r.Context().RegistryStr(), nil
 }
 
-// Pull fetches ref for the given platform ("os/arch", empty = host linux),
-// extracts its layers into store, writes a manifest, and returns a summary.
 func Pull(store *image.Store, ref, platform string, creds auth.Credentials) (*PulledImage, error) {
 	return pull(context.Background(), store, ref, platform, creds, false)
+}
+
+func IndexUncompressedLayer(store *image.Store, l v1.Layer, diffID string) error {
+	if store.HasMetadata(diffID) {
+		return nil
+	}
+	rc, err := l.Uncompressed()
+	if err != nil {
+		return err
+	}
+	return errors.Join(store.IndexLayer(diffID, rc), rc.Close())
 }
 
 func pull(ctx context.Context, store *image.Store, ref, platform string, creds auth.Credentials, metadata bool) (*PulledImage, error) {
@@ -48,7 +52,6 @@ func pull(ctx context.Context, store *image.Store, ref, platform string, creds a
 	if err != nil {
 		return nil, fmt.Errorf("parse ref %q: %w", ref, err)
 	}
-
 	localRef, err := image.ParseReference(ref)
 	if err != nil {
 		return nil, err
@@ -57,28 +60,22 @@ func pull(ctx context.Context, store *image.Store, ref, platform string, creds a
 	if err != nil {
 		return nil, err
 	}
-
-	authOpt := remote.WithAuth(authn.FromConfig(authn.AuthConfig{Username: creds.Username, Password: creds.Password}))
-	if creds.IsEmpty() {
-		authOpt = remote.WithAuthFromKeychain(authn.DefaultKeychain)
+	authOpt := remote.WithAuthFromKeychain(authn.DefaultKeychain)
+	if !creds.IsEmpty() {
+		authOpt = remote.WithAuth(authn.FromConfig(authn.AuthConfig{Username: creds.Username, Password: creds.Password}))
 	}
-
 	img, err := remote.Image(r, authOpt, remote.WithPlatform(plat), remote.WithContext(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("fetch image: %w", err)
 	}
-
 	cfg, err := img.ConfigFile()
 	if err != nil {
 		return nil, fmt.Errorf("read image config: %w", err)
 	}
-
 	layers, err := img.Layers()
 	if err != nil {
 		return nil, fmt.Errorf("read layers: %w", err)
 	}
-
-	diffIDs := make([]string, 0, len(layers))
 	if len(cfg.RootFS.DiffIDs) != len(layers) {
 		return nil, fmt.Errorf("layer count differs from image config")
 	}
@@ -87,25 +84,19 @@ func pull(ctx context.Context, store *image.Store, ref, platform string, creds a
 		return nil, err
 	}
 	defer lock.Close()
+	diffIDs := make([]string, 0, len(layers))
 	for i, l := range layers {
-		if metadata && !store.HasMetadata(cfg.RootFS.DiffIDs[i].String()) {
-			rc, e := l.Uncompressed()
-			if e != nil {
-				return nil, e
-			}
-			e = store.IndexLayer(cfg.RootFS.DiffIDs[i].String(), rc)
-			closed := rc.Close()
-			if e = errors.Join(e, closed); e != nil {
-				return nil, e
+		diffID := cfg.RootFS.DiffIDs[i].String()
+		if metadata {
+			if err := IndexUncompressedLayer(store, l, diffID); err != nil {
+				return nil, err
 			}
 		}
-		diffID, err := storeLayer(store, l, cfg.RootFS.DiffIDs[i].String())
-		if err != nil {
+		if err := storeLayer(store, l, diffID); err != nil {
 			return nil, err
 		}
 		diffIDs = append(diffIDs, diffID)
 	}
-
 	digest, err := img.Digest()
 	if err != nil {
 		return nil, err
@@ -114,59 +105,45 @@ func pull(ctx context.Context, store *image.Store, ref, platform string, creds a
 	if err != nil {
 		return nil, err
 	}
-	m := image.ImageManifest{RawConfig: rawConfig, ManifestDigest: digest.String(),
+	m := image.ImageManifest{
+		RawConfig: rawConfig, ManifestDigest: digest.String(),
 		Name: localRef.Repository, Tag: localRef.Tag, Digest: localRef.Digest,
-		Registry:   r.Context().RegistryStr(),
-		Platform:   plat.OS + "/" + plat.Architecture,
-		Env:        cfg.Config.Env,
-		Entrypoint: cfg.Config.Entrypoint,
-		Cmd:        cfg.Config.Cmd,
-		WorkingDir: cfg.Config.WorkingDir,
-		Layers:     diffIDs,
-		PulledAt:   time.Now().UTC(),
+		Registry: r.Context().RegistryStr(), Platform: plat.OS + "/" + plat.Architecture,
+		Env: cfg.Config.Env, Entrypoint: cfg.Config.Entrypoint, Cmd: cfg.Config.Cmd, WorkingDir: cfg.Config.WorkingDir,
+		Layers: diffIDs, PulledAt: time.Now().UTC(),
 	}
 	if err := store.WriteImageManifest(m); err != nil {
 		return nil, fmt.Errorf("write manifest: %w", err)
 	}
-
-	return &PulledImage{
-		Name: m.Name, Tag: m.Tag, Digest: m.Digest, Registry: m.Registry,
-		Platform: m.Platform, Layers: diffIDs,
-	}, nil
+	return &PulledImage{Name: m.Name, Tag: m.Tag, Digest: m.Digest, Registry: m.Registry, Platform: m.Platform, Layers: diffIDs}, nil
 }
 
-// storeLayer extracts one layer into the content-addressed store and returns
-// its diffID. The reader is closed before returning so layers are processed
-// one at a time rather than all held open at once.
-func storeLayer(store *image.Store, l v1.Layer, diffID string) (string, error) {
-	present, err := store.HasLayer(diffID)
-	if err != nil || present {
-		return diffID, err
+func storeLayer(store *image.Store, l v1.Layer, diffID string) error {
+	if present, err := store.HasLayer(diffID); err != nil || present {
+		return err
 	}
 	rc, err := l.Uncompressed()
 	if err != nil {
-		return "", fmt.Errorf("open layer %s: %w", diffID, err)
+		return fmt.Errorf("open layer %s: %w", diffID, err)
 	}
 	defer rc.Close()
 	if err := store.StoreLayerKnown(diffID, rc); err != nil {
-		return "", fmt.Errorf("store layer %s: %w", diffID, err)
+		return fmt.Errorf("store layer %s: %w", diffID, err)
 	}
-	return diffID, nil
+	return nil
 }
 
 func parsePlatform(s string) (v1.Platform, error) {
 	if s == "" {
 		return v1.Platform{OS: "linux", Architecture: runtime.GOARCH}, nil
 	}
-	parts := strings.SplitN(s, "/", 2)
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+	osName, arch, ok := strings.Cut(s, "/")
+	if !ok || osName == "" || arch == "" {
 		return v1.Platform{}, fmt.Errorf("invalid platform %q (want os/arch)", s)
 	}
-	return v1.Platform{OS: parts[0], Architecture: parts[1]}, nil
+	return v1.Platform{OS: osName, Architecture: arch}, nil
 }
 
-// Ensure resolves a cached image or pulls it for this node. Old registry layers
-// that predate the ownership index are hydrated before materialization.
 func Ensure(ctx context.Context, store *image.Store, raw string) (image.ImageManifest, error) {
 	ref, err := image.ParseReference(raw)
 	if err != nil {

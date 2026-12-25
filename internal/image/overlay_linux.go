@@ -17,17 +17,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// MountOverlay mounts an overlay at merged, layering upper (writable) over the
-// ordered lowers (top first, base last), using work as scratch space.
 func MountOverlay(lowers []string, upper, work, merged string) error {
-	opts := buildOverlayOptions(lowers, upper, work)
-	if err := syscall.Mount("overlay", merged, "overlay", 0, opts); err != nil {
+	if err := syscall.Mount("overlay", merged, "overlay", 0, buildOverlayOptions(lowers, upper, work)); err != nil {
 		return fmt.Errorf("mount overlay at %s: %w", merged, err)
 	}
 	return nil
 }
 
-// UnmountOverlay unmounts the overlay filesystem at merged.
 func UnmountOverlay(merged string) error {
 	if err := syscall.Unmount(merged, 0); err != nil {
 		return fmt.Errorf("unmount overlay at %s: %w", merged, err)
@@ -35,11 +31,7 @@ func UnmountOverlay(merged string) error {
 	return nil
 }
 
-// MountLowers mounts an OverlayFS over the top-first list. An idmapped lower
-// is attached briefly beneath a private manager-owned directory. OverlayFS
-// takes its own mount references before those temporary mounts are detached.
 func MountLowers(lowers []string, upper, work, merged string, ns *os.File, userXattr bool) error {
-	var mapped []string
 	if ns != nil {
 		if len(lowers) > os.Getpagesize()/len("/proc/self/fd/0:") {
 			return fmt.Errorf("too many mapped image layers for the kernel mount data page: %w", unix.E2BIG)
@@ -49,6 +41,7 @@ func MountLowers(lowers []string, upper, work, merged string, ns *os.File, userX
 			return err
 		}
 		defer os.Remove(dir)
+		mapped := make([]string, 0, len(lowers))
 		for i, lower := range lowers {
 			fd, err := unix.OpenTree(unix.AT_FDCWD, lower, unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_SYMLINK_NOFOLLOW)
 			if err != nil {
@@ -89,11 +82,11 @@ func MountLowers(lowers []string, upper, work, merged string, ns *os.File, userX
 	return nil
 }
 
-const ProbeCommand = "__image_overlay_probe"
-const probeUnsupported = 77
+const (
+	ProbeCommand     = "__image_overlay_probe"
+	probeUnsupported = 77
+)
 
-// RunLayerProbe runs only in a new, private mount namespace. It consumes
-// host-created mountpoints and never starts an image command.
 func RunLayerProbe(args []string) error {
 	if len(args) < 3 || args[0] != "ephemeral" && args[0] != "plain" && args[0] != "mapped" {
 		return errors.New("invalid image mount probe")
@@ -115,8 +108,6 @@ func RunLayerProbe(args []string) error {
 	}
 	dir := args[1]
 	if args[0] == "ephemeral" {
-		// Read-only sessions put their private copy-up data on a tmpfs
-		// owned by the sandbox user namespace.
 		if err := unix.Mount("tmpfs", dir, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=0700"); err != nil {
 			return err
 		}
@@ -159,7 +150,6 @@ func (s *Store) probeSandboxLowers(ctx context.Context, lowers []string, writabl
 		attr.Cloneflags |= unix.CLONE_NEWUSER
 		attr.UidMappings = []syscall.SysProcIDMap{{ContainerID: 1000, HostID: os.Geteuid(), Size: 1}}
 		attr.GidMappings = []syscall.SysProcIDMap{{ContainerID: 1000, HostID: os.Getegid(), Size: 1}}
-		attr.GidMappingsEnableSetgroups = false
 		attr.AmbientCaps = []uintptr{unix.CAP_SYS_ADMIN, unix.CAP_DAC_OVERRIDE}
 	}
 	cmd := exec.CommandContext(ctx, "/proc/self/exe", append([]string{ProbeCommand, mode, dir}, lowers...)...)

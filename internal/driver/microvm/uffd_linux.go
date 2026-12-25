@@ -1,6 +1,7 @@
 package microvm
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -16,10 +17,10 @@ import (
 	"unsafe"
 
 	"github.com/hejw/basalt/internal/core/netutil"
+	"github.com/hejw/basalt/internal/snapshot"
 	"golang.org/x/sys/unix"
 )
 
-// Wire format sent by Firecracker with the registered userfaultfd (SCM_RIGHTS).
 type uffdRegion struct {
 	Base       uint64 `json:"base_host_virt_addr"`
 	Size       uint64 `json:"size"`
@@ -27,36 +28,34 @@ type uffdRegion struct {
 	Page       uint64 `json:"page_size"`
 	LegacyPage uint64 `json:"page_size_kib"`
 }
+
 type pageServer struct {
-	listener   *net.UnixListener
-	memory     *os.File
-	hotPath    string
-	mu         sync.Mutex
-	socket     *net.UnixConn
-	closed     bool
-	done       chan struct{}
-	faults     atomic.Uint64
-	prefetched atomic.Uint64
-	started    time.Time
+	listener           *net.UnixListener
+	memory             PageSource
+	hotPath            string
+	mu                 sync.Mutex
+	socket             *net.UnixConn
+	closed             bool
+	done               chan struct{}
+	faults, prefetched atomic.Uint64
+	started            time.Time
 }
 
 func startPageServer(jail, path string, failed func(error)) (*pageServer, error) {
-	mem, err := os.Open(path)
+	src, err := OpenFilePageSource(path)
 	if err != nil {
 		return nil, err
 	}
+	return startPageServerWithSource(jail, src, filepath.Join(filepath.Dir(path), "hotpages.bin"), failed)
+}
+
+func startPageServerWithSource(jail string, src PageSource, hotPath string, failed func(error)) (*pageServer, error) {
 	l, err := netutil.PrivateListener(filepath.Join(jail, "pages.sock"), vmmUID)
 	if err != nil {
-		mem.Close()
+		_ = src.Close()
 		return nil, err
 	}
-	p := &pageServer{
-		listener: l.(*net.UnixListener),
-		memory:   mem,
-		hotPath:  filepath.Join(filepath.Dir(path), "hotpages.bin"),
-		done:     make(chan struct{}),
-		started:  time.Now(),
-	}
+	p := &pageServer{listener: l.(*net.UnixListener), memory: src, hotPath: hotPath, done: make(chan struct{}), started: time.Now()}
 	go func() {
 		defer close(p.done)
 		if err := p.serve(); err != nil {
@@ -70,7 +69,8 @@ func startPageServer(jail, path string, failed func(error)) (*pageServer, error)
 	}()
 	return p, nil
 }
-func (p *pageServer) Faults() uint64                 { return p.faults.Load() }
+
+func (p *pageServer) Faults() uint64                     { return p.faults.Load() }
 func (p *pageServer) Stats() (faults, prefetched uint64) { return p.faults.Load(), p.prefetched.Load() }
 
 func (p *pageServer) Close() error {
@@ -84,6 +84,7 @@ func (p *pageServer) Close() error {
 	<-p.done
 	return p.memory.Close()
 }
+
 func (p *pageServer) serve() error {
 	c, err := p.listener.AcceptUnix()
 	if err != nil {
@@ -97,8 +98,7 @@ func (p *pageServer) serve() error {
 	}
 	p.socket = c
 	p.mu.Unlock()
-	buf := make([]byte, 64<<10)
-	rights := make([]byte, unix.CmsgSpace(4))
+	buf, rights := make([]byte, 64<<10), make([]byte, unix.CmsgSpace(4))
 	n, o, flags, _, err := c.ReadMsgUnix(buf, rights)
 	if err != nil {
 		return err
@@ -119,36 +119,44 @@ func (p *pageServer) serve() error {
 	}
 	fd := fds[0]
 	unix.CloseOnExec(fd)
-	if err := unix.SetNonblock(fd, true); err != nil {
+	if err = unix.SetNonblock(fd, true); err != nil {
 		return err
 	}
 	var regions []uffdRegion
-	if err := json.Unmarshal(buf[:n], &regions); err != nil {
+	if err = json.Unmarshal(buf[:n], &regions); err != nil {
 		return err
 	}
-	info, err := p.memory.Stat()
-	if err != nil {
-		return err
-	}
+	memSize := uint64(p.memory.Size())
 	var maxPage uint64
 	for i := range regions {
 		r := &regions[i]
 		if r.Page == 0 && r.LegacyPage > 0 && r.LegacyPage <= (2<<20)>>10 {
 			r.Page = r.LegacyPage << 10
 		}
-		if r.Page == 0 || r.Page > 2<<20 || r.Page&(r.Page-1) != 0 || r.Base%r.Page != 0 || r.Size%r.Page != 0 || r.Offset > uint64(info.Size()) || r.Size > uint64(info.Size())-r.Offset {
+		if r.Page == 0 || r.Page > 2<<20 || r.Page&(r.Page-1) != 0 || r.Base%r.Page != 0 || r.Size%r.Page != 0 || r.Offset > memSize || r.Size > memSize-r.Offset {
 			return errors.New("invalid Firecracker memory region")
 		}
-		if r.Page > maxPage {
-			maxPage = r.Page
-		}
+		maxPage = max(maxPage, r.Page)
 	}
 	pageBuf := make([]byte, maxPage)
-	// Prefetch recorded working-set pages before entering the fault poll loop.
+	copyPage := func(dst uint64, page []byte) (int64, unix.Errno) {
+		arg := struct {
+			Dst, Src, Len, Mode uint64
+			Copied              int64
+		}{Dst: dst, Src: uint64(uintptr(unsafe.Pointer(&page[0]))), Len: uint64(len(page))}
+		_, _, eno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), 0xc028aa03, uintptr(unsafe.Pointer(&arg)))
+		runtime.KeepAlive(page)
+		return arg.Copied, eno
+	}
 	var hasHot bool
 	if p.hotPath != "" {
 		if raw, err := os.ReadFile(p.hotPath); err == nil && len(raw) > 0 && len(raw)%8 == 0 && len(raw)/8 <= 65536 {
 			hasHot = true
+			chunkIndices := make([]uint32, 0, len(raw)/8)
+			for i := 0; i < len(raw); i += 8 {
+				chunkIndices = append(chunkIndices, uint32(binary.LittleEndian.Uint64(raw[i:i+8])/uint64(snapshot.DefaultChunkSize)))
+			}
+			p.memory.PrefetchChunks(context.Background(), chunkIndices)
 			for i := 0; i < len(raw); i += 8 {
 				fileOff := binary.LittleEndian.Uint64(raw[i : i+8])
 				for _, r := range regions {
@@ -157,17 +165,10 @@ func (p *pageServer) serve() error {
 					}
 					rel := (fileOff - r.Offset) &^ (r.Page - 1)
 					page := pageBuf[:r.Page]
-					if _, err := p.memory.ReadAt(page, int64(r.Offset+rel)); err != nil {
-						break
-					}
-					arg := struct {
-						Dst, Src, Len, Mode uint64
-						Copied              int64
-					}{Dst: r.Base + rel, Src: uint64(uintptr(unsafe.Pointer(&page[0]))), Len: r.Page}
-					_, _, eno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), 0xc028aa03, uintptr(unsafe.Pointer(&arg)))
-					runtime.KeepAlive(page)
-					if eno == 0 {
-						p.prefetched.Add(1)
+					if _, err := p.memory.ReadAt(page, int64(r.Offset+rel)); err == nil {
+						if _, eno := copyPage(r.Base+rel, page); eno == 0 {
+							p.prefetched.Add(1)
+						}
 					}
 					break
 				}
@@ -177,18 +178,16 @@ func (p *pageServer) serve() error {
 	var recorded []uint64
 	defer func() {
 		if !hasHot && len(recorded) > 0 && p.hotPath != "" {
-			buf := make([]byte, len(recorded)*8)
+			out := make([]byte, len(recorded)*8)
 			for i, off := range recorded {
-				binary.LittleEndian.PutUint64(buf[i*8:], off)
+				binary.LittleEndian.PutUint64(out[i*8:], off)
 			}
-			tmp := p.hotPath + ".tmp"
-			if os.WriteFile(tmp, buf, 0600) == nil {
+			if tmp := p.hotPath + ".tmp"; os.WriteFile(tmp, out, 0600) == nil {
 				_ = os.Rename(tmp, p.hotPath)
 			}
 		}
 	}()
-	event := make([]byte, 32)
-	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	event, poll := make([]byte, 32), []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 	for {
 		p.mu.Lock()
 		closed := p.closed
@@ -196,18 +195,14 @@ func (p *pageServer) serve() error {
 		if closed {
 			return nil
 		}
-		n, err := unix.Poll(poll, 100)
-		if err == unix.EINTR || n == 0 && err == nil {
+		if n, err = unix.Poll(poll, 100); err == unix.EINTR || n == 0 && err == nil {
 			continue
-		}
-		if err != nil {
+		} else if err != nil {
 			return err
 		}
-		n, err = unix.Read(fd, event)
-		if err == unix.EAGAIN || err == unix.EINTR {
+		if n, err = unix.Read(fd, event); err == unix.EAGAIN || err == unix.EINTR {
 			continue
-		}
-		if err != nil {
+		} else if err != nil {
 			return err
 		}
 		if n == 0 {
@@ -224,20 +219,14 @@ func (p *pageServer) serve() error {
 			}
 			base := addr &^ (r.Page - 1)
 			page := pageBuf[:r.Page]
-			if _, err := p.memory.ReadAt(page, int64(r.Offset+base-r.Base)); err != nil {
+			if _, err = p.memory.ReadAt(page, int64(r.Offset+base-r.Base)); err != nil {
 				return err
 			}
-			// _IOWR(UFFDIO, _UFFDIO_COPY, struct uffdio_copy), linux/userfaultfd.h
-			arg := struct {
-				Dst, Src, Len, Mode uint64
-				Copied              int64
-			}{Dst: base, Src: uint64(uintptr(unsafe.Pointer(&page[0]))), Len: r.Page}
-			_, _, eno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), 0xc028aa03, uintptr(unsafe.Pointer(&arg)))
-			runtime.KeepAlive(page)
+			copied, eno := copyPage(base, page)
 			if eno != 0 && eno != unix.EEXIST {
 				return fmt.Errorf("UFFDIO_COPY: %w", eno)
 			}
-			if eno == 0 && arg.Copied != int64(r.Page) {
+			if eno == 0 && copied != int64(r.Page) {
 				return io.ErrShortWrite
 			}
 			p.faults.Add(1)

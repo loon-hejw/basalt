@@ -1,5 +1,4 @@
-// Package image manages container images: on-disk layout, tar import, and
-// overlayfs mounting.
+// Package image manages container images: on-disk layout, tar import, and overlayfs mounting.
 package image
 
 import (
@@ -10,44 +9,19 @@ import (
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/hejw/basalt/internal/core/filetree"
 	"github.com/hejw/basalt/internal/core/storage"
 )
 
-// DefaultRoot is the default on-disk location for image and container data.
 const DefaultRoot = storage.DefaultRoot
 
-// Store is the on-disk image/container data store rooted at Root.
-type Store struct {
-	Root string
-}
+type Store struct{ Root string }
 
-// NewStore returns a Store rooted at the given directory.
-func NewStore(root string) *Store {
-	return &Store{Root: root}
-}
-
-// DefaultStore returns a Store rooted at DefaultRoot.
-func DefaultStore() *Store {
-	return &Store{Root: DefaultRoot}
-}
-
-// ImageDir returns <root>/images/<name>/<tag>.
-func (s *Store) ImageDir(name, tag string) string {
-	return filepath.Join(s.Root, "images", name, tag)
-}
-
-// ImageManifestPath returns the basalt manifest path for an image.
-func (s *Store) ImageManifestPath(name, tag string) string {
-	return filepath.Join(s.ImageDir(name, tag), "manifest.json")
-}
-
-// LayerPath returns the content-addressed directory for a layer's diffID.
-// A leading "sha256:" algorithm prefix is accepted and stripped.
-func (s *Store) LayerPath(diffID string) string {
-	return filepath.Join(s.Root, "layers", "sha256", layerHex(diffID))
-}
-
-// LockLayers coordinates layer publishers with garbage collection across CLI processes.
+func NewStore(root string) *Store                       { return &Store{Root: root} }
+func DefaultStore() *Store                              { return NewStore(DefaultRoot) }
+func (s *Store) ImageDir(name, tag string) string       { return filepath.Join(s.Root, "images", name, tag) }
+func (s *Store) ImageManifestPath(name, tag string) string { return filepath.Join(s.ImageDir(name, tag), "manifest.json") }
+func (s *Store) LayerPath(diffID string) string         { return filepath.Join(s.Root, "layers", "sha256", layerHex(diffID)) }
 func (s *Store) LockLayers(shared bool) (*os.File, error) {
 	return storage.Lock(filepath.Join(s.Root, "layers.lock"), shared, 0755)
 }
@@ -68,9 +42,15 @@ func (r Reference) key() string {
 	return r.Tag
 }
 
-var tagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
-var digestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
-var repositoryPart = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._-]+)[a-z0-9]+)*$`)
+func validDigest(s string) bool {
+	hex, ok := strings.CutPrefix(s, "sha256:")
+	return ok && filetree.DigestValid(hex)
+}
+
+var (
+	tagPattern     = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+	repositoryPart = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._-]+)[a-z0-9]+)*$`)
+)
 
 func ParseReference(raw string) (Reference, error) {
 	base, digest, byDigest := strings.Cut(raw, "@")
@@ -97,11 +77,19 @@ func ParseReference(raw string) (Reference, error) {
 		}
 	}
 	if byDigest {
-		if !digestPattern.MatchString(digest) {
+		if !validDigest(digest) {
 			return Reference{}, fmt.Errorf("invalid image digest %q", digest)
 		}
-		r.Tag = ""
-		r.Digest = digest
+		r.Tag, r.Digest = "", digest
 	}
 	return r, nil
+}
+
+func buildOverlayOptions(lowers []string, upper, work string) string {
+	escape := strings.NewReplacer("\\", "\\\\", ",", "\\,", ":", "\\:")
+	paths := make([]string, len(lowers))
+	for i, p := range lowers {
+		paths[i] = escape.Replace(p)
+	}
+	return fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s", strings.Join(paths, ":"), escape.Replace(upper), escape.Replace(work))
 }

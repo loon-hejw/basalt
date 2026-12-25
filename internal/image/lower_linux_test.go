@@ -2,7 +2,6 @@ package image
 
 import (
 	"archive/tar"
-	"bytes"
 	"errors"
 	"io/fs"
 	"os"
@@ -18,52 +17,34 @@ import (
 func TestSingleLayerReimportAndLegacyStore(t *testing.T) {
 	s := NewStore(t.TempDir())
 	archive := filepath.Join(t.TempDir(), "root.tar")
-	writeTestTar(t, archive)
-	if err := s.Import(archive, "one", "v1"); err != nil {
-		t.Fatal(err)
-	}
+	writeTarFile(t, archive, sampleRootfs...)
+	must(t, s.Import(archive, "one", "v1"))
 	m, err := s.ReadImageManifest("one", "v1")
 	if err != nil || len(m.Layers) != 1 {
 		t.Fatalf("first import: %+v, %v", m, err)
 	}
 	id := m.Layers[0]
 	first, err := os.Stat(s.nativePath(id))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	for _, tag := range []string{"v2", "v1"} {
-		if err := s.Import(archive, "one", tag); err != nil {
-			t.Fatal(err)
-		}
+		must(t, s.Import(archive, "one", tag))
 	}
-	st, err := os.Stat(s.nativePath(id))
-	if err != nil || !os.SameFile(first, st) {
-		t.Fatalf("reimport replaced the published native layer: %v", err)
+	if st, err := os.Stat(s.nativePath(id)); err != nil || !os.SameFile(first, st) {
+		t.Fatalf("reimport replaced native layer: %v", err)
 	}
-	if err := os.WriteFile(archive, []byte("truncated tar header"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Import(archive, "one", "v1"); err == nil {
+	must(t, os.WriteFile(archive, []byte("truncated tar header"), 0600))
+	if s.Import(archive, "one", "v1") == nil {
 		t.Fatal("truncated replacement succeeded")
 	}
 	for _, tag := range []string{"v1", "v2"} {
-		m, err := s.ReadImageManifest("one", tag)
-		if err != nil || !reflect.DeepEqual(m.Layers, []string{id}) {
+		if m, err := s.ReadImageManifest("one", tag); err != nil || !reflect.DeepEqual(m.Layers, []string{id}) {
 			t.Fatalf("tag %s changed: %+v, %v", tag, m, err)
 		}
 	}
-	// Stores predating both the native tree and the member index can be
-	// opened offline, including a stopped sandbox with an image_root pin.
-	if err := os.RemoveAll(s.nativePath(id)); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(s.memberPath(id)); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.RemoveAll(s.nativePath(id)))
+	must(t, os.Remove(s.memberPath(id)))
 	v, err := s.View(t.Context(), m)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	path, layers, err := s.SandboxRoot(t.Context(), v, false)
 	if err != nil || len(layers) != 0 {
 		t.Fatalf("legacy store: %s, %v, %v", path, layers, err)
@@ -73,56 +54,14 @@ func TestSingleLayerReimportAndLegacyStore(t *testing.T) {
 	}
 }
 
-type layerEntry struct {
-	name, value string
-	kind        byte
-	mode        int64
-	uid, gid    int
-}
-
-func storeTestLayer(t *testing.T, s *Store, entries ...layerEntry) string {
-	t.Helper()
-	var archive bytes.Buffer
-	w := tar.NewWriter(&archive)
-	for _, entry := range entries {
-		h := tar.Header{Name: entry.name, Typeflag: entry.kind, Mode: entry.mode, Uid: entry.uid, Gid: entry.gid}
-		switch entry.kind {
-		case tar.TypeReg:
-			h.Size = int64(len(entry.value))
-		case tar.TypeSymlink, tar.TypeLink:
-			h.Linkname = entry.value
-		}
-		if err := w.WriteHeader(&h); err != nil {
-			t.Fatal(err)
-		}
-		if h.Size != 0 {
-			if _, err := w.Write([]byte(entry.value)); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	id, err := s.StoreLayer(&archive)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return id
-}
-
 func TestLayerPinsSurviveTagRemoval(t *testing.T) {
 	s := NewStore(t.TempDir())
-	base := storeTestLayer(t, s, layerEntry{"data", "shared", tar.TypeReg, 0644, 0, 0})
-	top := storeTestLayer(t, s, layerEntry{"alias", "data", tar.TypeSymlink, 0777, 0, 0})
+	base := storeTestLayer(t, s, tarEntry{"data", "shared", tar.TypeReg, 0644, 0, 0})
+	top := storeTestLayer(t, s, tarEntry{"alias", "data", tar.TypeSymlink, 0777, 0, 0})
 	m := ImageManifest{Name: "multi", Tag: "v1", Layers: []string{base, top}}
-	if err := s.WriteImageManifest(m); err != nil {
-		t.Fatal(err)
-	}
+	must(t, s.WriteImageManifest(m))
 	v, err := s.View(t.Context(), m)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	actual, err := s.NativeLowers(v, false)
 	if err != nil || !reflect.DeepEqual(actual, []string{s.nativePath(top), s.nativePath(base)}) {
 		t.Fatalf("native layers %v, %v", actual, err)
@@ -133,20 +72,13 @@ func TestLayerPinsSurviveTagRemoval(t *testing.T) {
 		if i == 1 {
 			ref = map[string]any{"workload": ref}
 		}
-		if err := storage.WriteJSON(path, ref, 0700, 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.BindRoot(path); err != nil {
-			t.Fatal(err)
-		}
+		must(t, storage.WriteJSON(path, ref, 0700, 0600))
+		must(t, s.BindRoot(path))
 	}
-	if err := s.RemoveImage("multi", "v1"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, s.RemoveImage("multi", "v1"))
 	for _, next := range []string{"container.json", "fork.json", ""} {
-		if _, _, err := s.PruneLayers(); err != nil {
-			t.Fatal(err)
-		}
+		_, _, err := s.PruneLayers()
+		must(t, err)
 		for _, id := range m.Layers {
 			for _, path := range []string{s.LayerPath(id), s.memberPath(id), s.nativePath(id)} {
 				_, err := os.Stat(path)
@@ -156,29 +88,23 @@ func TestLayerPinsSurviveTagRemoval(t *testing.T) {
 			}
 		}
 		if next != "" {
-			if err := os.Remove(filepath.Join(s.Root, next)); err != nil {
-				t.Fatal(err)
-			}
+			must(t, os.Remove(filepath.Join(s.Root, next)))
 		}
 	}
 }
 
 func TestUnrepresentableOverlayUsesPortableView(t *testing.T) {
 	s := NewStore(t.TempDir())
-	base := storeTestLayer(t, s, layerEntry{"private", "", tar.TypeDir, 0700, 0, 0}, layerEntry{"file", "hello", tar.TypeReg, 0644, 0, 0})
-	for _, entry := range []layerEntry{{"private/nested", "ok", tar.TypeReg, 0644, 0, 0}, {"alias", "file", tar.TypeLink, 0644, 0, 0}} {
+	base := storeTestLayer(t, s, tarEntry{"private", "", tar.TypeDir, 0700, 0, 0}, tarEntry{"file", "hello", tar.TypeReg, 0644, 0, 0})
+	for _, entry := range []tarEntry{{"private/nested", "ok", tar.TypeReg, 0644, 0, 0}, {"alias", "file", tar.TypeLink, 0644, 0, 0}} {
 		top := storeTestLayer(t, s, entry)
 		v, err := s.View(t.Context(), ImageManifest{Layers: []string{base, top}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		if layers, err := s.NativeLowers(v, false); err != nil || len(layers) != 0 {
 			t.Fatalf("native layers for %s: %v, %v", entry.name, layers, err)
 		}
 		root, err := s.MaterializeRoot(t.Context(), v)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		if _, err := os.Stat(filepath.Join(root, entry.name)); err != nil {
 			t.Fatal(err)
 		}
@@ -191,22 +117,18 @@ func TestMountedOCILayersMatchMaterialization(t *testing.T) {
 	}
 	s := NewStore(t.TempDir())
 	base := storeTestLayer(t, s,
-		layerEntry{"dir", "", tar.TypeDir, 0755, 0, 0}, layerEntry{"dir/gone", "old", tar.TypeReg, 0644, 0, 0},
-		layerEntry{"keep", "base", tar.TypeReg, 0640, 42, 23}, layerEntry{"remove", "old", tar.TypeReg, 0644, 0, 0},
-		layerEntry{"change", "", tar.TypeDir, 0755, 0, 0}, layerEntry{"change/old", "old", tar.TypeReg, 0644, 0, 0})
+		tarEntry{"dir", "", tar.TypeDir, 0755, 0, 0}, tarEntry{"dir/gone", "old", tar.TypeReg, 0644, 0, 0},
+		tarEntry{"keep", "base", tar.TypeReg, 0640, 42, 23}, tarEntry{"remove", "old", tar.TypeReg, 0644, 0, 0},
+		tarEntry{"change", "", tar.TypeDir, 0755, 0, 0}, tarEntry{"change/old", "old", tar.TypeReg, 0644, 0, 0})
 	top := storeTestLayer(t, s,
-		layerEntry{"dir", "", tar.TypeDir, 01755, 33, 34}, layerEntry{"dir/.wh..wh..opq", "", tar.TypeReg, 0, 0, 0},
-		layerEntry{".wh.remove", "", tar.TypeReg, 0, 0, 0}, layerEntry{"change", "new", tar.TypeReg, 0644, 0, 0},
-		layerEntry{"dir/file", "new", tar.TypeReg, 0750, 51, 52}, layerEntry{"alias", "dir/file", tar.TypeLink, 0750, 51, 52},
-		layerEntry{"relative", "dir/file", tar.TypeSymlink, 0777, 41, 42})
+		tarEntry{"dir", "", tar.TypeDir, 01755, 33, 34}, tarEntry{"dir/.wh..wh..opq", "", tar.TypeReg, 0, 0, 0},
+		tarEntry{".wh.remove", "", tar.TypeReg, 0, 0, 0}, tarEntry{"change", "new", tar.TypeReg, 0644, 0, 0},
+		tarEntry{"dir/file", "new", tar.TypeReg, 0750, 51, 52}, tarEntry{"alias", "dir/file", tar.TypeLink, 0750, 51, 52},
+		tarEntry{"relative", "dir/file", tar.TypeSymlink, 0777, 41, 42})
 	v, err := s.View(t.Context(), ImageManifest{Layers: []string{base, top}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	lowers, err := s.NativeLowers(v, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if len(lowers) == 0 {
 		if !v.direct {
 			t.Fatal("multi-layer fixture unexpectedly requires a merged view")
@@ -214,15 +136,12 @@ func TestMountedOCILayersMatchMaterialization(t *testing.T) {
 		t.Skip("backing filesystem lacks privileged whiteout support")
 	}
 	reference, err := s.MaterializeRoot(t.Context(), v)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	upper, work, merged := t.TempDir(), t.TempDir(), t.TempDir()
-	if err = MountLowers(lowers, upper, work, merged, nil, false); err != nil {
-		if errors.Is(err, unix.EPERM) {
-			t.Skip("OverlayFS mounts unavailable")
-		}
-		t.Fatal(err)
+	if err = MountLowers(lowers, upper, work, merged, nil, false); errors.Is(err, unix.EPERM) {
+		t.Skip("OverlayFS mounts unavailable")
+	} else {
+		must(t, err)
 	}
 	defer func() {
 		if err := UnmountOverlay(merged); err != nil {
@@ -235,9 +154,8 @@ func TestMountedOCILayersMatchMaterialization(t *testing.T) {
 		contents, linkedTo string
 	}
 	readTree := func(root string) map[string]info {
-		tree := map[string]info{}
-		hardlinks := map[[2]uint64]string{}
-		err := filepath.WalkDir(root, func(path string, ent fs.DirEntry, err error) error {
+		tree, hardlinks := map[string]info{}, map[[2]uint64]string{}
+		must(t, filepath.WalkDir(root, func(path string, ent fs.DirEntry, err error) error {
 			if err != nil || path == root {
 				return err
 			}
@@ -264,17 +182,13 @@ func TestMountedOCILayersMatchMaterialization(t *testing.T) {
 					hardlinks[key] = name
 				}
 			} else if st.Mode()&os.ModeSymlink != 0 {
-				e.contents, err = os.Readlink(path)
-				if err != nil {
+				if e.contents, err = os.Readlink(path); err != nil {
 					return err
 				}
 			}
 			tree[name] = e
 			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		}))
 		return tree
 	}
 	if got, want := readTree(merged), readTree(reference); !reflect.DeepEqual(got, want) {

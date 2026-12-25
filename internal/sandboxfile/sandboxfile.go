@@ -1,10 +1,10 @@
 // Package sandboxfile parses and validates declarative Sandboxfile manifests
 // shared across local-first development and cluster/Kubernetes templates.
-// It deliberately has zero dependency on cluster, containerd, or Kubernetes packages.
 package sandboxfile
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,9 +12,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/hejw/basalt/internal/cachemount"
+	"github.com/hejw/basalt/internal/core/safefs"
 	"github.com/hejw/basalt/internal/driver"
 	"github.com/hejw/basalt/internal/policy"
 	"gopkg.in/yaml.v3"
@@ -22,9 +24,10 @@ import (
 
 const maxFileSize = 256 << 10
 
-var namePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
-
-var defaultNames = []string{"Sandboxfile", "Sandboxfile.yaml", "Sandboxfile.yml", "Sandboxfile.json"}
+var (
+	namePattern  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
+	defaultNames = []string{"Sandboxfile", "Sandboxfile.yaml", "Sandboxfile.yml", "Sandboxfile.json"}
+)
 
 type Resources struct {
 	CPUs          float64 `yaml:"cpus" json:"cpus,omitempty"`
@@ -46,10 +49,10 @@ type File struct {
 	AllowPackageInstall bool               `yaml:"allow_package_install" json:"allow_package_install,omitempty"`
 	Packages            []string           `yaml:"packages" json:"packages,omitempty"`
 	Policy              *policy.Policy     `yaml:"policy" json:"policy,omitempty"`
-	CacheProject        string               `yaml:"cache_project" json:"cache_project,omitempty"`
-	CacheMounts         []cachemount.Mount   `yaml:"cache_mounts" json:"cache_mounts,omitempty"`
+	CacheProject        string             `yaml:"cache_project" json:"cache_project,omitempty"`
+	CacheMounts         []cachemount.Mount `yaml:"cache_mounts" json:"cache_mounts,omitempty"`
 	ImageVolumes        []driver.ImageVolume `yaml:"image_volumes" json:"image_volumes,omitempty"`
-	PreviewPorts        []int                `yaml:"preview_ports" json:"preview_ports,omitempty"`
+	PreviewPorts        []int              `yaml:"preview_ports" json:"preview_ports,omitempty"`
 	SnapshotMemory      bool               `yaml:"snapshot_memory" json:"snapshot_memory,omitempty"`
 	TTLSeconds          int                `yaml:"ttl_seconds" json:"ttl_seconds,omitempty"`
 }
@@ -69,18 +72,15 @@ func Parse(data []byte) (*File, error) {
 	if err := dec.Decode(&extra); err != io.EOF {
 		return nil, errors.New("Sandboxfile must contain a single document")
 	}
-	if err := f.Validate(); err != nil {
-		return nil, err
-	}
-	return &f, nil
+	return &f, f.Validate()
 }
 
 // Load reads a Sandboxfile from path (or searches standard filenames in cwd if path is empty).
 func Load(path string) (*File, string, error) {
 	if path == "" {
-		for _, candidate := range defaultNames {
-			if st, err := os.Stat(candidate); err == nil && st.Mode().IsRegular() {
-				path = candidate
+		for _, c := range defaultNames {
+			if st, err := os.Stat(c); err == nil && st.Mode().IsRegular() {
+				path = c
 				break
 			}
 		}
@@ -92,22 +92,20 @@ func Load(path string) (*File, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	st, err := os.Stat(abs)
+	fh, err := os.Open(abs)
 	if err != nil {
 		return nil, "", err
 	}
-	if !st.Mode().IsRegular() || st.Size() > maxFileSize {
+	defer fh.Close()
+	if st, err := fh.Stat(); err != nil || !st.Mode().IsRegular() {
 		return nil, "", errors.New("Sandboxfile must be a regular file up to 256 KiB")
 	}
-	raw, err := os.ReadFile(abs)
+	raw, err := safefs.ReadLimited(fh, maxFileSize)
 	if err != nil {
 		return nil, "", err
 	}
 	f, err := Parse(raw)
-	if err != nil {
-		return nil, "", err
-	}
-	return f, abs, nil
+	return f, abs, err
 }
 
 func (f *File) Validate() error {
@@ -125,11 +123,8 @@ func (f *File) Validate() error {
 	if f.WorkingDir != "" && (!filepath.IsAbs(f.WorkingDir) || filepath.Clean(f.WorkingDir) != f.WorkingDir || strings.ContainsRune(f.WorkingDir, 0)) {
 		return fmt.Errorf("invalid working_dir %q", f.WorkingDir)
 	}
-	if f.Resources.CPUs < 0 || f.Resources.MemoryMiB < 0 || f.Resources.DiskGiB < 0 {
-		return errors.New("resources must be non-negative")
-	}
-	if f.TTLSeconds < 0 {
-		return errors.New("ttl_seconds must be non-negative")
+	if f.Resources.CPUs < 0 || f.Resources.MemoryMiB < 0 || f.Resources.DiskGiB < 0 || f.TTLSeconds < 0 {
+		return errors.New("resources and ttl_seconds must be non-negative")
 	}
 	if f.SnapshotMemory && f.Driver != "" && f.Driver != "auto" && f.Driver != driver.MicroVM {
 		return errors.New("snapshot_memory requires microvm driver")
@@ -145,8 +140,7 @@ func (f *File) Validate() error {
 		}
 	}
 	if len(f.Packages) > 0 {
-		f.AllowPackageInstall = true
-		f.WritableRoot = true
+		f.AllowPackageInstall, f.WritableRoot = true, true
 	}
 	if f.Policy != nil {
 		if err := f.Policy.Normalize(); err != nil {
@@ -154,18 +148,11 @@ func (f *File) Validate() error {
 		}
 	}
 	if len(f.CacheMounts) > 0 {
-		project := f.CacheProject
-		if project == "" {
-			project = f.Name
-		}
-		if err := cachemount.Validate(project, f.CacheMounts); err != nil {
+		if err := cachemount.Validate(cmp.Or(f.CacheProject, f.Name), f.CacheMounts); err != nil {
 			return err
 		}
 	}
-	if err := driver.ValidateImageVolumes(f.ImageVolumes); err != nil {
-		return err
-	}
-	return nil
+	return driver.ValidateImageVolumes(f.ImageVolumes)
 }
 
 // ResolveDriver picks the concrete driver for "auto" or empty driver based on host capabilities.
@@ -190,55 +177,33 @@ func (f *File) ToDriverSpec(resolvedDriver string) (driver.Spec, error) {
 	if err := f.Validate(); err != nil {
 		return driver.Spec{}, err
 	}
-	pol := f.Policy
+	pol := f.Policy.Clone()
 	if len(f.PreviewPorts) > 0 {
 		if pol == nil {
 			pol = &policy.Policy{Version: 1, Network: "none"}
-		} else {
-			cp := *pol
-			pol = &cp
 		}
-		pol.AllowPreviewPorts = append([]int(nil), f.PreviewPorts...)
+		pol.AllowPreviewPorts = slices.Clone(f.PreviewPorts)
 	}
 	netMode := driver.NetNone
 	if pol != nil && pol.Network == "egress" {
 		netMode = driver.NetEgress
 	}
-	storageProfile := f.Storage
-	if storageProfile == "" {
-		storageProfile = "local"
-	}
 	project := f.CacheProject
 	if project == "" && len(f.CacheMounts) > 0 {
 		project = f.Name
 	}
-	spec := driver.Spec{
-		Driver:              resolvedDriver,
-		Mode:                driver.ModeSession,
-		Image:               f.Image,
-		Storage:             storageProfile,
-		Network:             netMode,
-		CPUs:                f.Resources.CPUs,
-		MemoryMiB:           f.Resources.MemoryMiB,
-		DiskGiB:             f.Resources.DiskGiB,
-		HardDiskQuota:       f.Resources.HardDiskQuota,
-		WorkingDir:          f.WorkingDir,
-		Env:                 append([]string(nil), f.Env...),
-		WritableRoot:        f.WritableRoot,
-		AllowPackageInstall: f.AllowPackageInstall,
-		Policy:              pol,
-		CacheProject:        project,
-		CacheMounts:         append([]cachemount.Mount(nil), f.CacheMounts...),
-		ImageVolumes:        append([]driver.ImageVolume(nil), f.ImageVolumes...),
-	}
-	return spec.WithDefaults(), nil
+	return (driver.Spec{
+		Driver: resolvedDriver, Mode: driver.ModeSession, Image: f.Image,
+		Storage: cmp.Or(f.Storage, "local"), Network: netMode,
+		CPUs: f.Resources.CPUs, MemoryMiB: f.Resources.MemoryMiB, DiskGiB: f.Resources.DiskGiB, HardDiskQuota: f.Resources.HardDiskQuota,
+		WorkingDir: f.WorkingDir, Env: slices.Clone(f.Env),
+		WritableRoot: f.WritableRoot, AllowPackageInstall: f.AllowPackageInstall, Policy: pol,
+		CacheProject: project, CacheMounts: slices.Clone(f.CacheMounts), ImageVolumes: slices.Clone(f.ImageVolumes),
+	}).WithDefaults(), nil
 }
 
 // ToTemplateJSON renders a cluster SandboxTemplate JSON object compatible with ServerConfig.Templates.
 func (f *File) ToTemplateJSON(version string) ([]byte, error) {
-	if version == "" {
-		version = "v1"
-	}
 	drv := f.Driver
 	if drv == "" || drv == "auto" {
 		drv = driver.MicroVM
@@ -247,92 +212,78 @@ func (f *File) ToTemplateJSON(version string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{
-		"name":            f.Name,
-		"version":         version,
-		"ttl_seconds":     f.TTLSeconds,
-		"snapshot_memory": f.SnapshotMemory,
-		"spec": map[string]any{
-			"kind":                  "session",
-			"driver":                spec.Driver,
-			"image":                 spec.Image,
-			"storage":               spec.Storage,
-			"network":               spec.Network,
-			"cpus":                  spec.CPUs,
-			"memory_mib":            spec.MemoryMiB,
-			"disk_gib":              spec.DiskGiB,
-			"hard_disk_quota":       spec.HardDiskQuota,
-			"working_dir":           spec.WorkingDir,
-			"writable_root":         spec.WritableRoot,
-			"allow_package_install": spec.AllowPackageInstall,
-			"cache_project":         spec.CacheProject,
-			"cache_mounts":          spec.CacheMounts,
-			"image_volumes":         spec.ImageVolumes,
-			"policy":                spec.Policy,
-		},
+	type tmplSpec struct {
+		Kind                string               `json:"kind"`
+		Driver              string               `json:"driver"`
+		Image               string               `json:"image"`
+		Storage             string               `json:"storage"`
+		Network             driver.NetworkPolicy `json:"network"`
+		CPUs                float64              `json:"cpus"`
+		MemoryMiB           int                  `json:"memory_mib"`
+		DiskGiB             int                  `json:"disk_gib"`
+		HardDiskQuota       bool                 `json:"hard_disk_quota"`
+		WorkingDir          string               `json:"working_dir"`
+		WritableRoot        bool                 `json:"writable_root"`
+		AllowPackageInstall bool                 `json:"allow_package_install"`
+		CacheProject        string               `json:"cache_project"`
+		CacheMounts         []cachemount.Mount   `json:"cache_mounts"`
+		ImageVolumes        []driver.ImageVolume `json:"image_volumes"`
+		Policy              *policy.Policy       `json:"policy"`
 	}
-	return json.MarshalIndent(out, "", "  ")
+	return json.MarshalIndent(struct {
+		Name           string   `json:"name"`
+		Version        string   `json:"version"`
+		TTLSeconds     int      `json:"ttl_seconds"`
+		SnapshotMemory bool     `json:"snapshot_memory"`
+		Spec           tmplSpec `json:"spec"`
+	}{
+		Name: f.Name, Version: cmp.Or(version, "v1"), TTLSeconds: f.TTLSeconds, SnapshotMemory: f.SnapshotMemory,
+		Spec: tmplSpec{
+			Kind: "session", Driver: spec.Driver, Image: spec.Image, Storage: spec.Storage, Network: spec.Network,
+			CPUs: spec.CPUs, MemoryMiB: spec.MemoryMiB, DiskGiB: spec.DiskGiB, HardDiskQuota: spec.HardDiskQuota,
+			WorkingDir: spec.WorkingDir, WritableRoot: spec.WritableRoot, AllowPackageInstall: spec.AllowPackageInstall,
+			CacheProject: spec.CacheProject, CacheMounts: spec.CacheMounts, ImageVolumes: spec.ImageVolumes, Policy: spec.Policy,
+		},
+	}, "", "  ")
+}
+
+func setJSONAnnotation(dst map[string]string, key string, v any) {
+	if raw, err := json.Marshal(v); err == nil {
+		dst[key] = string(raw)
+	}
 }
 
 // ToK8sTemplateYAML renders a Kubernetes agents.x-k8s.io SandboxTemplate manifest without k8s.io deps.
 func (f *File) ToK8sTemplateYAML(namespace, version string) ([]byte, error) {
-	if namespace == "" {
-		namespace = "default"
-	}
-	if version == "" {
-		version = "v1"
-	}
 	runtimeClass := "basalt-microvm"
 	if f.Driver == driver.Container {
 		runtimeClass = "basalt-container"
 	}
-	annotations := map[string]string{
-		"basalt.io/template-version": version,
-	}
+	annotations := map[string]string{"basalt.io/template-version": cmp.Or(version, "v1")}
 	if f.Policy != nil {
-		if raw, err := json.Marshal(f.Policy); err == nil {
-			annotations["basalt.io/policy"] = string(raw)
-		}
+		setJSONAnnotation(annotations, "basalt.io/policy", f.Policy)
 	}
 	if len(f.PreviewPorts) > 0 {
-		if raw, err := json.Marshal(f.PreviewPorts); err == nil {
-			annotations["basalt.io/preview-ports"] = string(raw)
-		}
+		setJSONAnnotation(annotations, "basalt.io/preview-ports", f.PreviewPorts)
 	}
 	if len(f.CacheMounts) > 0 {
-		if raw, err := json.Marshal(f.CacheMounts); err == nil {
-			annotations["basalt.io/cache-mounts"] = string(raw)
-		}
+		setJSONAnnotation(annotations, "basalt.io/cache-mounts", f.CacheMounts)
 	}
-	img := f.Image
-	if img == "" {
-		img = "alpine:latest"
-	}
-	doc := map[string]any{
+	return yaml.Marshal(map[string]any{
 		"apiVersion": "extensions.agents.x-k8s.io/v1alpha1",
 		"kind":       "SandboxTemplate",
-		"metadata": map[string]any{
-			"name":      f.Name,
-			"namespace": namespace,
-		},
+		"metadata":   map[string]any{"name": f.Name, "namespace": cmp.Or(namespace, "default")},
 		"spec": map[string]any{
 			"podTemplate": map[string]any{
-				"metadata": map[string]any{
-					"annotations": annotations,
-				},
+				"metadata": map[string]any{"annotations": annotations},
 				"spec": map[string]any{
 					"runtimeClassName":             runtimeClass,
 					"automountServiceAccountToken": false,
-					"containers": []map[string]any{
-						{
-							"name":       "sandbox",
-							"image":      img,
-							"workingDir": f.WorkingDir,
-						},
-					},
+					"containers": []map[string]any{{
+						"name": "sandbox", "image": cmp.Or(f.Image, "alpine:latest"), "workingDir": f.WorkingDir,
+					}},
 				},
 			},
 		},
-	}
-	return yaml.Marshal(doc)
+	})
 }

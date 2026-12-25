@@ -2,6 +2,7 @@ package microvm
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,8 +28,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The jail contains the VMM executable and /dev/kvm. /run on many Linux
-// systems is mounted noexec,nodev; keep only operator sockets under /run.
 const (
 	defaultJailBase  = "/var/lib/basalt-sandbox/jails"
 	kvmGetAPIVersion = 0xae00
@@ -62,7 +62,7 @@ func (t *tail) Write(p []byte) (int, error) {
 	defer t.mu.Unlock()
 	t.data = append(t.data, p...)
 	if len(t.data) > vmLogLimit {
-		t.data = append([]byte{}, t.data[len(t.data)-vmLogLimit:]...)
+		t.data = slices.Clone(t.data[len(t.data)-vmLogLimit:])
 	}
 	return len(p), nil
 }
@@ -74,29 +74,27 @@ func (t *tail) String() string {
 }
 
 type machine struct {
-	pager         *pageServer
-	snapshotAPI   bool
-	restore       *memoryCheckpoint
-	checkpointDir string
-	// Shared by the control listener and every tools listener for this machine.
+	pager          *pageServer
+	snapshotAPI    bool
+	restore        *memoryCheckpoint
+	checkpointDir  string
 	mutations      chan struct{}
-	cacheSeq       uint64           // protected by mutations
-	pendingDeletes []rpc.GuestCache // protected by mutations
-
-	requireSeal bool
-	ca          []byte
-	image       bool
-	writable    bool
-	install     bool
-	paths       VMPaths
-	jail        string
-	mounted     []string
-	proxy       *egress.Server
-	guest       *rpc.Client
-	cmd         *exec.Cmd
-	done        chan struct{}
-	waitErr     error
-	logs        tail
+	cacheSeq       uint64
+	pendingDeletes []rpc.GuestCache
+	requireSeal    bool
+	ca             []byte
+	image          bool
+	writable       bool
+	install        bool
+	paths          VMPaths
+	jail           string
+	mounted        []string
+	proxy          *egress.Server
+	guest          *rpc.Client
+	cmd            *exec.Cmd
+	done           chan struct{}
+	waitErr        error
+	logs           tail
 }
 
 func newMachine(id string, paths VMPaths) *machine {
@@ -128,8 +126,8 @@ func (m *machine) close() error {
 		m.proxy.Close()
 	}
 	var err error
-	for i := len(m.mounted) - 1; i >= 0; i-- {
-		err = errors.Join(err, unix.Unmount(m.mounted[i], 0))
+	for _, dest := range slices.Backward(m.mounted) {
+		err = errors.Join(err, unix.Unmount(dest, 0))
 	}
 	if err != nil {
 		return err
@@ -146,8 +144,7 @@ func guestDial(path string) rpc.Dial {
 		c.SetDeadline(time.Now().Add(2 * time.Second))
 		if _, err = fmt.Fprintf(c, "CONNECT %d\n", rpc.AgentPort); err == nil {
 			var line string
-			line, err = bufio.NewReader(io.LimitReader(c, 80)).ReadString('\n')
-			if err == nil && !strings.HasPrefix(line, "OK ") {
+			if line, err = bufio.NewReader(io.LimitReader(c, 80)).ReadString('\n'); err == nil && !strings.HasPrefix(line, "OK ") {
 				err = errors.New("guest port unavailable")
 			}
 		}
@@ -164,39 +161,30 @@ func (m *machine) prepare(c Config, s *Store, t Task) error {
 	if t.Arch != runtime.GOARCH {
 		return fmt.Errorf("task requires architecture %s", t.Arch)
 	}
-	hash, err := digest(c.Kernel)
-	if err != nil {
+	if hash, err := digest(c.Kernel); err != nil {
 		return err
-	}
-	if hash != t.KernelSHA {
+	} else if hash != t.KernelSHA {
 		return errors.New("guest kernel digest differs from task manifest")
 	}
-	if err = os.MkdirAll(filepath.Dir(m.jail), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(m.jail), 0700); err != nil {
 		return err
 	}
-	if err = os.Mkdir(m.jail, 0755); err != nil {
+	if err := os.Mkdir(m.jail, 0755); err != nil {
 		return err
 	}
-	if err = m.bind(c.Kernel, "kernel", true); err != nil {
-		return err
-	}
-	if err = m.bind(filepath.Join(s.task(t.ID), "root.ext4"), "root.ext4", false); err != nil {
+	if err := errors.Join(m.bind(c.Kernel, "kernel", true), m.bind(filepath.Join(s.task(t.ID), "root.ext4"), "root.ext4", false)); err != nil {
 		return err
 	}
 	drives := []map[string]any{{"drive_id": "rootfs", "path_on_host": "/root.ext4", "is_root_device": true, "is_read_only": false, "cache_type": "Writeback"}}
 	if t.ImageKey != "" {
 		m.image = true
-		if err = m.bind(filepath.Join(s.task(t.ID), "image.ext4"), "image.ext4", true); err != nil {
+		if err := m.bind(filepath.Join(s.task(t.ID), "image.ext4"), "image.ext4", true); err != nil {
 			return err
 		}
 		drives = append(drives, map[string]any{"drive_id": "workload", "path_on_host": "/image.ext4", "is_root_device": false, "is_read_only": true})
 	}
 	m.requireSeal = t.GuestInit || t.Spec != nil && t.Spec.WritableRoot
-	console := c.GuestConsole
-	if console == "" {
-		console = "ttyS0"
-	}
-	bootArgs := "console=" + console + " reboot=k panic=1 pci=off quiet random.trust_cpu=on"
+	bootArgs := "console=" + cmp.Or(c.GuestConsole, "ttyS0") + " reboot=k panic=1 pci=off quiet random.trust_cpu=on"
 	if runtime.GOARCH == "arm64" {
 		bootArgs = "keep_bootcon " + bootArgs
 	}
@@ -215,7 +203,7 @@ func (m *machine) prepare(c Config, s *Store, t Task) error {
 		}
 		cacheDisk := filepath.Join(m.jail, "cache.ext4")
 		if m.restore != nil {
-			if err := c.copyDisk(filepath.Join(m.checkpointDir, "cache.ext4"), cacheDisk, 0660); err != nil {
+			if err = c.copyDisk(filepath.Join(m.checkpointDir, "cache.ext4"), cacheDisk, 0660); err != nil {
 				return err
 			}
 		} else {
@@ -243,17 +231,15 @@ func (m *machine) prepare(c Config, s *Store, t Task) error {
 	if t.GuestInit {
 		bootArgs += " init=/usr/local/bin/basalt-guest"
 	}
-	egressEnabled := t.Spec != nil && t.Spec.Network == "egress"
-	if egressEnabled {
+	if t.Spec != nil && t.Spec.Network == "egress" {
 		bootArgs += " basalt.egress=1"
 	}
-	config := map[string]any{
+	data, err := json.Marshal(map[string]any{
 		"boot-source":    map[string]any{"kernel_image_path": "/kernel", "boot_args": bootArgs},
 		"machine-config": map[string]any{"vcpu_count": t.CPUs, "mem_size_mib": t.Memory},
 		"drives":         drives,
 		"vsock":          map[string]any{"guest_cid": 3, "uds_path": "/v.sock"},
-	}
-	data, err := json.Marshal(config)
+	})
 	if err != nil {
 		return err
 	}
@@ -261,8 +247,6 @@ func (m *machine) prepare(c Config, s *Store, t Task) error {
 	if err = os.WriteFile(configPath, data, 0600); err != nil {
 		return err
 	}
-	// An operator can use umask 077 for the credential catalog. Grant the
-	// unprivileged VMM read access to its own generated configuration explicitly.
 	if err = os.Chown(configPath, -1, vmmUID); err != nil {
 		return err
 	}
@@ -277,40 +261,34 @@ func (m *machine) prepare(c Config, s *Store, t Task) error {
 }
 
 func (m *machine) startProxy(c Config, t Task) error {
-	sock := filepath.Join(m.jail, "v.sock")
-	egressEnabled := t.Spec != nil && t.Spec.Network == "egress"
-	if !egressEnabled {
+	if t.Spec == nil || t.Spec.Network != "egress" {
 		return nil
 	}
-	l, err := netutil.PrivateListener(fmt.Sprintf("%s_%d", sock, rpc.ProxyPort), vmmUID)
+	l, err := netutil.PrivateListener(fmt.Sprintf("%s_%d", filepath.Join(m.jail, "v.sock"), rpc.ProxyPort), vmmUID)
 	if err != nil {
 		return err
 	}
-	policy := egress.Policy{Deny: c.Deny}
-	ca, err := policy.Configure(t.Spec.Policy, t.Spec.Tenant, t.Spec.Owner)
+	pol := egress.Policy{Deny: c.Deny}
+	ca, err := pol.Configure(t.Spec.Policy, t.Spec.Tenant, t.Spec.Owner)
 	if err != nil {
 		l.Close()
 		return err
 	}
 	m.ca = ca
 	for _, profile := range c.Profiles {
-		policy.Protected = append(policy.Protected, profile.ProtectedHosts...)
+		pol.Protected = append(pol.Protected, profile.ProtectedHosts...)
 		if p := profile.WorkspaceStorage; p != nil && p.Endpoint != "" {
-			u, _ := url.Parse(p.Endpoint) // LoadConfig validates the endpoint.
-			policy.Protected = append(policy.Protected, u.Hostname())
+			u, _ := url.Parse(p.Endpoint)
+			pol.Protected = append(pol.Protected, u.Hostname())
 		}
 	}
-	m.proxy = egress.NewServer(context.Background(), &policy)
+	m.proxy = egress.NewServer(context.Background(), &pol)
 	go m.proxy.Serve(l)
 	return nil
 }
 
 func (m *machine) launch(id string) error {
-	args := []string{
-		"--id", id, "--exec-file", m.paths.Firecracker,
-		"--uid", strconv.Itoa(vmmUID), "--gid", strconv.Itoa(vmmUID),
-		"--chroot-base-dir", m.paths.JailBase, "--cgroup-version", "2",
-		"--"}
+	args := []string{"--id", id, "--exec-file", m.paths.Firecracker, "--uid", strconv.Itoa(vmmUID), "--gid", strconv.Itoa(vmmUID), "--chroot-base-dir", m.paths.JailBase, "--cgroup-version", "2", "--"}
 	if m.snapshotAPI {
 		args = append(args, "--api-sock", "/api.sock")
 	} else {
@@ -320,9 +298,7 @@ func (m *machine) launch(id string) error {
 		args = append(args, "--config-file", "/vm.json")
 	}
 	cmd := exec.Command(m.paths.Jailer, args...)
-	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
-	cmd.Stdout = &m.logs
-	cmd.Stderr = &m.logs
+	cmd.Env, cmd.Stdout, cmd.Stderr = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}, &m.logs, &m.logs
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	if err := cmd.Start(); err != nil {
 		return err
@@ -333,9 +309,8 @@ func (m *machine) launch(id string) error {
 }
 
 func (m *machine) boot() error {
-	timeout := time.NewTimer(120 * time.Second)
+	timeout, tick := time.NewTimer(120*time.Second), time.NewTicker(200*time.Millisecond)
 	defer timeout.Stop()
-	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
@@ -347,10 +322,13 @@ func (m *machine) boot() error {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			res, err := m.guest.Call(ctx, rpc.Request{Op: rpc.OpHealth})
 			cancel()
-			if err == nil && m.requireSeal && string(res.Data) != rpc.Sealed {
+			if err != nil {
+				continue
+			}
+			if m.requireSeal && string(res.Data) != rpc.Sealed {
 				return errors.New("guest template must support sealed shutdown; rebuild the trusted boot disk")
 			}
-			if err == nil && m.writable {
+			if m.writable {
 				want := "ready:oci:rw"
 				if m.install {
 					want += ":install"
@@ -360,10 +338,10 @@ func (m *machine) boot() error {
 				}
 				return nil
 			}
-			if err == nil && m.image && res.Stdout == "ready" {
+			if m.image && res.Stdout == "ready" {
 				return errors.New("OCI workloads require the image-capable guest agent in the trusted boot template")
 			}
-			if err == nil && ((!m.image && res.Stdout == "ready") || (m.image && res.Stdout == "ready:oci")) {
+			if !m.image && res.Stdout == "ready" || m.image && res.Stdout == "ready:oci" {
 				return nil
 			}
 		}

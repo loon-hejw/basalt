@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,14 +25,44 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestLocalCachedExecSerializesWrites(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+func testGuest(t *testing.T, handler rpc.Handler, cache http.Handler) *rpc.Client {
+	t.Helper()
+	l := check(net.Listen("tcp", "127.0.0.1:0"))(t)
+	srv := rpc.NewServer(handler, nil)
+	if cache != nil {
+		srv.Handler = rpc.WithGuestCacheRoutes(srv.Handler, cache)
 	}
-	digest := make(chan struct{})
-	calls := make(chan string, 2)
-	guest := rpc.Serve(l, func(ctx context.Context, r rpc.Request) (rpc.Result, error) {
+	go srv.Serve(l)
+	t.Cleanup(func() { srv.Close() })
+	return rpc.NewClient(func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", l.Addr().String())
+	})
+}
+
+func waitChan[T any](t *testing.T, ctx context.Context, ch <-chan T, msg string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-ctx.Done():
+		t.Fatalf("%s: %v", msg, ctx.Err())
+		var zero T
+		return zero
+	}
+}
+
+func makeTestTask(t *testing.T, store *Store, key string, task Task) string {
+	t.Helper()
+	dir := store.task(key)
+	must(t, os.Mkdir(dir, 0700))
+	must(t, os.WriteFile(filepath.Join(dir, "writer.lock"), nil, 0600))
+	must(t, save(dir, task))
+	return dir
+}
+
+func TestLocalCachedExecSerializesWrites(t *testing.T) {
+	digest, calls := make(chan struct{}), make(chan string, 2)
+	guest := testGuest(t, func(ctx context.Context, r rpc.Request) (rpc.Result, error) {
 		if r.Op == rpc.OpCacheDigest {
 			close(digest)
 			<-ctx.Done()
@@ -38,29 +71,19 @@ func TestLocalCachedExecSerializesWrites(t *testing.T) {
 		calls <- r.Op
 		return rpc.Result{}, nil
 	}, nil)
-	defer guest.Close()
-	s := supervisor{task: Task{Spec: &driver.Spec{CacheProject: "project", CacheMounts: []cachemount.Mount{{Tool: "pip", Mode: "locked", Lockfile: "lock"}}}}}
-	s.machine = &machine{install: true, mutations: make(chan struct{}, 1), guest: rpc.NewClient(func(ctx context.Context) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "tcp", l.Addr().String())
-	})}
+	s := supervisor{
+		task:    Task{Spec: &driver.Spec{CacheProject: "project", CacheMounts: []cachemount.Mount{{Tool: "pip", Mode: "locked", Lockfile: "lock"}}}},
+		machine: &machine{install: true, mutations: make(chan struct{}, 1), guest: guest},
+	}
 	handle := s.toolHandler(nil, true)
 	ctx, stop := context.WithTimeout(t.Context(), 3*time.Second)
 	defer stop()
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
-	execDone := make(chan error, 1)
+	execDone, installDone, writeDone := make(chan error, 1), make(chan error, 1), make(chan error, 1)
 	go func() { _, err := handle(run, rpc.Request{Op: rpc.OpExec, Args: []string{"true"}}); execDone <- err }()
-	select {
-	case <-digest:
-	case <-ctx.Done():
-		t.Fatal("cached execution did not reach the guest")
-	}
-	installDone := make(chan error, 1)
-	go func() {
-		_, err := s.machine.installPackages(ctx, rpc.Request{Op: rpc.OpInstall, Args: []string{"make"}})
-		installDone <- err
-	}()
-	writeDone := make(chan error, 1)
+	waitChan(t, ctx, digest, "cached execution did not reach the guest")
+	go func() { _, err := s.machine.installPackages(ctx, rpc.Request{Op: rpc.OpInstall, Args: []string{"make"}}); installDone <- err }()
 	go func() { _, err := handle(ctx, rpc.Request{Op: rpc.OpWrite, Path: "lock"}); writeDone <- err }()
 	select {
 	case op := <-calls:
@@ -71,25 +94,17 @@ func TestLocalCachedExecSerializesWrites(t *testing.T) {
 	if err := <-execDone; !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if err := <-writeDone; err != nil {
-		t.Fatal(err)
-	}
-	if err := <-installDone; err != nil {
-		t.Fatal(err)
-	}
+	must(t, <-writeDone)
+	must(t, <-installDone)
 	if len(calls) != 2 {
 		t.Fatal("queued write or install did not reach the guest")
 	}
 }
 
 func TestGuestCacheCleanupRetriesOnlyFailedMounts(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	arrived := make(chan string, 3)
-	resume := make(chan struct{})
-	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	l := check(net.Listen("tcp", "127.0.0.1:0"))(t)
+	arrived, resume := make(chan string, 3), make(chan struct{})
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get(rpc.GuestCacheSeqHeader); got != "7" {
 			t.Errorf("DELETE sequence %q, want 7", got)
 		}
@@ -98,8 +113,7 @@ func TestGuestCacheCleanupRetriesOnlyFailedMounts(t *testing.T) {
 		if strings.HasSuffix(r.URL.Path, "/npm") {
 			http.Error(w, "still draining", http.StatusConflict)
 		}
-	})
-	srv := &http.Server{Handler: mux}
+	})}
 	go srv.Serve(l)
 	defer srv.Close()
 	m := &machine{guest: rpc.NewClient(func(ctx context.Context) (net.Conn, error) {
@@ -123,18 +137,14 @@ func TestGuestCacheCleanupRetriesOnlyFailedMounts(t *testing.T) {
 		t.Fatalf("cleanup: %v, pending %+v", err, m.pendingDeletes)
 	}
 	s := supervisor{machine: m, task: Task{Spec: &driver.Spec{CacheMounts: []cachemount.Mount{{Tool: "pip"}}}}}
-	_, err = s.withCaches(ctx, func(context.Context) (rpc.Result, error) {
-		t.Fatal("execution crossed outstanding cleanup")
-		return rpc.Result{}, nil
-	})
+	_, err := s.withCaches(ctx, func(context.Context) (rpc.Result, error) { t.Fatal("execution crossed outstanding cleanup"); return rpc.Result{}, nil })
 	if err == nil || !strings.Contains(err.Error(), "previous guest cache checkout") || <-arrived != "npm" {
 		t.Fatal(err)
 	}
 }
 
 func TestStopRequestsShareRetirementResult(t *testing.T) {
-	stops := make(chan chan error)
-	closing := make(chan struct{})
+	stops, closing := make(chan chan error), make(chan struct{})
 	stop := stopHandler(stops, closing)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
@@ -142,12 +152,7 @@ func TestStopRequestsShareRetirementResult(t *testing.T) {
 	for range 2 {
 		go func() { _, err := stop(ctx, rpc.Request{Op: rpc.OpStop}); done <- err }()
 	}
-	var reply chan error
-	select {
-	case reply = <-stops:
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
+	reply := waitChan(t, ctx, stops, "stop not delivered")
 	close(closing)
 	outcome := errors.New("retirement failed")
 	reply <- outcome
@@ -159,12 +164,8 @@ func TestStopRequestsShareRetirementResult(t *testing.T) {
 }
 
 func TestToolDrainCancelsOnlyAfterDeadline(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tools := new(toolServer)
-	entered, exited := make(chan struct{}), make(chan struct{})
+	l := check(net.Listen("tcp", "127.0.0.1:0"))(t)
+	tools, entered, exited, complete := new(toolServer), make(chan struct{}), make(chan struct{}), make(chan struct{})
 	tools.server = rpc.Serve(l, tools.handler(func(ctx context.Context, r rpc.Request) (rpc.Result, error) {
 		close(entered)
 		defer close(exited)
@@ -175,13 +176,10 @@ func TestToolDrainCancelsOnlyAfterDeadline(t *testing.T) {
 	client := rpc.NewClient(func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", l.Addr().String())
 	})
-	complete := make(chan struct{})
 	go func() { defer close(complete); client.Call(t.Context(), rpc.Request{Op: rpc.OpHealth}) }()
-	select {
-	case <-entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("tool did not start")
-	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	waitChan(t, ctx, entered, "tool did not start")
 	if err := tools.drain(20 * time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("drain: %v", err)
 	}
@@ -202,15 +200,10 @@ func TestStopReapsMachineBeforeWaitingForCacheDelete(t *testing.T) {
 	defer cancel()
 	m := newMachine("test", VMPaths{})
 	m.cmd = exec.Command("sleep", "60")
-	if err := m.cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+	must(t, m.cmd.Start())
 	go func() { m.waitErr = m.cmd.Wait(); close(m.done) }()
 	deleting := make(chan struct{})
-	guest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		close(deleting)
-		<-r.Context().Done()
-	}))
+	guest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { close(deleting); <-r.Context().Done() }))
 	defer guest.Close()
 	defer m.kill()
 	m.guest = rpc.NewClient(func(ctx context.Context) (net.Conn, error) {
@@ -222,34 +215,19 @@ func TestStopReapsMachineBeforeWaitingForCacheDelete(t *testing.T) {
 		defer tools.active.Done()
 		_ = m.deleteGuestCaches(context.Background(), []rpc.GuestCache{{Lease: "123456789abcdef012345678", Tool: "pip", Seq: 1}})
 	}()
-	select {
-	case <-deleting:
-	case <-ctx.Done():
-		t.Fatal("cache cleanup did not start")
-	}
+	waitChan(t, ctx, deleting, "cache cleanup did not start")
 	reader, ready, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer reader.Close()
 	store := &Store{path: t.TempDir()}
 	s := &supervisor{machine: m, local: t.TempDir(), ready: ready}
-	const id = "123456789abcdef012345678"
-	dir := store.task(id)
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := save(dir, Task{ID: id, State: taskstate.Stopped}); err != nil {
-		t.Fatal(err)
-	}
-	lock, err := os.Create(filepath.Join(dir, "writer.lock"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	const key = "123456789abcdef012345678"
+	dir := makeTestTask(t, store, key, Task{ID: key, State: taskstate.Stopped})
+	lock := check(os.OpenFile(filepath.Join(dir, "writer.lock"), os.O_RDWR, 0))(t)
 	defer lock.Close()
 	served := make(chan error, 1)
 	go func() {
-		err := s.withWriter(store, id, func() error { return s.serveTools(tools, 25*time.Millisecond) })
+		err := s.withWriter(store, key, func() error { return s.serveTools(tools, 25*time.Millisecond) })
 		if s.reply != nil {
 			s.reply <- err
 		}
@@ -264,8 +242,7 @@ func TestStopReapsMachineBeforeWaitingForCacheDelete(t *testing.T) {
 	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, unix.EWOULDBLOCK) {
 		t.Fatalf("expected writer lock during service, got %v", err)
 	}
-	_, err = rpc.Local(filepath.Join(s.local, "control.sock")).Call(ctx, rpc.Request{Op: rpc.OpStop})
-	if err == nil || !strings.Contains(err.Error(), "drain tools") {
+	if _, err = rpc.Local(filepath.Join(s.local, "control.sock")).Call(ctx, rpc.Request{Op: rpc.OpStop}); err == nil || !strings.Contains(err.Error(), "drain tools") {
 		t.Fatalf("stop returned %v", err)
 	}
 	if err := <-served; !errors.Is(err, context.DeadlineExceeded) {
@@ -283,36 +260,19 @@ func TestStopReapsMachineBeforeWaitingForCacheDelete(t *testing.T) {
 }
 
 func TestWarmBindingListenerFailureRetiresPreparedWorkspace(t *testing.T) {
-	const id = "123456789abcdef012345678"
+	const key = "123456789abcdef012345678"
 	store := &Store{path: t.TempDir()}
-	var err error
-	store.dir, err = os.Open(store.path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store.dir = check(os.Open(store.path))(t)
 	defer store.Close()
-	dir := store.task(id)
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	lease, err := os.Create(filepath.Join(dir, "writer.lock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lease.Close()
-	target := driver.Spec{ID: id, Tenant: "tenant-a", Owner: "owner", Workspace: &workspace.Ref{Tenant: "tenant-a", Owner: "owner", Name: "project"}}
+	target := driver.Spec{ID: key, Tenant: "tenant-a", Owner: "owner", Workspace: &workspace.Ref{Tenant: "tenant-a", Owner: "owner", Name: "project"}}
 	source := target.WarmSource()
-	s := supervisor{store: store, local: t.TempDir(), task: Task{ID: id, Spec: &source, State: "running", ClusterManaged: true}}
-	if err = save(dir, s.task); err != nil {
-		t.Fatal(err)
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := supervisor{store: store, local: t.TempDir(), task: Task{ID: key, Spec: &source, State: "running", ClusterManaged: true}}
+	dir := makeTestTask(t, store, key, s.task)
+	lease := check(os.OpenFile(filepath.Join(dir, "writer.lock"), os.O_RDWR, 0))(t)
+	defer lease.Close()
 	prepared := make(chan struct{}, 1)
-	guest := rpc.Serve(listener, func(_ context.Context, r rpc.Request) (rpc.Result, error) {
-		task, err := store.load(id)
+	s.machine = &machine{guest: testGuest(t, func(_ context.Context, r rpc.Request) (rpc.Result, error) {
+		task, err := store.load(key)
 		if err != nil {
 			return rpc.Result{}, err
 		}
@@ -321,17 +281,10 @@ func TestWarmBindingListenerFailureRetiresPreparedWorkspace(t *testing.T) {
 		}
 		prepared <- struct{}{}
 		return rpc.Result{Stdout: "ready"}, nil
-	}, nil)
-	defer guest.Close()
-	s.machine = &machine{guest: rpc.NewClient(func(ctx context.Context) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
-	})}
-	if err := os.Mkdir(filepath.Join(s.local, "tools.sock"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	}, nil)}
+	must(t, os.Mkdir(filepath.Join(s.local, "tools.sock"), 0700))
 	old := &toolServer{server: &http.Server{}}
-	fresh, err := s.bindTools(bindingRequest{ctx: t.Context(), spec: target}, old, nil)
-	if err == nil || fresh != nil || !old.closed {
+	if fresh, err := s.bindTools(bindingRequest{ctx: t.Context(), spec: target}, old, nil); err == nil || fresh != nil || !old.closed {
 		t.Fatalf("listener failure left claim available: %v", err)
 	}
 	select {
@@ -339,14 +292,9 @@ func TestWarmBindingListenerFailureRetiresPreparedWorkspace(t *testing.T) {
 	default:
 		t.Fatal("guest workspace was never prepared")
 	}
-	branch, err := branchLock(t.Context(), dir, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.retire(t.Context(), id, lease, branch); err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range []string{dir, filepath.Join(store.path, ".removed-"+id)} {
+	branch := check(branchLock(t.Context(), dir, false))(t)
+	must(t, store.retire(t.Context(), key, lease, branch))
+	for _, p := range []string{dir, filepath.Join(store.path, ".removed-"+key)} {
 		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("retired task still present: %v", err)
 		}
@@ -358,42 +306,25 @@ func TestInterruptedWarmImportClosesPreparation(t *testing.T) {
 		t.Run(cause, func(t *testing.T) {
 			const key = "123456789abcdef012345678"
 			st := &Store{path: t.TempDir()}
-			if err := os.Mkdir(st.task(key), 0700); err != nil {
-				t.Fatal(err)
-			}
+			must(t, os.Mkdir(st.task(key), 0700))
 			target := driver.Spec{ID: key, Tenant: "tenant", Owner: "owner", Workspace: &workspace.Ref{Tenant: "tenant", Owner: "owner", Name: "project"}}
 			source := target.WarmSource()
-			entered, left := make(chan struct{}), make(chan struct{})
-			l, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			srv := rpc.Serve(l, func(ctx context.Context, r rpc.Request) (rpc.Result, error) {
+			entered, left, exited := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			guest := testGuest(t, func(ctx context.Context, r rpc.Request) (rpc.Result, error) {
 				close(entered)
 				<-ctx.Done()
 				close(left)
 				return rpc.Result{}, ctx.Err()
 			}, nil)
-			defer srv.Close()
-			exited := make(chan struct{})
-			m := &machine{done: exited, guest: rpc.NewClient(func(ctx context.Context) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "tcp", l.Addr().String())
-			})}
-			s := &supervisor{store: st, task: Task{ID: key, Spec: &source, ClusterManaged: true}, machine: m}
+			s := &supervisor{store: st, task: Task{ID: key, Spec: &source, ClusterManaged: true}, machine: &machine{done: exited, guest: guest}}
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
-			done := make(chan error, 1)
-			stops := make(chan chan error, 1)
-			reply := make(chan error, 1)
+			done, stops, reply := make(chan error, 1), make(chan chan error, 1), make(chan error, 1)
 			go func() {
 				_, e := s.bindTools(bindingRequest{ctx: ctx, spec: target}, &toolServer{server: &http.Server{}}, stops)
 				done <- e
 			}()
-			select {
-			case <-entered:
-			case <-ctx.Done():
-				t.Fatal("import never started")
-			}
+			waitChan(t, ctx, entered, "import never started")
 			switch cause {
 			case "stop":
 				stops <- reply
@@ -402,26 +333,188 @@ func TestInterruptedWarmImportClosesPreparation(t *testing.T) {
 			case "cancel":
 				cancel()
 			}
-			select {
-			case err := <-done:
-				if err == nil {
-					t.Fatal("interrupted import succeeded")
-				}
-			case <-time.After(2 * time.Second):
-				t.Fatal("import did not stop")
+			waitCtx, waitCancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer waitCancel()
+			if waitChan(t, waitCtx, done, "import did not stop") == nil {
+				t.Fatal("interrupted import succeeded")
 			}
-			select {
-			case <-left:
-			case <-time.After(2 * time.Second):
-				t.Fatal("guest import still active")
-			}
+			waitChan(t, waitCtx, left, "guest import still active")
 			if (s.reply == reply) != (cause == "stop") {
 				t.Fatal("stop response ownership")
 			}
-			disk, err := st.load(key)
-			if err != nil || !disk.Binding || disk.Spec.Tenant != target.Tenant {
+			if disk, err := st.load(key); err != nil || !disk.Binding || disk.Spec.Tenant != target.Tenant {
 				t.Fatal("interrupted assignment was reusable", err)
 			}
+		})
+	}
+}
+
+func TestCompletedCachedExecSurvivesLostDelete(t *testing.T) {
+	if os.Getenv("BASALT_TEST_CACHE_MOUNT") != "1" {
+		t.Skip("requires a disposable Linux scratch mount")
+	}
+	t.Setenv("BASALT_CACHE_ENTRY_BYTES", "8388608")
+	var deletes, executions atomic.Int32
+	transfers, deleting, release, installed := make(chan string, 8), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	guest := testGuest(t, func(_ context.Context, r rpc.Request) (rpc.Result, error) {
+		switch r.Op {
+		case rpc.OpCacheDigest:
+			return rpc.Result{Data: []byte(strings.Repeat("0", 64))}, nil
+		case rpc.OpExec:
+			executions.Add(1)
+			return rpc.Result{Stdout: "completed"}, nil
+		case rpc.OpInstall:
+			close(installed)
+			return rpc.Result{}, nil
+		}
+		return rpc.Result{}, fmt.Errorf("unexpected operation %s", r.Op)
+	}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		transfers <- r.Method + " " + r.Header.Get(rpc.GuestCacheSeqHeader)
+		switch r.Method {
+		case http.MethodPut:
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				t.Error(err)
+			}
+		case http.MethodDelete:
+			if deletes.Add(1) == 1 {
+				close(deleting)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+				http.Error(w, "lost receipt", http.StatusServiceUnavailable)
+				return
+			}
+		default:
+			t.Errorf("unexpected transfer %s", r.Method)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	m := newMachine("test", VMPaths{})
+	m.guest, m.install = guest, true
+	s := supervisor{machine: m, config: Config{CacheRoot: t.TempDir()}, task: Task{Disk: 1, Spec: &driver.Spec{CacheProject: "local", CacheMounts: []cachemount.Mount{{Tool: "pip", Mode: "readonly", Lockfile: "lock"}}}}}
+	execute := s.toolHandler(nil, true)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	request := rpc.Request{Op: rpc.OpExec, Args: []string{"true"}}
+	finished, installDone := make(chan error, 1), make(chan error, 1)
+	go func() {
+		res, err := execute(ctx, request)
+		if err == nil && (res.ExitCode != 0 || res.Stdout != "completed") {
+			err = fmt.Errorf("lost execution result: %+v", res)
+		}
+		finished <- err
+	}()
+	select {
+	case <-deleting:
+	case err := <-finished:
+		t.Fatalf("exec finished before cleanup: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	go func() { _, err := m.installPackages(ctx, rpc.Request{Op: rpc.OpInstall, Args: []string{"make"}}); installDone <- err }()
+	select {
+	case <-installed:
+		t.Error("install overtook DELETE")
+	case <-time.After(40 * time.Millisecond):
+	}
+	close(release)
+	must(t, <-finished)
+	must(t, <-installDone)
+	if len(m.pendingDeletes) != 1 || executions.Load() != 1 {
+		t.Fatal("lost pending cleanup or replayed command")
+	}
+	check(execute(ctx, request))(t)
+	if len(m.pendingDeletes) != 0 || deletes.Load() != 3 || executions.Load() != 2 {
+		t.Fatal("next checkout did not retire the previous lease")
+	}
+	close(transfers)
+	var got []string
+	for tr := range transfers {
+		got = append(got, tr)
+	}
+	if strings.Join(got, ", ") != "PUT 1, DELETE 1, DELETE 1, PUT 2, DELETE 2" {
+		t.Fatalf("checkout and retry sequences: %v", got)
+	}
+}
+
+func TestBackgroundCacheSurvivesDetachAndDrains(t *testing.T) {
+	if os.Getenv("BASALT_TEST_CACHE_MOUNT") != "1" {
+		t.Skip("requires a disposable Linux scratch mount")
+	}
+	t.Setenv("BASALT_CACHE_ENTRY_BYTES", "8388608")
+	for _, cancelProcess := range []bool{false, true} {
+		name := "signal"
+		if cancelProcess {
+			name = "stop"
+		}
+		t.Run(name, func(t *testing.T) {
+			key := strings.Repeat("a", 24)
+			var exited atomic.Bool
+			var deleted atomic.Int32
+			guest := testGuest(t, func(ctx context.Context, r rpc.Request) (rpc.Result, error) {
+				info := rpc.ProcessInfo{ID: key, State: "running"}
+				if exited.Load() {
+					v := 143
+					info.State, info.ExitCode = "exited", &v
+				}
+				var value any
+				switch r.Op {
+				case rpc.OpCacheDigest:
+					return rpc.Result{Data: []byte(strings.Repeat("0", 64))}, nil
+				case rpc.OpProcessStart:
+					if len(rpc.GuestCaches(ctx)) != 1 {
+						return rpc.Result{}, fmt.Errorf("missing guest cache")
+					}
+					value = info
+				case rpc.OpProcessSignal:
+					exited.Store(true)
+					value = info
+				case rpc.OpProcessList:
+					value = []rpc.ProcessInfo{info}
+				default:
+					return rpc.Result{}, rpc.ErrUnknownTool
+				}
+				data, err := json.Marshal(value)
+				return rpc.Result{Data: data}, err
+			}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					deleted.Add(1)
+				} else if r.Method == http.MethodPut {
+					_, _ = io.Copy(io.Discard, r.Body)
+				} else {
+					t.Errorf("unexpected transfer: %s", r.Method)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			m := newMachine(key, VMPaths{})
+			m.guest = guest
+			s := supervisor{machine: m, config: Config{CacheRoot: t.TempDir()}, task: Task{Disk: 1, Spec: &driver.Spec{CacheProject: "test", CacheMounts: []cachemount.Mount{{Tool: "pip", Mode: "readonly", Lockfile: "lock"}}}}}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			lifetime, retire := context.WithCancel(ctx)
+			defer retire()
+			tools := &toolServer{cancel: retire, completions: make(map[string]*cacheCompletion)}
+			client, disconnect := context.WithCancel(ctx)
+			check(s.startCachedProcess(client, lifetime, tools, rpc.Request{Op: rpc.OpProcessStart, Args: []string{"sleeper"}}))(t)
+			disconnect()
+			if deleted.Load() != 0 {
+				t.Fatal("detaching released the checkout")
+			}
+			if cancelProcess {
+				tools.stopAccepting()
+			} else {
+				check(s.toolHandler(nil, true)(ctx, rpc.Request{Op: rpc.OpProcessSignal, ProcessID: key, Signal: "TERM"}))(t)
+			}
+			finished := make(chan struct{})
+			go func() { tools.active.Wait(); close(finished) }()
+			waitChan(t, ctx, finished, "checkout never drained")
+			if !exited.Load() || deleted.Load() != 1 {
+				t.Fatal("cleanup:", exited.Load(), deleted.Load())
+			}
+			must(t, m.lockMutation(ctx))
+			m.unlockMutation()
 		})
 	}
 }

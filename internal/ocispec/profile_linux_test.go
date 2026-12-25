@@ -21,7 +21,7 @@ func TestValidateExecArgsRejectsBypass(t *testing.T) {
 		{"--apparmor=unconfined", "cid", "/bin/sh"},
 	}
 	for _, args := range rejected {
-		if err := validateExecArgs(args); err == nil {
+		if _, _, _, err := ParseExecArgs(args); err == nil {
 			t.Fatalf("expected error for exec args %v", args)
 		}
 	}
@@ -30,7 +30,7 @@ func TestValidateExecArgsRejectsBypass(t *testing.T) {
 		{"-u", "1000:1000", "--", "cid", "/bin/sh", "-c", "echo -p"},
 	}
 	for _, args := range allowed {
-		if err := validateExecArgs(args); err != nil {
+		if _, _, _, err := ParseExecArgs(args); err != nil {
 			t.Fatalf("unexpected error for exec args %v: %v", args, err)
 		}
 	}

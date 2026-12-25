@@ -18,43 +18,46 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func Init() error {
+func initPreamble(errMsg string) (Config, error) {
 	runtime.LockOSThread()
-	if os.Getpid() != 1 || os.Geteuid() != 1000 {
-		return errors.New("sandbox init requires a private PID and user namespace")
-	}
 	var c Config
-	if err := json.Unmarshal([]byte(os.Getenv("BASALT_SANDBOX_INIT")), &c); err != nil {
+	if os.Getpid() != 1 || os.Geteuid() != 1000 {
+		return c, errors.New(errMsg)
+	}
+	return c, json.Unmarshal([]byte(os.Getenv("BASALT_SANDBOX_INIT")), &c)
+}
+
+func Init() error {
+	c, err := initPreamble("sandbox init requires a private PID and user namespace")
+	if err != nil {
 		return err
 	}
-	if err := safefs.WorkspaceTarget(c.WorkspaceTarget); err != nil {
+	if err = safefs.WorkspaceTarget(c.WorkspaceTarget); err != nil {
 		return err
 	}
-	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+	if err = unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
 		return fmt.Errorf("private mounts: %w", err)
 	}
-	if err := unix.Sethostname([]byte("sandbox")); err != nil {
+	if err = unix.Sethostname([]byte("sandbox")); err != nil {
 		return err
 	}
-	if err := loopback(); err != nil {
+	if err = loopback(); err != nil {
 		return fmt.Errorf("enable private loopback: %w", err)
 	}
 	var helper *os.File
 	if c.Resident {
-		var err error
-		helper, err = openProcessHelper()
-		if err != nil {
+		if helper, err = openProcessHelper(); err != nil {
 			return err
 		}
 		defer helper.Close()
 	}
-	if err := c.rootfs(); err != nil {
+	if err = c.rootfs(); err != nil {
 		return fmt.Errorf("prepare sandbox root: %w", err)
 	}
 	if c.Resident {
 		return serveProcesses(c, helper)
 	}
-	if err := c.maskWorkload(); err != nil {
+	if err = c.maskWorkload(); err != nil {
 		return err
 	}
 	return enterWorkload(c)
@@ -64,18 +67,14 @@ func (c Config) maskWorkload() error {
 	if err := policy.MaskProc(); err != nil {
 		return err
 	}
-	var cachePaths []string
-	for _, e := range c.CacheMounts {
-		cachePaths = append(cachePaths, e.Target())
+	cachePaths := make([]string, len(c.CacheMounts))
+	for i, e := range c.CacheMounts {
+		cachePaths[i] = e.Target()
 	}
-	masks := policy.Policy{DenyRead: c.DenyRead}
-	if err := masks.ValidateMasks(c.WritableLayer != "", c.WorkspaceTarget, cachePaths); err != nil {
+	if err := (&policy.Policy{DenyRead: c.DenyRead}).ValidateMasks(c.WritableLayer != "", c.WorkspaceTarget, cachePaths); err != nil {
 		return err
 	}
-	if err := policy.MaskReadPaths(c.DenyRead, c.WorkspaceTarget); err != nil {
-		return err
-	}
-	return nil
+	return policy.MaskReadPaths(c.DenyRead, c.WorkspaceTarget)
 }
 
 func enterWorkload(c Config) error {
@@ -110,8 +109,7 @@ func enterWorkload(c Config) error {
 	var ready *os.File
 	if c.ProcessHandle {
 		var err error
-		ready, err = procman.InitReadyFile()
-		if err != nil {
+		if ready, err = procman.InitReadyFile(); err != nil {
 			return err
 		}
 		defer ready.Close()
@@ -127,8 +125,7 @@ func enterWorkload(c Config) error {
 		}
 	}
 	if c.ProxySocket != "" && !c.Resident {
-		args := []string{"/run/basalt-proxy"}
-		c.Args = append(args, c.Args...)
+		c.Args = append([]string{"/run/basalt-proxy"}, c.Args...)
 	}
 	if len(c.Args) == 0 {
 		return errors.New("empty sandbox command")
@@ -168,30 +165,27 @@ func (c Config) rootfs() error {
 	if err := os.Mkdir(root, 0755); err != nil {
 		return err
 	}
-	if c.PreparedRoot != "" {
+	switch {
+	case c.PreparedRoot != "":
 		if err := unix.Mount(c.PreparedRoot, root, "", unix.MS_BIND, ""); err != nil {
 			return err
 		}
-	} else if c.ImageRoot != "" {
+	case c.ImageRoot != "":
 		layer := c.WritableLayer
 		if layer == "" {
 			layer = c.Scratch
-			for _, name := range []string{"upper", "work"} {
-				if err := os.Mkdir(filepath.Join(c.Scratch, name), 0700); err != nil {
-					return err
-				}
+			if err := errors.Join(os.Mkdir(filepath.Join(c.Scratch, "upper"), 0700), os.Mkdir(filepath.Join(c.Scratch, "work"), 0700)); err != nil {
+				return err
 			}
 		}
-		var err error
-		if len(c.ImageLayers) != 0 {
-			err = image.MountLowers(c.ImageLayers, filepath.Join(layer, "upper"), filepath.Join(layer, "work"), root, nil, true)
-		} else {
-			err = mountOverlay(c.ImageRoot, layer, root)
+		lowers := c.ImageLayers
+		if len(lowers) == 0 {
+			lowers = []string{c.ImageRoot}
 		}
-		if err != nil {
+		if err := image.MountLowers(lowers, filepath.Join(layer, "upper"), filepath.Join(layer, "work"), root, nil, true); err != nil {
 			return err
 		}
-	} else {
+	default:
 		if err := unix.Mount("tmpfs", root, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode=0755"); err != nil {
 			return err
 		}
@@ -223,8 +217,8 @@ func (c Config) rootfs() error {
 			return err
 		}
 	}
-	for _, name := range []string{"null", "zero", "full", "random", "urandom", "tty"} {
-		if err := bind(root, "/dev/"+name, "/dev/"+name, false); err != nil {
+	for _, node := range safefs.StandardDevNodes {
+		if err := bind(root, node.Path, node.Path, false); err != nil {
 			return err
 		}
 	}
@@ -236,10 +230,7 @@ func (c Config) rootfs() error {
 		if err != nil {
 			return err
 		}
-		if err = unix.Mount("devpts", pts, "devpts", unix.MS_NOSUID|unix.MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620,gid=1000"); err != nil {
-			return err
-		}
-		if err = os.Symlink("pts/ptmx", filepath.Join(root, "dev/ptmx")); err != nil {
+		if err = errors.Join(unix.Mount("devpts", pts, "devpts", unix.MS_NOSUID|unix.MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620,gid=1000"), os.Symlink("pts/ptmx", filepath.Join(root, "dev/ptmx"))); err != nil {
 			return err
 		}
 		for _, m := range c.ProcessCaches {
@@ -248,13 +239,10 @@ func (c Config) rootfs() error {
 			}
 		}
 	}
-	for i, name := range []string{"stdin", "stdout", "stderr"} {
-		if err := os.Symlink(fmt.Sprintf("/proc/self/fd/%d", i), filepath.Join(root, "dev", name)); err != nil {
+	for link, target := range safefs.DevSymlinks {
+		if err := os.Symlink(target, filepath.Join(root, strings.TrimPrefix(link, "/"))); err != nil {
 			return err
 		}
-	}
-	if err := os.Symlink("/proc/self/fd", filepath.Join(root, "dev/fd")); err != nil {
-		return err
 	}
 	shm, err := mountPoint(root, "/dev/shm", true)
 	if err != nil {
@@ -263,8 +251,6 @@ func (c Config) rootfs() error {
 	if err = unix.Mount("tmpfs", shm, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "mode=1777,size=64m"); err != nil {
 		return err
 	}
-	// Bind from this mount namespace. The inherited descriptor identifies the
-	// expected inode but still refers to the parent's mount namespace.
 	expected := os.NewFile(3, "workspace")
 	defer expected.Close()
 	original, err := expected.Stat()
@@ -276,17 +262,13 @@ func (c Config) rootfs() error {
 		return err
 	}
 	defer pinned.Close()
-	info, err := pinned.Stat()
-	if err != nil {
+	if info, err := pinned.Stat(); err != nil {
 		return err
-	}
-	if !os.SameFile(original, info) {
+	} else if !os.SameFile(original, info) {
 		return errors.New("workspace changed before bind")
 	}
 	workspaceFD := fmt.Sprintf("/proc/self/fd/%d", pinned.Fd())
 	workspaceMount := func(target string) error {
-		// A resident launch binds the current workspace in each workload's
-		// private namespace, after any exchange of the session's draft.
 		if c.Resident {
 			_, err := mountPoint(root, target, true)
 			return err
@@ -317,15 +299,10 @@ func (c Config) rootfs() error {
 		}
 	}
 	if c.ProxySocket != "" {
-		if err := bind(root, c.ProxySocket, netutil.NativeProxySocket, true); err != nil {
-			return err
-		}
-		if err := bind(root, c.ProxyBinary, "/run/basalt-proxy", true); err != nil {
+		if err := errors.Join(bind(root, c.ProxySocket, netutil.NativeProxySocket, true), bind(root, c.ProxyBinary, "/run/basalt-proxy", true)); err != nil {
 			return err
 		}
 	}
-	// Seal the parent mounts only. Shared memory stays writable and the
-	// separately bound proxy binary retains its executable mount.
 	for _, name := range []string{"dev", "run"} {
 		if err := unix.MountSetattr(unix.AT_FDCWD, filepath.Join(root, name), 0, &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY}); err != nil {
 			return fmt.Errorf("seal /%s: %w", name, err)
@@ -336,47 +313,26 @@ func (c Config) rootfs() error {
 			return err
 		}
 	}
-	if err = os.Chdir(root); err != nil {
-		return err
+	for _, fn := range []func() error{
+		func() error { return os.Chdir(root) },
+		func() error { return unix.PivotRoot(".", ".") },
+		func() error { return unix.Unmount(".", unix.MNT_DETACH) },
+		func() error { return os.Chdir("/") },
+	} {
+		if err = fn(); err != nil {
+			return err
+		}
 	}
-	if err = unix.PivotRoot(".", "."); err != nil {
-		return err
-	}
-	if err = unix.Unmount(".", unix.MNT_DETACH); err != nil {
-		return err
-	}
-	return os.Chdir("/")
+	return nil
 }
 
-// Mount destinations in an OCI root must be physical children of the private root.
 func mountPoint(root, absolute string, dir bool) (string, error) {
-	if !filepath.IsAbs(absolute) || filepath.Clean(absolute) != absolute || absolute == "/" {
-		return "", fmt.Errorf("invalid sandbox mount %q", absolute)
+	f, err := safefs.OpenMountTarget(root, absolute, dir)
+	if err != nil {
+		return "", err
 	}
-	path := root
-	parts := strings.Split(strings.TrimPrefix(absolute, "/"), "/")
-	for i, part := range parts {
-		path = filepath.Join(path, part)
-		wantDir := dir || i < len(parts)-1
-		st, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			if wantDir {
-				err = os.Mkdir(path, 0755)
-			} else {
-				var f *os.File
-				f, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-				if err == nil {
-					err = f.Close()
-				}
-			}
-		} else if err == nil && (st.Mode()&os.ModeSymlink != 0 || st.IsDir() != wantDir) {
-			return "", fmt.Errorf("invalid sandbox mount target %s", absolute)
-		}
-		if err != nil {
-			return "", err
-		}
-	}
-	return path, nil
+	f.Close()
+	return filepath.Join(root, strings.TrimPrefix(absolute, "/")), nil
 }
 
 func bind(root, source, target string, readonly bool) error {
@@ -388,7 +344,6 @@ func bind(root, source, target string, readonly bool) error {
 	if err != nil {
 		return err
 	}
-	// A nonrecursive bind excludes subordinate host mounts.
 	if err = unix.Mount(source, dest, "", unix.MS_BIND, ""); err != nil {
 		return fmt.Errorf("bind %s: %w", target, err)
 	}
@@ -401,15 +356,6 @@ func bind(root, source, target string, readonly bool) error {
 	}
 	if err = unix.MountSetattr(unix.AT_FDCWD, dest, 0, &unix.MountAttr{Attr_set: flags}); err != nil {
 		return fmt.Errorf("restrict %s: %w", target, err)
-	}
-	return nil
-}
-
-func mountOverlay(lower, layer, root string) error {
-	escape := strings.NewReplacer("\\", "\\\\", ",", "\\,", ":", "\\:")
-	opts := "userxattr,index=off,metacopy=off,redirect_dir=nofollow,lowerdir=" + escape.Replace(lower) + ",upperdir=" + escape.Replace(filepath.Join(layer, "upper")) + ",workdir=" + escape.Replace(filepath.Join(layer, "work"))
-	if err := unix.Mount("overlay", root, "overlay", unix.MS_NOSUID|unix.MS_NODEV, opts); err != nil {
-		return fmt.Errorf("rootless overlay: %w", err)
 	}
 	return nil
 }

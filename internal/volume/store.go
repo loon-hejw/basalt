@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/hejw/basalt/internal/core/storage"
 )
@@ -16,13 +17,16 @@ const DefaultRoot = storage.DefaultRoot
 
 type Store struct{ Root string }
 
-func NewStore(root string) *Store   { return &Store{Root: root} }
-func DefaultStore() *Store          { return NewStore(DefaultRoot) }
-func (s *Store) volumesDir() string { return filepath.Join(s.Root, "volumes") }
-
-// Path is a stable volume identifier. Only its data subdirectory is mounted.
-func (s *Store) Path(name string) string   { return filepath.Join(s.volumesDir(), ".v2", name) }
-func (s *Store) legacy(name string) string { return filepath.Join(s.volumesDir(), name) }
+func NewStore(root string) *Store            { return &Store{Root: root} }
+func DefaultStore() *Store                   { return NewStore(DefaultRoot) }
+func (s *Store) volumesDir() string          { return filepath.Join(s.Root, "volumes") }
+func (s *Store) Path(name string) string     { return filepath.Join(s.volumesDir(), ".v2", name) }
+func (s *Store) legacy(name string) string   { return filepath.Join(s.volumesDir(), name) }
+func ValidName(name string) bool             { return validName.MatchString(name) }
+func (s *Store) IsLegacySource(source string) bool {
+	name := filepath.Base(source)
+	return ValidName(name) && source == s.legacy(name)
+}
 
 var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
@@ -65,18 +69,14 @@ func (s *Store) Create(name string) error {
 }
 
 func (s *Store) create(name string) error {
-	old, err := directory(s.legacy(name))
-	if err != nil {
+	if old, err := directory(s.legacy(name)); err != nil {
 		return err
-	}
-	if old {
+	} else if old {
 		return fmt.Errorf("legacy volume %q requires offline volume migrate", name)
 	}
-	exists, err := directory(s.Path(name))
-	if err != nil {
+	if exists, err := directory(s.Path(name)); err != nil {
 		return err
-	}
-	if exists {
+	} else if exists {
 		return storage.PrivateDirectory(s.Path(name))
 	}
 	return os.Mkdir(s.Path(name), 0700)
@@ -87,14 +87,6 @@ type ownership struct {
 	UID, GID int
 }
 
-func ValidName(name string) bool { return validName.MatchString(name) }
-
-func (s *Store) IsLegacySource(source string) bool {
-	name := filepath.Base(source)
-	return ValidName(name) && source == s.legacy(name)
-}
-
-// Attach resolves current and historical named-volume identifiers under the store lock.
 func (s *Store) Attach(source string, restricted bool, uid, gid int, rootless ...bool) (string, error) {
 	name := filepath.Base(source)
 	if !ValidName(name) || (source != s.Path(name) && source != s.legacy(name)) {
@@ -114,22 +106,19 @@ func (s *Store) Attach(source string, restricted bool, uid, gid int, rootless ..
 		}
 	}
 	path := s.Path(name)
-	meta := filepath.Join(path, "owners.json")
-	data := filepath.Join(path, "data")
+	meta, data := filepath.Join(path, "owners.json"), filepath.Join(path, "data")
 	var found ownership
 	err := storage.ReadJSON(meta, &found)
 	if errors.Is(err, os.ErrNotExist) {
-		// No payload can access data until the ownership record is durable.
 		if err = os.Mkdir(data, 0755); err != nil && !errors.Is(err, os.ErrExist) {
 			return "", err
 		}
-		if _, err = directory(data); err != nil {
-			return "", err
+		if _, err = directory(data); err == nil {
+			err = os.Chown(data, want.UID, want.GID)
 		}
-		if err = os.Chown(data, want.UID, want.GID); err != nil {
-			return "", err
+		if err == nil {
+			err = storage.WriteJSON(meta, want, 0700, 0600)
 		}
-		err = storage.WriteJSON(meta, want, 0700, 0600)
 	} else if err == nil && found != want {
 		return "", fmt.Errorf("volume %q has incompatible ownership or privilege class", name)
 	}
@@ -188,4 +177,24 @@ func (s *Store) Remove(name string, checkUnused func() error) error {
 		return err
 	}
 	return os.RemoveAll(s.Path(name))
+}
+
+type Mount struct {
+	Named  bool   `json:"named,omitempty"`
+	Source string `json:"source"`
+	Target string `json:"target"`
+}
+
+func (s *Store) Resolve(spec string) (Mount, error) {
+	src, target, ok := strings.Cut(spec, ":")
+	if !ok || src == "" || target == "" || !strings.HasPrefix(target, "/") {
+		return Mount{}, fmt.Errorf("invalid volume spec %q (want source:/target)", spec)
+	}
+	if strings.HasPrefix(src, "/") {
+		return Mount{Source: src, Target: target}, nil
+	}
+	if err := s.Create(src); err != nil {
+		return Mount{}, err
+	}
+	return Mount{Named: true, Source: s.Path(src), Target: target}, nil
 }

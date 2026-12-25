@@ -25,66 +25,85 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) <= 1 {
+		os.Exit(m.Run())
+	}
 	var err error
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case ProcessCommand:
-			err = RunProcessSupervisor(os.Args[2], os.Args[3], os.Args[4])
-		case isolation.Command:
-			err = isolation.Init()
-		case isolation.CacheMountCommand:
-			err = isolation.CacheMountInit()
-		case isolation.ProcessCommand:
-			err = isolation.ProcessInit()
-		case "tty-fixture":
-			size, _ := unix.IoctlGetWinsize(0, unix.TIOCGWINSZ)
-			pg, _ := unix.IoctlGetInt(0, unix.TIOCGPGRP)
-			fmt.Printf("ready %d %d foreground=%t\n", size.Row, size.Col, pg == unix.Getpgrp())
-			line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-			size, _ = unix.IoctlGetWinsize(0, unix.TIOCGWINSZ)
-			fmt.Printf("got %s %d %d\n", strings.TrimSpace(line), size.Row, size.Col)
-			os.Exit(7)
-		case "server-fixture":
-			l, e := net.Listen("tcp4", "127.0.0.1:18080")
+	switch os.Args[1] {
+	case ProcessCommand:
+		err = RunProcessSupervisor(os.Args[2], os.Args[3], os.Args[4])
+	case isolation.Command:
+		err = isolation.Init()
+	case isolation.CacheMountCommand:
+		err = isolation.CacheMountInit()
+	case isolation.ProcessCommand:
+		err = isolation.ProcessInit()
+	case "tty-fixture":
+		size, _ := unix.IoctlGetWinsize(0, unix.TIOCGWINSZ)
+		pg, _ := unix.IoctlGetInt(0, unix.TIOCGPGRP)
+		fmt.Printf("ready %d %d foreground=%t\n", size.Row, size.Col, pg == unix.Getpgrp())
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		size, _ = unix.IoctlGetWinsize(0, unix.TIOCGWINSZ)
+		fmt.Printf("got %s %d %d\n", strings.TrimSpace(line), size.Row, size.Col)
+		os.Exit(7)
+	case "server-fixture":
+		l, e := net.Listen("tcp4", "127.0.0.1:18080")
+		if e != nil {
+			panic(e)
+		}
+		fmt.Println("listening")
+		for {
+			c, e := l.Accept()
 			if e != nil {
-				panic(e)
-			}
-			fmt.Println("listening")
-			for {
-				c, e := l.Accept()
-				if e != nil {
-					break
-				}
-				fmt.Fprintln(c, "inside")
-				c.Close()
-			}
-		case "workspace-fixture":
-			if _, e := os.Stat("/run/.basalt-workspace-source/task.json"); !errors.Is(e, os.ErrNotExist) {
-				err = fmt.Errorf("private parent exposed: %v", e)
 				break
 			}
-			var data []byte
-			data, err = os.ReadFile("/workspace/from-host")
-			if err == nil {
-				fmt.Print(string(data))
-				err = os.WriteFile("/workspace/from-process", data, 0600)
-			}
-		case "cache-fixture":
-			path := filepath.Join(os.Getenv("GOMODCACHE"), "owned")
-			if _, e := os.Stat(path); e == nil {
-				fmt.Println("restored")
-			}
-			err = os.WriteFile(path, []byte("saved"), 0600)
-		default:
-			os.Exit(m.Run())
+			fmt.Fprintln(c, "inside")
+			c.Close()
 		}
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+	case "workspace-fixture":
+		if _, e := os.Stat("/run/.basalt-workspace-source/task.json"); !errors.Is(e, os.ErrNotExist) {
+			err = fmt.Errorf("private parent exposed: %v", e)
+			break
 		}
-		os.Exit(0)
+		if data, e := os.ReadFile("/workspace/from-host"); e != nil {
+			err = e
+		} else {
+			fmt.Print(string(data))
+			err = os.WriteFile("/workspace/from-process", data, 0600)
+		}
+	case "cache-fixture":
+		path := filepath.Join(os.Getenv("GOMODCACHE"), "owned")
+		if _, e := os.Stat(path); e == nil {
+			fmt.Println("restored")
+		}
+		err = os.WriteFile(path, []byte("saved"), 0600)
+	default:
+		os.Exit(m.Run())
 	}
-	os.Exit(m.Run())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+func TestExecReusesQuotaAndRecreatesOnlyWithExclusiveLease(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("BASALT_CGROUP_ROOT", root)
+	const key = "quota-test"
+	w := &Workload{Spec: driver.Spec{CPUs: 0.5, MemoryMiB: 64}}
+	if _, err := taskQuota(key, w, false); !errors.Is(err, errMissingQuota) {
+		t.Fatal(err)
+	}
+	must(t, prepareQuota(key, w))
+	path := filepath.Join(root, key, "cpu.max")
+	must(t, os.WriteFile(path, []byte("25000 100000"), 0600))
+	f, err := taskQuota(key, w, false)
+	must(t, err)
+	f.Close()
+	if got, err := os.ReadFile(path); err != nil || string(got) != "25000 100000" {
+		t.Fatalf("exec changed cpu.max: %q, %v", got, err)
+	}
 }
 
 func TestResidentProcesses(t *testing.T) {
@@ -95,54 +114,37 @@ func TestResidentProcesses(t *testing.T) {
 	defer cancel()
 	root := t.TempDir()
 	m, err := OpenAt("", filepath.Join(root, "tasks"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	image := filepath.Join(root, "lower")
-	if err = os.Mkdir(image, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err = filetree.CloneFile("/proc/self/exe", filepath.Join(image, "probe")); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Chmod(filepath.Join(image, "probe"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.Mkdir(image, 0755))
+	must(t, filetree.CloneFile("/proc/self/exe", filepath.Join(image, "probe")))
+	must(t, os.Chmod(filepath.Join(image, "probe"), 0755))
 	key, _ := id.New()
 	w := &Workload{ImageRoot: image, Isolation: "userns", Spec: driver.Spec{Mode: driver.ModeSession, Tenant: "test", Owner: "owner"}}
-	if err = m.CreateAssigned(ctx, key, "local", "none", nil, w); err != nil {
-		t.Fatal(err)
+	createStart := func(ref *workspace.Ref) {
+		t.Helper()
+		must(t, m.CreateAssigned(ctx, key, "local", "none", ref, w))
+		must(t, m.Lifecycle(ctx, "start", key, ""))
 	}
-	if err = m.Lifecycle(ctx, "start", key, ""); err != nil {
-		t.Fatal(err)
-	}
+	createStart(nil)
 	defer m.StopForRemoval(context.Background(), key)
 	call := func(r rpc.Request) rpc.Result {
 		t.Helper()
 		v, e := m.Call(ctx, key, r)
-		if e != nil {
-			t.Fatal(e)
-		}
+		must(t, e)
 		return v
 	}
-	start := func(r rpc.Request) rpc.ProcessInfo {
+	start := func(r rpc.Request) (p rpc.ProcessInfo) {
 		t.Helper()
 		r.Op = rpc.OpProcessStart
-		res := call(r)
-		var p rpc.ProcessInfo
-		if e := json.Unmarshal(res.Data, &p); e != nil {
-			t.Fatal(e)
-		}
+		must(t, json.Unmarshal(call(r).Data, &p))
 		return p
 	}
-	wait := func(id, needle string, exited bool) rpc.ProcessPage {
+	wait := func(pid, needle string, exited bool) rpc.ProcessPage {
 		t.Helper()
 		for {
 			var p rpc.ProcessPage
-			v := call(rpc.Request{Op: rpc.OpProcessRead, ProcessID: id})
-			if e := json.Unmarshal(v.Data, &p); e != nil {
-				t.Fatal(e)
-			}
+			must(t, json.Unmarshal(call(rpc.Request{Op: rpc.OpProcessRead, ProcessID: pid}).Data, &p))
 			var s strings.Builder
 			for _, f := range p.Frames {
 				s.Write(f.Data)
@@ -153,7 +155,7 @@ func TestResidentProcesses(t *testing.T) {
 			if p.State == "exited" {
 				t.Fatalf("missing %q in %q, exited %v", needle, s.String(), *p.ExitCode)
 			}
-			time.Sleep(time.Millisecond * 15)
+			time.Sleep(15 * time.Millisecond)
 		}
 	}
 	p := start(rpc.Request{Args: []string{"/probe", "tty-fixture"}, PTY: true, Rows: 22, Cols: 61})
@@ -173,9 +175,7 @@ func TestResidentProcesses(t *testing.T) {
 	p = start(rpc.Request{Args: []string{"/probe", "server-fixture"}})
 	wait(p.ID, "listening", false)
 	conn, err := m.DialProcessPort(ctx, key, 18080)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	data, err := io.ReadAll(conn)
 	conn.Close()
 	if err != nil || string(data) != "inside\n" {
@@ -190,20 +190,14 @@ func TestResidentProcesses(t *testing.T) {
 	if end := wait(p.ID, "listening", true); *end.ExitCode != 143 {
 		t.Fatal(end)
 	}
-	if err = b.Fork(ctx, key, []string{child}); err != nil {
-		t.Fatal(err)
-	}
-	if err = m.Lifecycle(ctx, "start", child, ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = m.Call(ctx, child, rpc.Request{Op: rpc.OpWrite, Path: "from-host", Data: []byte("merged")}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, b.Fork(ctx, key, []string{child}))
+	must(t, m.Lifecycle(ctx, "start", child, ""))
+	_, err = m.Call(ctx, child, rpc.Request{Op: rpc.OpWrite, Path: "from-host", Data: []byte("merged")})
+	must(t, err)
 	if report, err := b.Merge(ctx, child); err != nil || report.Status != "merged" {
 		t.Fatalf("merge %v %v", report, err)
 	}
-	res := call(rpc.Request{Op: rpc.OpExec, Args: []string{"/probe", "workspace-fixture"}})
-	if res.ExitCode != 0 || res.Stdout != "merged" {
+	if res := call(rpc.Request{Op: rpc.OpExec, Args: []string{"/probe", "workspace-fixture"}}); res.ExitCode != 0 || res.Stdout != "merged" {
 		t.Fatalf("stale synchronous workspace: %+v", res)
 	}
 	call(rpc.Request{Op: rpc.OpWrite, Path: "from-host", Data: []byte("after-merge")})
@@ -222,33 +216,23 @@ func TestResidentProcesses(t *testing.T) {
 	if err = m.WithForkView(ctx, key, func(workspace.View, string) { t.Fatal("exposed active workspace") }); !errors.Is(err, rpc.ErrActiveProcesses) {
 		t.Fatalf("active distributed merge: %v", err)
 	}
-	if err = m.StopForRemoval(ctx, key); err != nil {
-		t.Fatal(err)
-	}
+	must(t, m.StopForRemoval(ctx, key))
 	if _, err = m.Call(ctx, key, rpc.Request{Op: rpc.OpProcessRead, ProcessID: p.ID}); err == nil {
 		t.Fatal("old process stayed reachable")
 	}
-	if err = m.Lifecycle(ctx, "rm", key, ""); err != nil {
-		t.Fatal(err)
-	}
+	must(t, m.Lifecycle(ctx, "rm", key, ""))
+
 	w.Spec.CacheProject = "process-e2e"
 	w.Spec.CacheMounts = []cachemount.Mount{{Tool: "gomod", Mode: "locked", Lockfile: "go.sum"}}
-	if err = m.CreateAssigned(ctx, key, "local", "none", nil, w); err != nil {
-		t.Fatal(err)
-	}
-	if err = m.Lifecycle(ctx, "start", key, ""); err != nil {
-		t.Fatal(err)
-	}
+	createStart(nil)
 	call(rpc.Request{Op: rpc.OpWrite, Path: "go.sum", Data: []byte("pinned")})
 	p = start(rpc.Request{Args: []string{"/probe", "cache-fixture"}})
 	if end := wait(p.ID, "", true); *end.ExitCode != 0 {
 		t.Fatalf("cache exit: %+v", end)
 	}
-	res = call(rpc.Request{Op: rpc.OpExec, Args: []string{"/probe", "cache-fixture"}})
-	if res.ExitCode != 0 || !strings.Contains(res.Stdout, "restored") {
+	if res := call(rpc.Request{Op: rpc.OpExec, Args: []string{"/probe", "cache-fixture"}}); res.ExitCode != 0 || !strings.Contains(res.Stdout, "restored") {
 		t.Fatalf("cache replay: %+v", res)
 	}
-
 	p = start(rpc.Request{Args: []string{"/probe", "server-fixture"}})
 	wait(p.ID, "listening", false)
 	waiting := make(chan error, 1)
@@ -257,17 +241,12 @@ func TestResidentProcesses(t *testing.T) {
 		waiting <- e
 	}()
 	life, err := os.OpenFile(filepath.Join(m.path(key), "lock"), os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	for {
-		err = unix.Flock(int(life.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-		if errors.Is(err, unix.EWOULDBLOCK) {
+		if err = unix.Flock(int(life.Fd()), unix.LOCK_EX|unix.LOCK_NB); errors.Is(err, unix.EWOULDBLOCK) {
 			break
 		}
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		_ = unix.Flock(int(life.Fd()), unix.LOCK_UN)
 		select {
 		case e := <-waiting:
@@ -278,9 +257,7 @@ func TestResidentProcesses(t *testing.T) {
 		}
 	}
 	life.Close()
-	if err = m.StopForRemoval(ctx, key); err != nil {
-		t.Fatal(err)
-	}
+	must(t, m.StopForRemoval(ctx, key))
 	select {
 	case e := <-waiting:
 		if e == nil {
@@ -289,26 +266,18 @@ func TestResidentProcesses(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("stop did not cancel waiting cache checkout")
 	}
-	if err = m.Lifecycle(ctx, "rm", key, ""); err != nil {
-		t.Fatal(err)
-	}
+	must(t, m.Lifecycle(ctx, "rm", key, ""))
+
 	ref := workspace.Ref{Tenant: "test", Owner: "owner", Name: "project"}
-	w.Spec.CacheMounts = nil
-	w.Spec.Workspace = &ref
-	if err = m.CreateAssigned(ctx, key, "local", "none", &ref, w); err != nil {
-		t.Fatal(err)
-	}
-	if err = m.Lifecycle(ctx, "start", key, ""); err != nil {
-		t.Fatal(err)
-	}
+	w.Spec.CacheMounts, w.Spec.Workspace = nil, &ref
+	createStart(&ref)
 	call(rpc.Request{Op: rpc.OpProcessCapabilities})
 	call(rpc.Request{Op: rpc.OpWrite, Path: "from-host", Data: []byte("project")})
 	saved := call(rpc.Request{Op: rpc.WorkspaceSave})
 	if saved.Workspace == nil || saved.Workspace.Revision == "" {
 		t.Fatal(saved)
 	}
-	res = call(rpc.Request{Op: rpc.OpExec, Args: []string{"/probe", "workspace-fixture"}})
-	if res.Stdout != "project" {
+	if res := call(rpc.Request{Op: rpc.OpExec, Args: []string{"/probe", "workspace-fixture"}}); res.Stdout != "project" {
 		t.Fatalf("stale project workspace after save: %+v", res)
 	}
 	p = start(rpc.Request{Args: []string{"/probe", "server-fixture"}})
@@ -319,28 +288,20 @@ func TestResidentProcesses(t *testing.T) {
 	call(rpc.Request{Op: rpc.OpProcessSignal, ProcessID: p.ID, Signal: "TERM"})
 	wait(p.ID, "listening", true)
 	source := t.TempDir()
-	if err = os.WriteFile(filepath.Join(source, "from-host"), []byte("remote-merge"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(filepath.Join(source, "from-host"), []byte("remote-merge"), 0600))
 	archive, err := os.CreateTemp(t.TempDir(), "workspace")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer archive.Close()
-	if _, err = workspace.Directory(source).Export(ctx, archive); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = archive.Seek(0, 0); err != nil {
-		t.Fatal(err)
-	}
+	_, err = workspace.Directory(source).Export(ctx, archive)
+	must(t, err)
+	_, err = archive.Seek(0, 0)
+	must(t, err)
 	var installed error
 	if err = m.WithForkView(ctx, key, func(v workspace.View, _ string) { installed = v.Install(ctx, archive, saved.Workspace.Revision) }); err != nil || installed != nil {
 		t.Fatal(err, installed)
 	}
-	res = call(rpc.Request{Op: rpc.OpExec, Args: []string{"/probe", "workspace-fixture"}})
-	if res.Stdout != "remote-merge" {
+	if res := call(rpc.Request{Op: rpc.OpExec, Args: []string{"/probe", "workspace-fixture"}}); res.Stdout != "remote-merge" {
 		t.Fatalf("stale cross-node workspace: %+v", res)
 	}
 	call(rpc.Request{Op: rpc.WorkspaceSync})
-
 }

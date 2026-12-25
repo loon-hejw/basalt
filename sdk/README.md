@@ -1,6 +1,6 @@
 # basalt 客户端
 
-Python 3.9+ 和 TypeScript（Node.js 20+）客户端使用控制面的 HTTPS v1 API。以下示例从仓库根目录安装或打包。将 `BASALT_SERVER` 设为控制面的 HTTPS 地址，例如 `https://sandbox.example.com:8443`，将 `BASALT_TOKEN` 设为有 read、manage 和 execute 权限的令牌。示例中的 `nfs` 是部署时配置的存储名称。
+Python 3.9+ 和 TypeScript（Node.js 20+）客户端支持通过控制面 HTTPS v1 API 或本地 Unix 套接字守护进程（`Client.local(...)` / `local://` / `unix://`）操作沙箱。以下示例从仓库根目录安装或打包。远程模式将 `BASALT_SERVER` 设为控制面的 HTTPS 地址，例如 `https://sandbox.example.com:8443`，将 `BASALT_TOKEN` 设为有 read、manage 和 execute 权限的令牌。示例中的 `nfs` 是部署时配置的存储名称。
 
 ## Python
 
@@ -57,6 +57,12 @@ Python 的 `exec` 和 `exec_stream` 接受 `env=["LANG=C"]`、`working_dir="/wor
 
 | 操作 | Python | TypeScript |
 | --- | --- | --- |
+| 连接本地 Unix 套接字守护进程 | `Client.local(socket_path=...)` | `Client.local({ socketPath })` |
+| 直接运行代码片段（python/node/bash） | `run_code` | `runCode` |
+| 暂停与恢复（支持磁盘回退） | `pause`、`resume(sid, allow_disk_fallback=...)` | `pause`、`resume(id, allowDiskFallback?)` |
+| 创建/列举检查点与回退 | `checkpoint`、`list_checkpoints`、`rewind` | `checkpoint`、`listCheckpoints`、`rewind` |
+| 从检查点或内存态分叉 | `fork(sid, count, from_checkpoint=..., mode=...)` | `fork(id, count, key, { fromCheckpoint, mode })` |
+| 查询租户用量计量 | `usage` | `usage` |
 | 读取工作区目录页 | `workspace_tree` | `workspaceTree` |
 | 读取执行记录列表和单条记录 | `execution_logs`、`execution_log` | `executionLogs`、`executionLog` |
 | 列出可见工作节点 | `list_nodes` | `listNodes` |
@@ -94,6 +100,18 @@ with client.attach_process(sid, pid, offset=offset) as term:
 交互终端合并输出到 `pty` 通道。普通进程分别保留 `stdout` 和 `stderr`。进程管理器保留有界历史，旧偏移被淘汰时，响应中的 `truncated` 和 `earliest` 标明可继续读取的位置。停止或释放会话会回收进程。MCP 对具备该能力的会话提供 `start_process`、`stop_process`、`read_process_output`。[HTTP、WebSocket 与进程帧](../docs/openapi.yaml)
 
 运行 Web 服务时，将端口加入策略的 `allow_preview_ports`，让服务监听同一个会话的 loopback，再通过 `client.preview_url(sid, port)` 或 `await client.previewUrl(sid, port)` 取得入口。在浏览器里打开该入口后，在控制面完成登录，页面和子资源会从该沙箱端口的专属域加载。[配置预览域与端口](../sandbox/POLICY.md)
+
+## 多模态与 RL 辅助模块
+
+两个 SDK 均导出面向浏览器、桌面与移动端智能体的高层封装；Python SDK 另提供面向 RL 批量 Rollout 的检查点克隆工具：
+
+- **Browser-Use（Python & TypeScript）**：`BrowserSession(client, sandbox_id, cdp_port=9222, novnc_port=6080)` 提供 CDP 连接信息与 noVNC 实时画面链接：
+  - Python：`cdp_endpoints()`、`cdp_url()`、`cdp_ws_url()`、`connect_options(token=...)`、`live_view_url()`
+  - TypeScript：`cdpEndpoints()`、`cdpConnectOptions(token?)`、`liveViewUrl()`
+- **Desktop / Mobile GUI（Python & TypeScript）**：
+  - `DesktopClient`：封装 `screenshot`、`click`、`drag`（Python）、`type_text` / `typeText`、`hotkey`、`ui_tree` / `uiTree`
+  - `MobileClient`（继承自 `DesktopClient`）：封装 `tap`、`swipe`、`install_apk` / `installAPK`、`launch_app` / `launchApp`、`set_gps` / `setGPS`
+- **RL Rollout（Python）**：`publish_checkpoint(client, checkpoint_id)`、`clone_checkpoint(client, checkpoint_id, count, ttl_seconds=300)` 与上下文管理器 `RolloutPool`（支持 `status()`、`exec_batch(args=..., commands=...)`、`destroy()`）。
 
 ## 端到端验证
 

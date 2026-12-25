@@ -27,18 +27,13 @@ BEGIN
 END $$;`
 
 func initializeSchema(ctx context.Context, db *sql.DB) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
+	return withTx(ctx, db, func(tx *sql.Tx) error {
+		if err := lockScope(ctx, tx, "schema/migration"); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, schema)
 		return err
-	}
-	defer tx.Rollback()
-	if err := lockScope(ctx, tx, "schema/migration"); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, schema); err != nil {
-		return err
-	}
-	return tx.Commit()
+	})
 }
 
 func (s *server) listenChanges(ctx context.Context, db *sql.DB, dsn string) error {
@@ -68,8 +63,6 @@ func (s *server) listenChanges(ctx context.Context, db *sql.DB, dsn string) erro
 	return nil
 }
 
-// Only the owner of the live database session can dispatch work. API requests
-// inherit the term's cancellation so a demoted controller drains its RPCs.
 type leadership struct {
 	term atomic.Pointer[context.Context]
 }
@@ -89,8 +82,7 @@ func (l *leadership) handler(next http.Handler) http.Handler {
 		}
 		w.Header().Set("X-Basalt-Role", "active")
 		ctx, cancel := context.WithCancel(r.Context())
-		stop := context.AfterFunc(*term, cancel)
-		defer stop()
+		defer context.AfterFunc(*term, cancel)()
 		defer cancel()
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -102,8 +94,7 @@ func (l *leadership) run(ctx context.Context, db *sql.DB, s *server) {
 	tick := time.NewTicker(400 * time.Millisecond)
 	defer tick.Stop()
 	for ctx.Err() == nil {
-		conn, err := leader(ctx, db)
-		if err == nil {
+		if conn, err := leader(ctx, db); err == nil {
 			l.hold(ctx, conn, s)
 		} else if !errors.Is(err, errStandby) && ctx.Err() == nil {
 			log.Printf("sandbox leader election: %v", err)
@@ -116,12 +107,10 @@ func (l *leadership) run(ctx context.Context, db *sql.DB, s *server) {
 }
 
 func (l *leadership) hold(ctx context.Context, conn *sql.Conn, s *server) {
-	// An advisory lock is session scoped. Physically discard this connection
-	// before re-election instead of returning a locked session to database/sql.
 	defer conn.Close()
 	defer conn.Raw(func(any) error { return driver.ErrBadConn })
 	term, cancel := context.WithCancel(ctx)
-	if st, ok := s.store.(store); ok && st.db != nil {
+	if st, err := s.pgStore(); err == nil {
 		if err := s.configurePools(term, st); err != nil {
 			cancel()
 			log.Printf("sandbox warm pools: %v", err)

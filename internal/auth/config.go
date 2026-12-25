@@ -12,23 +12,17 @@ import (
 	"github.com/hejw/basalt/internal/core/storage"
 )
 
-// Credentials is a username/password pair. Empty means anonymous.
-type Credentials struct {
-	Username string
-	Password string
-}
+type Credentials struct{ Username, Password string }
 
 func (c Credentials) IsEmpty() bool { return c.Username == "" && c.Password == "" }
 
 type authEntry struct {
-	Auth string `json:"auth"` // base64(user:pass)
+	Auth string `json:"auth"`
 }
-
 type configFile struct {
 	Auths map[string]authEntry `json:"auths"`
 }
 
-// DefaultPath returns ~/.basalt/config.json.
 func DefaultPath() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -39,10 +33,7 @@ func DefaultPath() string {
 
 func load(path string) (configFile, error) {
 	cf := configFile{Auths: map[string]authEntry{}}
-	if err := storage.ReadJSON(path, &cf); err != nil {
-		if os.IsNotExist(err) {
-			return cf, nil
-		}
+	if err := storage.ReadJSON(path, &cf); err != nil && !os.IsNotExist(err) {
 		return cf, fmt.Errorf("read credentials %s: %w", path, err)
 	}
 	if cf.Auths == nil {
@@ -51,8 +42,7 @@ func load(path string) (configFile, error) {
 	return cf, nil
 }
 
-// Save stores creds for registry into the config file (0600).
-func Save(path, registry string, creds Credentials) error {
+func updateConfig(path string, fn func(*configFile)) error {
 	lock, err := storage.Lock(path+".lock", false, 0700)
 	if err != nil {
 		return err
@@ -62,42 +52,27 @@ func Save(path, registry string, creds Credentials) error {
 	if err != nil {
 		return err
 	}
-	enc := base64.StdEncoding.EncodeToString([]byte(creds.Username + ":" + creds.Password))
-	cf.Auths[registry] = authEntry{Auth: enc}
-	return write(path, cf)
-}
-
-// Remove deletes stored creds for registry.
-func Remove(path, registry string) error {
-	lock, err := storage.Lock(path+".lock", false, 0700)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	cf, err := load(path)
-	if err != nil {
-		return err
-	}
-	delete(cf.Auths, registry)
-	return write(path, cf)
-}
-
-func write(path string, cf configFile) error {
+	fn(&cf)
 	return storage.WriteJSON(path, cf, 0700, 0600)
 }
 
-// Resolve returns the effective credentials for registry. Precedence:
-// non-empty flag override > env (BASALT_REGISTRY_USER/PASS) > config file >
-// anonymous. env is injected for testability; pass nil to read os.Getenv.
+func Save(path, registry string, creds Credentials) error {
+	return updateConfig(path, func(cf *configFile) {
+		cf.Auths[registry] = authEntry{Auth: base64.StdEncoding.EncodeToString([]byte(creds.Username + ":" + creds.Password))}
+	})
+}
+
+func Remove(path, registry string) error {
+	return updateConfig(path, func(cf *configFile) { delete(cf.Auths, registry) })
+}
+
 func Resolve(path, registry string, override Credentials, env map[string]string) Credentials {
 	if !override.IsEmpty() {
 		return override
 	}
-	get := func(k string) string {
-		if env != nil {
-			return env[k]
-		}
-		return os.Getenv(k)
+	get := os.Getenv
+	if env != nil {
+		get = func(k string) string { return env[k] }
 	}
 	if u := get("BASALT_REGISTRY_USER"); u != "" {
 		return Credentials{Username: u, Password: get("BASALT_REGISTRY_PASS")}
@@ -108,8 +83,8 @@ func Resolve(path, registry string, override Credentials, env map[string]string)
 	}
 	if e, ok := cf.Auths[registry]; ok {
 		if dec, err := base64.StdEncoding.DecodeString(e.Auth); err == nil {
-			if i := strings.IndexByte(string(dec), ':'); i >= 0 {
-				return Credentials{Username: string(dec[:i]), Password: string(dec[i+1:])}
+			if user, pass, ok := strings.Cut(string(dec), ":"); ok {
+				return Credentials{Username: user, Password: pass}
 			}
 		}
 	}

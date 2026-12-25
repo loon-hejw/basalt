@@ -32,7 +32,8 @@
 - [Phase 5 实施计划](plans/2026-12-04-phase5-implementation.md)（2026-12-04，本地代码、边界门禁与单测已落地，待 Linux KVM / K8s 实机验收）涵盖 UFFD `< 150 ms` 与 `Checkpoint / Rewind / Memory Fork`、Local-First 同构体验（`Sandboxfile` + 本地 SDK + MCP Tool Bundle）以及 `basalt-microvm-oci` Pod VM。
 - [Phase 6 实施计划](plans/2026-12-04-phase6-implementation.md)（2026-12-04，本地代码、模板套件与单测已落地，待 Linux GPU / KVM 实机验收）涵盖多模态沙箱套件（Code Interpreter / Browser-Use / Desktop）、MicroVM 内 Safe DinD 与只读 OCI Image Volumes、L7 细粒度出口治理及实机 CDI GPU / TEE 预研。
 - [RKE2 Cilium BGP + Basalt 外部 LB 标准化部署实施计划](plans/2026-12-22-external-lb-rke2-deployment-plan.md)（2026-12-22，已在 `10.216.189.152` 完成 5 项全链路实机门禁验收）涵盖外部 LB 节点零 `--privileged` 运行 Keepalived + BIRD2 + HAProxy，以及与 RKE2 Cilium/Calico BGP 打通内部 Service VIP 与 Pod CIDR 的全流程与故障演练门禁。
-- [`basalt-net-bridge` 通用虚拟 K8s 网络节点实施计划](plans/2026-12-22-basalt-net-bridge-implementation.md)（2026-12-22，架构设计已就绪，待启动 Phase A）涵盖独立子模块 `cmd/basalt-net-bridge`、Flannel/Canal、Calico、Cilium、Kube-OVN 与 WireGuard 全主流 CNI 驱动及本地 IPVS / Proxy Sync / `SafetyGuard`（`RTPROT_BASALT=188`）。
+- [`basalt-net-bridge` 通用虚拟 K8s 网络节点实施计划](plans/2026-12-22-basalt-net-bridge-implementation.md)（2026-12-22，独立子模块 `cmd/basalt-net-bridge` 含 CNI/Overlay/Peers、Service/Ingress 平面与单元测试已落地并通过 Linux 编译与测试）涵盖 Flannel/Canal、Calico、Cilium、Kube-OVN 与 WireGuard 全主流 CNI 驱动及本地 IPVS / Proxy Sync / `SafetyGuard`（`RTPROT_BASALT=188`）。
+- **多模态扩展、跨节点 Rollout 与全仓代码收敛（2026-12-25，已完成全量测试与边界门禁验证）**：落地跨节点 `rollout` 批量克隆与执行、按块寻址内存快照流（`chunkstore` / `pagesource`）、浏览器 Profile 与 CDP 预览路由（`basalt-router`）、`desktopvm` / `android` 驱动与 `basalt-gui-agent` / `basalt-guest-windows` 客机代理、以及 Python/TypeScript SDK 的本地 Socket / Browser / GUI / RL 助手；同时完成全仓 6 大领域代码优化，在零功能缩水的前提下精简约 18.9% 代码行与 32.5% 文件数。
 
 ## 历史实现计划（Plans）
 

@@ -31,29 +31,26 @@ func TestCancelledWaiterDoesNotRetainOrReleaseKey(t *testing.T) {
 }
 
 func TestSharedAccessAndExclusiveTrim(t *testing.T) {
-	var gates Gates
-	first, ok := gates.Shared(t.Context(), "scope", false)
-	if !ok {
-		t.Fatal("first reader could not enter")
-	}
-	second, ok := gates.Shared(t.Context(), "scope", false)
-	if !ok {
+	var g Gates
+	first, ok1 := g.Shared(t.Context(), "scope", false)
+	second, ok2 := g.Shared(t.Context(), "scope", false)
+	if !ok1 || !ok2 {
 		t.Fatal("readers did not overlap")
 	}
 	first()
-	if _, ok := gates.Enter(t.Context(), "scope", false); ok {
+	if _, ok := g.Enter(t.Context(), "scope", false); ok {
 		t.Fatal("writer entered with an active reader")
 	}
 	second()
-	writer, ok := gates.Enter(t.Context(), "scope", false)
+	writer, ok := g.Enter(t.Context(), "scope", false)
 	if !ok {
 		t.Fatal("writer did not obtain empty scope")
 	}
-	if _, ok := gates.Shared(t.Context(), "scope", false); ok {
+	if _, ok := g.Shared(t.Context(), "scope", false); ok {
 		t.Fatal("reader entered during trim")
 	}
 	writer()
-	if len(gates.entries) != 0 {
+	if len(g.entries) != 0 {
 		t.Fatal("idle scope retained")
 	}
 }

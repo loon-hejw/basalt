@@ -3,10 +3,10 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,8 +19,36 @@ import (
 
 const guestCacheBase = "/run/basalt-dependency-cache"
 
-// Only the guest agent can traverse the lease parent. Archive helpers enter the
-// one granted directory via fd 3 after switching to the workload uid.
+func mountCacheDisk(device, bytesStr, inodesStr string) error {
+	if device != "vdb" && device != "vdc" {
+		return errors.New("invalid cache disk assignment")
+	}
+	if err := os.MkdirAll(guestCacheBase, 0700); err != nil {
+		return err
+	}
+	if err := unix.Mount("/dev/"+device, guestCacheBase, "ext4", unix.MS_NODEV|unix.MS_NOSUID|unix.MS_NOEXEC, ""); err != nil {
+		return fmt.Errorf("mount dependency cache disk: %w", err)
+	}
+	var bytes, inodes uint64
+	for _, pair := range []struct {
+		s   string
+		dst *uint64
+	}{{bytesStr, &bytes}, {inodesStr, &inodes}} {
+		if pair.s == "" {
+			continue
+		}
+		n, err := strconv.ParseUint(pair.s, 10, 64)
+		if err != nil {
+			return err
+		}
+		*pair.dst = n
+	}
+	if err := cachemount.CheckCapacity(guestCacheBase, bytes, inodes); err != nil {
+		return err
+	}
+	return os.Chmod(guestCacheBase, 0700)
+}
+
 func cacheHelper(op string) error {
 	if os.Geteuid() != userID {
 		return errors.New("expected sandbox identity")
@@ -38,34 +66,32 @@ func cacheHelper(op string) error {
 	return filetree.UnpackLimited(os.Stdin, ".", cachemount.Format, limit)
 }
 
-func (g *guestGate) cacheTransfer(w http.ResponseWriter, r *http.Request, cg string) {
+func (a *guestAgent) cacheTransfer(w http.ResponseWriter, r *http.Request) {
 	lease, tool, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, rpc.GuestCachePath), "/")
-	c := rpc.GuestCache{Lease: lease, Tool: tool}
-	if !ok || !c.Valid() {
+	if !ok || !(rpc.GuestCache{Lease: lease, Tool: tool}).Valid() {
 		http.NotFound(w, r)
 		return
 	}
 	var seq uint64
 	if r.Method == http.MethodDelete || r.Method == http.MethodPut {
 		var err error
-		seq, err = strconv.ParseUint(r.Header.Get(rpc.GuestCacheSeqHeader), 10, 64)
-		if err != nil || seq == 0 {
+		if seq, err = strconv.ParseUint(r.Header.Get(rpc.GuestCacheSeqHeader), 10, 64); err != nil || seq == 0 {
 			http.Error(w, "invalid cache sequence", http.StatusBadRequest)
 			return
 		}
 	}
 	if r.Method == http.MethodDelete {
-		g.Lock()
-		defer g.Unlock()
+		a.Lock()
+		defer a.Unlock()
 	} else {
-		g.RLock()
-		defer g.RUnlock()
+		a.RLock()
+		defer a.RUnlock()
 	}
-	if g.closing {
+	if a.closing {
 		http.Error(w, "VM stopping", http.StatusServiceUnavailable)
 		return
 	}
-	if r.Method == http.MethodPut && seq <= g.retiredSeq {
+	if r.Method == http.MethodPut && seq <= a.retiredSeq {
 		http.Error(w, "cache checkout retired", http.StatusGone)
 		return
 	}
@@ -77,10 +103,8 @@ func (g *guestGate) cacheTransfer(w http.ResponseWriter, r *http.Request, cg str
 	parent := filepath.Join(guestCacheBase, lease)
 	dest := filepath.Join(parent, tool)
 	if r.Method == http.MethodDelete {
-		// A delayed PUT must not recreate a checkout, even when DELETE
-		// reaches an empty directory or a sibling tool is deleted first.
-		g.retiredSeq = max(g.retiredSeq, seq)
-		events, err := os.ReadFile(filepath.Join(cg, "policy-workloads", "cgroup.events"))
+		a.retiredSeq = max(a.retiredSeq, seq)
+		events, err := os.ReadFile(filepath.Join(a.cg, "policy-workloads", "cgroup.events"))
 		if !errors.Is(err, os.ErrNotExist) && (err != nil || !strings.Contains(string(events), "populated 0\n")) {
 			http.Error(w, "workloads have not drained", http.StatusConflict)
 			return
@@ -96,8 +120,7 @@ func (g *guestGate) cacheTransfer(w http.ResponseWriter, r *http.Request, cg str
 		http.Error(w, "expected PUT, GET or DELETE", 405)
 		return
 	}
-	committed := false
-	op := "export"
+	committed, op := false, "export"
 	if r.Method == http.MethodPut {
 		op = r.Header.Get(rpc.StageLimitHeader)
 		limit, err := strconv.ParseInt(op, 10, 64)
@@ -105,7 +128,6 @@ func (g *guestGate) cacheTransfer(w http.ResponseWriter, r *http.Request, cg str
 			http.Error(w, "invalid cache limit", 400)
 			return
 		}
-		// The guest gate can outlive a disconnected PUT while a writer drains.
 		if err = r.Context().Err(); err != nil {
 			http.Error(w, err.Error(), http.StatusRequestTimeout)
 			return
@@ -137,10 +159,8 @@ func (g *guestGate) cacheTransfer(w http.ResponseWriter, r *http.Request, cg str
 		return
 	}
 	defer dir.Close()
-	cmd := exec.CommandContext(r.Context(), "/proc/self/exe", "dependency-cache", op)
-	asUser(cmd)
+	cmd := userHelperCmd(r.Context(), "dependency-cache", op)
 	cmd.ExtraFiles = []*os.File{dir}
-	cmd.Stderr = os.Stderr
 	if r.Method == http.MethodPut {
 		cmd.Stdin = r.Body
 		if err = cmd.Run(); err != nil {
@@ -170,11 +190,10 @@ func removeGuestCache(parent, dest string) error {
 }
 
 func removeEmptyLease(parent string) error {
-	err := os.Remove(parent)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTEMPTY) {
-		return nil
+	if err := os.Remove(parent); !errors.Is(err, os.ErrNotExist) && !errors.Is(err, unix.ENOTEMPTY) {
+		return err
 	}
-	return err
+	return nil
 }
 
 func mountGuestCaches(root string, image bool, workspaceAt string) error {
@@ -204,7 +223,6 @@ func mountGuestCaches(root string, image bool, workspaceAt string) error {
 	return nil
 }
 
-// Resolve and pin every directory on both sides before publishing the mount.
 func bindGuestDir(root, target, base, source string, create bool, attrs uint64) error {
 	const flags = unix.O_PATH | unix.O_NOFOLLOW | unix.O_DIRECTORY | unix.O_CLOEXEC
 	dest, err := unix.Open(root, flags, 0)
@@ -212,7 +230,7 @@ func bindGuestDir(root, target, base, source string, create bool, attrs uint64) 
 		return err
 	}
 	defer func() { unix.Close(dest) }()
-	for _, part := range strings.Split(strings.TrimPrefix(target, "/"), "/") {
+	for part := range strings.SplitSeq(strings.TrimPrefix(target, "/"), "/") {
 		if part == "" || part == "." || part == ".." {
 			return errors.New("invalid guest mount path")
 		}

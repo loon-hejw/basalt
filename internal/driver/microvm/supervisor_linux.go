@@ -26,7 +26,7 @@ import (
 
 const (
 	SupervisorCommand = "_supervise"
-	SupervisorReadyFD = 3 // first ExtraFiles descriptor
+	SupervisorReadyFD = 3
 	toolDrainTimeout  = rpc.MaxTimeout * time.Second
 	guestStopTimeout  = 30 * time.Second
 	stopTimeout       = toolDrainTimeout + guestStopTimeout + 30*time.Second
@@ -44,8 +44,7 @@ func SupervisorLauncher(exe string, configs ...string) func(string, string, int,
 		if len(configs) == 1 {
 			cmd.Env = append(os.Environ(), "BASALT_VM_CONFIG="+configs[0])
 		}
-		cmd.ExtraFiles = []*os.File{w}
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		cmd.ExtraFiles, cmd.SysProcAttr = []*os.File{w}, &syscall.SysProcAttr{Setsid: true}
 		if err = cmd.Start(); err != nil {
 			w.Close()
 			return err
@@ -75,12 +74,11 @@ func (c Config) Start(id string) error {
 	if t.Binding {
 		return errors.New("warm member is being consumed")
 	}
-	if t.ClusterManaged {
-		return c.launch(t.Storage, id, 0)
-	}
-	uid, err := OperatorUID()
-	if err != nil {
-		return err
+	uid := 0
+	if !t.ClusterManaged {
+		if uid, err = OperatorUID(); err != nil {
+			return err
+		}
 	}
 	return c.launch(t.Storage, id, uid)
 }
@@ -154,9 +152,7 @@ func (s *supervisor) withWriter(store *Store, id string, run func() error) error
 	if err != nil {
 		return err
 	}
-	s.store = store
-	s.task = task
-	s.retireWarm = task.Binding
+	s.store, s.task, s.retireWarm = store, task, task.Binding
 	err = run()
 	if s.retireWarm {
 		ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
@@ -167,7 +163,6 @@ func (s *supervisor) withWriter(store *Store, id string, run func() error) error
 		}
 		return errors.Join(err, store.retire(ctx, id, lock, branch))
 	}
-	// Reporting the stop acknowledges both the durable manifest and release of the remote writer.
 	return errors.Join(err, lock.Close())
 }
 
@@ -201,7 +196,6 @@ func (s *supervisor) run(profile string) error {
 	if err := os.Mkdir(s.local, 0711); err != nil {
 		return fmt.Errorf("create local task directory: %w", err)
 	}
-	// The invoking operator needs to traverse these directories even with umask 077.
 	err := os.Chmod(s.local, 0711)
 	if err == nil {
 		err = s.runDisk()
@@ -210,9 +204,7 @@ func (s *supervisor) run(profile string) error {
 }
 
 func (s *supervisor) runDisk() error {
-	dir := s.store.task(s.task.ID)
-	previous := s.task.Checkpoint
-	paths := s.config.VM
+	dir, previous, paths := s.store.task(s.task.ID), s.task.Checkpoint, s.config.VM
 	if err := os.MkdirAll(paths.JailBase, 0700); err != nil {
 		return err
 	}
@@ -235,8 +227,7 @@ func (s *supervisor) runDisk() error {
 	if err = m.prepare(s.config, s.store, s.task); err != nil {
 		return errors.Join(err, m.close())
 	}
-	s.task.Host, err = os.Hostname()
-	if err != nil {
+	if s.task.Host, err = os.Hostname(); err != nil {
 		return errors.Join(err, m.close())
 	}
 	s.task.State = taskstate.Starting
@@ -246,7 +237,6 @@ func (s *supervisor) runDisk() error {
 	if err = save(dir, s.task); err != nil {
 		return errors.Join(err, m.close())
 	}
-	// The launching thread owns the jailer's Pdeathsig until the process is reaped.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	err = s.serve()
@@ -280,15 +270,8 @@ func (s *supervisor) serve() error {
 		return err
 	}
 	if spec := s.task.Spec; spec != nil && spec.Policy != nil && m.restore == nil {
-		payload, err := json.Marshal(rpc.GuestPolicy{Policy: spec.Policy, CA: m.ca})
-		if err != nil {
+		if err := pushGuestPolicy(m.guest, spec.Policy, m.ca); err != nil {
 			return err
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_, err = m.guest.Call(ctx, rpc.Request{Op: rpc.OpPolicy, Data: payload})
-		cancel()
-		if err != nil {
-			return fmt.Errorf("configure guest policy: %w", err)
 		}
 	}
 	startCtx, startCancel := context.WithTimeout(context.Background(), toolDrainTimeout)
@@ -304,103 +287,65 @@ func (s *supervisor) serve() error {
 func (s *supervisor) serveTools(tools *toolServer, drainTimeout time.Duration) error {
 	m := s.machine
 	defer func() { tools.close() }()
-	// Cache cleanup waits for guest DELETE or VM exit. Reap the VM before
-	// waiting for the current (possibly warm-rebound) tools listener.
 	defer m.kill()
 	ctrl, err := netutil.PrivateListener(filepath.Join(s.local, "control.sock"), 0)
 	if err != nil {
 		return err
 	}
-	// Close and unlink the listener before another holder can create a new control socket.
 	defer ctrl.Close()
-	stops := make(chan chan error)
-	closing := make(chan struct{})
-	defer close(closing)
-	type checkpointReq struct {
-		id, name string
-		reply    chan struct {
-			info CheckpointInfo
-			err  error
-		}
+	type cpRes struct {
+		info CheckpointInfo
+		err  error
 	}
-	pauses := make(chan chan error)
-	checkpoints := make(chan checkpointReq)
-	bindings := make(chan bindingRequest)
+	type cpReq struct {
+		id, name string
+		reply    chan cpRes
+	}
+	stops, pauses, checkpoints, bindings, closing := make(chan chan error), make(chan chan error), make(chan cpReq), make(chan bindingRequest), make(chan struct{})
+	defer close(closing)
 	control := claimAdmin(stopHandler(stops, closing), bindings, closing)
 	adminOps := &toolServer{}
 	install := adminOps.handler(s.withBranchLease(m.installPackages))
 	s.admin = rpc.Serve(ctrl, func(ctx context.Context, r rpc.Request) (rpc.Result, error) {
-		if r.Op == rpc.OpSnapshotSupport {
+		switch r.Op {
+		case rpc.OpSnapshotSupport:
 			if !m.snapshotAPI {
 				return rpc.Result{}, rpc.ErrUnknownTool
 			}
 			return m.guest.Call(ctx, r)
-		}
-		if r.Op == opCheckpointMemory {
-			reply := make(chan struct {
-				info CheckpointInfo
-				err  error
-			}, 1)
-			select {
-			case checkpoints <- checkpointReq{id: r.Path, name: r.Cursor, reply: reply}:
-			case <-ctx.Done():
-				return rpc.Result{}, ctx.Err()
-			case <-closing:
-				return rpc.Result{}, ErrAlreadyStopping
-			}
-			select {
-			case res := <-reply:
-				if res.err != nil {
-					return rpc.Result{}, res.err
-				}
-				raw, err := json.Marshal(res.info)
-				if err != nil {
-					return rpc.Result{}, err
-				}
-				return rpc.Result{Data: raw}, nil
-			case <-ctx.Done():
-				return rpc.Result{}, ctx.Err()
-			}
-		}
-		if r.Op == opPauseMemory {
-			reply := make(chan error, 1)
-			select {
-			case pauses <- reply:
-			case <-ctx.Done():
-				return rpc.Result{}, ctx.Err()
-			case <-closing:
-				return rpc.Result{}, ErrAlreadyStopping
-			}
-			select {
-			case err := <-reply:
+		case opCheckpointMemory:
+			reply := make(chan cpRes, 1)
+			res, err := sendControl(ctx, closing, checkpoints, cpReq{r.Path, r.Cursor, reply}, reply, ErrAlreadyStopping)
+			if err != nil {
 				return rpc.Result{}, err
-			case <-ctx.Done():
-				return rpc.Result{}, ctx.Err()
 			}
-		}
-		if r.Op == "branch_process_idle" {
+			if res.err != nil {
+				return rpc.Result{}, res.err
+			}
+			raw, err := json.Marshal(res.info)
+			return rpc.Result{Data: raw}, err
+		case opPauseMemory:
+			reply := make(chan error, 1)
+			res, err := sendControl(ctx, closing, pauses, reply, reply, ErrAlreadyStopping)
+			if err != nil {
+				return rpc.Result{}, err
+			}
+			return rpc.Result{}, res
+		case "branch_process_idle":
 			select {
 			case m.mutations <- struct{}{}:
 				defer m.unlockMutation()
 			default:
 				return rpc.Result{}, rpc.ErrActiveProcesses
 			}
-			res, err := m.guest.Call(ctx, rpc.Request{Op: rpc.OpProcessList})
-			if errors.Is(err, rpc.ErrUnknownTool) {
-				return rpc.Result{}, nil
-			}
-			if err == nil {
-				err = rpc.CheckIdleProcesses(res)
-			}
-			return rpc.Result{}, err
-		}
-		if r.Op == rpc.OpInstall {
+			return rpc.Result{}, s.ensureProcessesIdle(ctx)
+		case rpc.OpInstall:
 			return install(ctx, r)
+		default:
+			return control(ctx, r)
 		}
-		return control(ctx, r)
 	}, adminOps.httpHandler(http.HandlerFunc(s.branchWorkspace)))
-	s.task.State = taskstate.Running
-	s.task.Binding = false
+	s.task.State, s.task.Binding = taskstate.Running, false
 	if err = save(s.store.task(s.task.ID), s.task); err != nil {
 		s.task.Binding = s.retireWarm
 		return err
@@ -411,25 +356,17 @@ func (s *supervisor) serveTools(tools *toolServer, drainTimeout time.Duration) e
 		select {
 		case req := <-checkpoints:
 			info, err := s.checkpointMemory(tools, adminOps, req.id, req.name)
-			req.reply <- struct {
-				info CheckpointInfo
-				err  error
-			}{info: info, err: err}
+			req.reply <- cpRes{info, err}
 			if s.task.State == taskstate.Faulted {
 				return err
 			}
 		case reply := <-pauses:
 			err := s.pauseMemory(tools, adminOps)
-			if s.task.State == taskstate.Faulted {
+			if s.task.State == taskstate.Faulted || err == nil {
 				s.reply = reply
 				return err
 			}
-			if err != nil {
-				reply <- err
-				continue
-			}
-			s.reply = reply
-			return nil
+			reply <- err
 		case req := <-bindings:
 			if !s.task.ClusterManaged || s.task.Spec == nil || !reflect.DeepEqual(*s.task.Spec, req.spec.WarmSource()) {
 				req.reply <- errors.New("warm disk assignment changed")
@@ -512,7 +449,7 @@ func StopContext(ctx context.Context, id string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, stopTimeout)
 	defer cancel()
-	_, err := rpc.Local(filepath.Join(netutil.RunDir, id, "control.sock")).Call(ctx, rpc.Request{Op: rpc.OpStop})
+	_, err := controlClient(id).Call(ctx, rpc.Request{Op: rpc.OpStop})
 	if err != nil && err.Error() == ErrAlreadyStopping.Error() {
 		return ErrAlreadyStopping
 	}

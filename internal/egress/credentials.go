@@ -90,19 +90,8 @@ func resolve(env string, p *policy.Policy, tenant, owner string) (map[string][]b
 			if !slices.Contains(p.AllowDomains, host) {
 				continue
 			}
-			if e.Header == "" {
-				e.Header = "Authorization"
-			}
-			if !validHeader(e.Header) {
-				return nil, errors.New("credential header must be Authorization or a custom X- header")
-			}
-			e.Header = http.CanonicalHeaderKey(e.Header)
-			switch e.Scheme {
-			case "":
-				e.Scheme = "bearer"
-			case "bearer", "basic", "raw":
-			default:
-				return nil, errors.New("invalid credential scheme")
+			if err := normalizeCredential(&e); err != nil {
+				return nil, err
 			}
 			v, err := privateFile(e.File, 64<<10)
 			if err != nil {
@@ -121,6 +110,24 @@ func resolve(env string, p *policy.Policy, tenant, owner string) (map[string][]b
 	}
 	return hosts, nil
 }
+func normalizeCredential(e *Credential) error {
+	if e.Header == "" {
+		e.Header = "Authorization"
+	}
+	if !validHeader(e.Header) {
+		return errors.New("credential header must be Authorization or a custom X- header")
+	}
+	e.Header = http.CanonicalHeaderKey(e.Header)
+	switch e.Scheme {
+	case "":
+		e.Scheme = "bearer"
+	case "bearer", "basic", "raw":
+	default:
+		return errors.New("invalid credential scheme")
+	}
+	return nil
+}
+
 func validHeader(s string) bool {
 	if strings.EqualFold(s, "Authorization") {
 		return true
@@ -159,13 +166,11 @@ func (p *Policy) Configure(spec *policy.Policy, tenant, owner string) ([]byte, e
 			}
 			for _, v := range vals {
 				host, err := policy.Domain(v.Host)
-				if err != nil || !slices.Contains(spec.AllowDomains, host) || !validHeader(v.Header) {
+				cred := Credential{Name: v.Name, Tenant: tenant, Owner: owner, Host: host, Header: v.Header, Scheme: v.Scheme}
+				if err != nil || !slices.Contains(spec.AllowDomains, host) || normalizeCredential(&cred) != nil {
 					return nil, fmt.Errorf("invalid dynamic credential for %q", v.Name)
 				}
-				entries[host] = append(entries[host], binding{
-					Credential: Credential{Name: v.Name, Tenant: tenant, Owner: owner, Host: host, Header: v.Header, Scheme: v.Scheme},
-					value:      v.Value,
-				})
+				entries[host] = append(entries[host], binding{Credential: cred, value: v.Value})
 			}
 		} else {
 			var err error

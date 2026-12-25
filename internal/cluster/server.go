@@ -1,13 +1,13 @@
 package cluster
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/hejw/basalt/internal/tracecontext"
 	"log"
 	"net/http"
 	"reflect"
@@ -29,7 +29,7 @@ type server struct {
 	reports      map[string]nodeReport
 	health       func(context.Context) error
 	pools        *poolManager
-	bindCancels  sync.Map // task ID -> context.CancelFunc for an active warm import
+	bindCancels  sync.Map
 	cfg          ServerConfig
 	store        taskStore
 	clients      map[string]*http.Client
@@ -44,8 +44,7 @@ func RunServer(ctx context.Context, cfg ServerConfig, db *sql.DB, databaseURL ..
 		return err
 	}
 	for hash, p := range cfg.Credentials {
-		b, err := hex.DecodeString(hash)
-		if err != nil || len(b) != 32 || !p.valid() || len(p.Permissions) == 0 {
+		if b, err := hex.DecodeString(hash); err != nil || len(b) != 32 || !p.valid() || len(p.Permissions) == 0 {
 			return errors.New("invalid credential digest or principal")
 		}
 	}
@@ -58,18 +57,7 @@ func RunServer(ctx context.Context, cfg ServerConfig, db *sql.DB, databaseURL ..
 		}
 	}
 	l := &cfg.Limits
-	if l.User == 0 {
-		l.User = 4
-	}
-	if l.Tenant == 0 {
-		l.Tenant = 16
-	}
-	if l.Queue == 0 {
-		l.Queue = 128
-	}
-	if l.IdleSeconds == 0 {
-		l.IdleSeconds = 1800
-	}
+	l.User, l.Tenant, l.Queue, l.IdleSeconds = cmp.Or(l.User, 4), cmp.Or(l.Tenant, 16), cmp.Or(l.Queue, 128), cmp.Or(l.IdleSeconds, 1800)
 	if l.User < 1 || l.Tenant < 1 || l.Queue < 1 || l.IdleSeconds < -1 {
 		return errors.New("invalid admission limits")
 	}
@@ -80,8 +68,7 @@ func RunServer(ctx context.Context, cfg ServerConfig, db *sql.DB, databaseURL ..
 	t.ClientAuth = tls.VerifyClientCertIfGiven
 	s := &server{wake: make(chan struct{}, 1), health: db.PingContext, cfg: cfg, clients: map[string]*http.Client{}}
 	if cfg.Preview != nil {
-		s.preview, err = preview.Open(*cfg.Preview)
-		if err != nil {
+		if s.preview, err = preview.Open(*cfg.Preview); err != nil {
 			return err
 		}
 	}
@@ -94,9 +81,7 @@ func RunServer(ctx context.Context, cfg ServerConfig, db *sql.DB, databaseURL ..
 		defer s.clients[id].CloseIdleConnections()
 		storage.workers = append(storage.workers, id)
 	}
-
-	s.store = storage
-	s.nextDeadline = storage.nextDeadline
+	s.store, s.nextDeadline = storage, storage.nextDeadline
 	db.SetMaxOpenConns(24)
 	if err := initializeSchema(ctx, db); err != nil {
 		return err
@@ -110,10 +95,7 @@ func RunServer(ctx context.Context, cfg ServerConfig, db *sql.DB, databaseURL ..
 	}
 	var election leadership
 	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
-		election.run(ctx, db, s)
-	}()
+	go func() { defer close(finished); election.run(ctx, db, s) }()
 	err = serve(ctx, cfg.Listen, t, election.handler(s.routes()))
 	cancel()
 	<-finished
@@ -139,15 +121,17 @@ func (s *server) reportChanged(id string, report Report) bool {
 		s.reports = make(map[string]nodeReport)
 	}
 	previous := s.reports[id]
-	report.AvailableMemory = 0 // placement uses allocatable resources and reservations.
+	report.AvailableMemory = 0
 	slices.Sort(report.Live)
 	now := time.Now()
 	s.reports[id] = nodeReport{report, now}
 	return now.Sub(previous.seen) >= offlineAfter || !reflect.DeepEqual(previous.report, report)
 }
 
-const maxConcurrentReconciles = 8
-const rescanInterval = 15 * time.Second
+const (
+	maxConcurrentReconciles = 8
+	rescanInterval          = 15 * time.Second
+)
 
 func (s *server) loop(ctx context.Context, checkSession func(context.Context) error) error {
 	timer := time.NewTimer(rescanInterval)
@@ -156,10 +140,8 @@ func (s *server) loop(ctx context.Context, checkSession func(context.Context) er
 		observation dueTask
 		at          time.Time
 	}
-	retryAt := make(map[string]retry)
-	inFlight := make(map[string]bool)
-	finished := make(chan retry, maxConcurrentReconciles)
-	last := ""
+	retryAt, inFlight := map[string]retry{}, map[string]bool{}
+	finished, last := make(chan retry, maxConcurrentReconciles), ""
 	var active sync.WaitGroup
 	defer active.Wait()
 	ctx, cancel := context.WithCancel(ctx)
@@ -174,12 +156,10 @@ func (s *server) loop(ctx context.Context, checkSession func(context.Context) er
 			}
 		}
 		for ctx.Err() == nil {
-			ok, err := s.store.place(ctx)
-			if err != nil {
+			if ok, err := s.store.place(ctx); err != nil {
 				log.Printf("sandbox placement: %v", err)
 				break
-			}
-			if !ok {
+			} else if !ok {
 				break
 			}
 		}
@@ -201,11 +181,11 @@ func (s *server) loop(ctx context.Context, checkSession func(context.Context) er
 		}
 		start := slices.IndexFunc(ids, func(t dueTask) bool { return t.id == last }) + 1
 		for offset := range len(ids) {
-			task := ids[(start+offset)%len(ids)]
-			id := task.id
 			if len(inFlight) == maxConcurrentReconciles {
 				break
 			}
+			task := ids[(start+offset)%len(ids)]
+			id := task.id
 			if inFlight[id] {
 				continue
 			}
@@ -217,31 +197,23 @@ func (s *server) loop(ctx context.Context, checkSession func(context.Context) er
 			if !ok {
 				continue
 			}
-			// Repeated observations of the same pending state get a short
-			// retry delay. Finishing a slot still admits other tasks immediately.
-			last = id
-			inFlight[id] = true
-			active.Add(1)
-			go func() {
-				defer active.Done()
-				defer func() {
-					finished <- retry{task, time.Now().Add(1500 * time.Millisecond)}
-				}()
+			last, inFlight[id] = id, true
+			active.Go(func() {
+				defer func() { finished <- retry{task, time.Now().Add(1500 * time.Millisecond)} }()
 				defer release()
 				defer observeReconcile()()
 				if err := s.reconcile(ctx, id); err != nil && ctx.Err() == nil {
 					log.Printf("sandbox %s: %v", id, err)
 				}
-			}()
+			})
 		}
 		timer.Reset(max(10*time.Millisecond, delay))
 		select {
 		case <-ctx.Done():
 			return nil
 		case done := <-finished:
-			id := done.observation.id
-			delete(inFlight, id)
-			retryAt[id] = done
+			delete(inFlight, done.observation.id)
+			retryAt[done.observation.id] = done
 		case <-s.wake:
 		case <-timer.C:
 		}
@@ -250,20 +222,9 @@ func (s *server) loop(ctx context.Context, checkSession func(context.Context) er
 }
 
 func (s *server) rpc(ctx context.Context, t Task, op string, req rpc.Request) (observation, error) {
-	c := s.clients[t.Node]
-	if c == nil {
-		return observation{}, errors.New("worker is not registered")
-	}
 	ctx, stop := context.WithTimeout(ctx, (rpc.MaxTimeout+180)*time.Second)
 	defer stop()
-	var out observation
-	if tracecontext.Value(ctx) == "" {
-		ctx = tracecontext.With(ctx, t.traceparent)
-	}
-	ctx, end := tracecontext.Start(ctx, "control."+op)
-	defer end()
-	err := post(ctx, c, s.cfg.Workers[t.Node]+"/internal/command", command{Op: op, Task: t, Tool: req}, &out)
-	return out, err
+	return s.sendCommand(ctx, command{Op: op, Task: t, Tool: req})
 }
 
 func (s *server) reconcile(ctx context.Context, id string) error {
@@ -271,14 +232,14 @@ func (s *server) reconcile(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	tr := func(next, reason string) error { return s.store.transition(ctx, t, next, reason) }
 	switch t.State {
 	case taskstate.Pausing, taskstate.Resuming:
 		return s.reconcileMemory(ctx, t)
 	case taskstate.Paused:
 		if t.Deleting {
-			return s.store.transition(ctx, t, taskstate.Removing, "")
+			return tr(taskstate.Removing, "")
 		}
-		return nil
 	case forkState:
 		return s.reconcileFork(ctx, t)
 	case taskstate.Failed:
@@ -292,10 +253,10 @@ func (s *server) reconcile(ctx context.Context, id string) error {
 		switch o.State {
 		case taskstate.Absent, taskstate.Stopped:
 			t.Provisioned = o.State == taskstate.Stopped
-			return s.store.transition(ctx, t, taskstate.Removing, "")
+			return tr(taskstate.Removing, "")
 		case taskstate.Running:
 			t.Provisioned = true
-			return s.store.transition(ctx, t, taskstate.Stopping, "")
+			return tr(taskstate.Stopping, "")
 		default:
 			return fmt.Errorf("verify deleting fork child: %s %s", o.State, o.Error)
 		}
@@ -311,21 +272,20 @@ func (s *server) reconcile(ctx context.Context, id string) error {
 		if t.JobReceipt {
 			return s.collectJob(ctx, t)
 		}
-		// The process holding the per-task gate handles normal completion. Seeing
-		// this phase here means it stopped before persisting the result.
 		return s.unknownJob(ctx, t)
 	case taskstate.Stopping:
 		o, err := s.rpc(ctx, t, opStop, rpc.Request{})
 		if err != nil {
 			return err
 		}
-		if o.State == taskstate.SyncPending {
+		switch o.State {
+		case taskstate.SyncPending:
 			return fmt.Errorf("retry pending snapshot: %s", o.Error)
-		}
-		if o.State == taskstate.Stopped {
+		case taskstate.Stopped:
 			return s.stopped(ctx, t, o.Error)
+		default:
+			return tr(taskstate.Recovery, "stop needs verification: "+o.State+" "+o.Error)
 		}
-		return s.store.transition(ctx, t, taskstate.Recovery, "stop needs verification: "+o.State+" "+o.Error)
 	case taskstate.Removing:
 		node, op, err := s.store.nextCleanup(ctx, t)
 		if err != nil {
@@ -334,7 +294,7 @@ func (s *server) reconcile(ctx context.Context, id string) error {
 		if op != "" {
 			if node == "" {
 				return nil
-			} // Wait for a compatible holder to reconnect.
+			}
 			assignment := t
 			assignment.Node = node
 			o, err := s.rpc(ctx, assignment, op, rpc.Request{})
@@ -351,27 +311,26 @@ func (s *server) reconcile(ctx context.Context, id string) error {
 		failed := !t.Provisioned && t.Failure != ""
 		t.Provisioned = false
 		if t.Deleting {
-			return s.store.transition(ctx, t, taskstate.Deleted, "")
+			return tr(taskstate.Deleted, "")
 		}
 		if failed {
-			return s.store.transition(ctx, t, taskstate.Failed, t.Failure)
+			return tr(taskstate.Failed, t.Failure)
 		}
-		return s.store.transition(ctx, t, taskstate.Completed, t.Failure)
+		return tr(taskstate.Completed, t.Failure)
 	}
 	return nil
 }
 
 func (s *server) stopped(ctx context.Context, t Task, reason string) error {
 	if t.Spec.Kind == "job" && t.Result == nil {
-		if reason == "" {
-			reason = "job stopped before a result was recorded"
-		}
+		reason = cmp.Or(reason, "job stopped before a result was recorded")
 		t.Result = &rpc.Result{Error: reason}
 	}
+	next := taskstate.Stopped
 	if t.Deleting || t.Spec.Kind != "session" {
-		return s.store.transition(ctx, t, taskstate.Removing, reason)
+		next = taskstate.Removing
 	}
-	return s.store.transition(ctx, t, taskstate.Stopped, reason)
+	return s.store.transition(ctx, t, next, reason)
 }
 
 func (s *server) unknownJob(ctx context.Context, t Task) error {
@@ -405,7 +364,6 @@ func (s *server) collectJob(ctx context.Context, t Task) error {
 			}
 			return fmt.Errorf("awaiting worker job receipt: %s", o.Error)
 		}
-		// Both transport errors and a guest losing its reply can follow command execution.
 		return s.unknownJob(ctx, t)
 	}
 	t.Result = o.Result
@@ -422,7 +380,7 @@ func (s *server) reconcileStarting(ctx context.Context, t Task) error {
 	o, err := s.rpc(ctx, t, opStart, rpc.Request{})
 	if err != nil {
 		return err
-	} // Retry only this assignment.
+	}
 	t.DiskMS, t.BootMS = o.DiskMS, o.BootMS
 	if o.State == taskstate.Running && o.Error == "" {
 		t.Provisioned = true
@@ -433,15 +391,16 @@ func (s *server) reconcileStarting(ctx context.Context, t Task) error {
 		if o.Error != "" {
 			return s.store.transition(ctx, t, taskstate.Removing, o.Error)
 		}
-		return nil // Resume an interrupted start on the assigned node.
+		return nil
 	case taskstate.SyncPending:
 		return s.store.transition(ctx, t, taskstate.Stopping, o.Error)
 	case taskstate.Absent:
 		if !t.Provisioned {
+			next := taskstate.Failed
 			if t.Spec.backend() != "microvm" {
-				return s.store.transition(ctx, t, taskstate.Removing, o.Error)
+				next = taskstate.Removing
 			}
-			return s.store.transition(ctx, t, taskstate.Failed, o.Error)
+			return s.store.transition(ctx, t, next, o.Error)
 		}
 	case taskstate.Stopped:
 		t.Provisioned = true
@@ -457,14 +416,12 @@ func (s *server) reconcileRunning(ctx context.Context, t Task) error {
 	if t.Spec.Kind == "job" {
 		return s.executeJob(ctx, t)
 	}
-	idle, err := s.store.idle(ctx, t.ID)
-	if err != nil {
-		return err
-	}
-	if idle {
+	if idle, err := s.store.idle(ctx, t.ID); err != nil || idle {
+		if err != nil {
+			return err
+		}
 		return s.store.transition(ctx, t, taskstate.Stopping, "")
 	}
-
 	o, err := s.rpc(ctx, t, opStatus, rpc.Request{})
 	if err != nil {
 		return err
@@ -491,9 +448,10 @@ func (s *server) reconcileRecovery(ctx context.Context, t Task) error {
 	if err != nil {
 		return err
 	}
+	retiring := t.Deleting || t.RecoveryFrom == taskstate.Removing || t.RecoveryFrom == taskstate.Stopping
 	switch o.State {
 	case taskstate.Created:
-		if t.Deleting || t.RecoveryFrom == taskstate.Removing || t.RecoveryFrom == taskstate.Stopping {
+		if retiring {
 			return s.store.transition(ctx, t, taskstate.Removing, t.Failure)
 		}
 		return s.store.transition(ctx, t, taskstate.Starting, "")
@@ -501,7 +459,7 @@ func (s *server) reconcileRecovery(ctx context.Context, t Task) error {
 		return s.store.transition(ctx, t, taskstate.Stopping, o.Error)
 	case taskstate.Running:
 		t.Provisioned = true
-		if t.Deleting || t.Result != nil || t.RecoveryFrom == taskstate.Stopping || t.RecoveryFrom == taskstate.Removing {
+		if retiring || t.Result != nil {
 			return s.store.transition(ctx, t, taskstate.Stopping, t.Failure)
 		}
 		return s.store.transition(ctx, t, taskstate.Running, "")

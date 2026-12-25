@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,7 +59,6 @@ func readClientConfig(path string, explicit bool) (clientConfig, error) {
 	return cfg, nil
 }
 
-// Only consume connection options before the verb, preserving commands passed to local exec.
 func remoteSandbox(ctx context.Context, args []string, streams driver.JobIO) (bool, error) {
 	if len(args) == 0 {
 		return false, nil
@@ -66,7 +66,6 @@ func remoteSandbox(ctx context.Context, args []string, streams driver.JobIO) (bo
 	first, _, _ := strings.Cut(args[0], "=")
 	switch first {
 	case "fork", "merge":
-		// These verbs also exist locally, where --driver can follow the verb.
 		for _, arg := range args[1:] {
 			if arg == "--" {
 				break
@@ -81,9 +80,7 @@ func remoteSandbox(ctx context.Context, args []string, streams driver.JobIO) (bo
 	}
 	fs := flag.NewFlagSet("sandbox", flag.ContinueOnError)
 	fs.SetOutput(streams.Stderr)
-	server := fs.String("server", "", "HTTPS controller")
-	ca := fs.String("ca", "", "controller CA certificate")
-	config := fs.String("client-config", "", "client JSON configuration")
+	server, ca, config := fs.String("server", "", "HTTPS controller"), fs.String("ca", "", "controller CA certificate"), fs.String("client-config", "", "client JSON configuration")
 	if err := fs.Parse(args); err != nil {
 		return true, err
 	}
@@ -99,17 +96,9 @@ func remoteSandbox(ctx context.Context, args []string, streams driver.JobIO) (bo
 	if err != nil {
 		return true, err
 	}
-	for key, dest := range map[string]*string{"BASALT_SERVER": &settings.Server, "BASALT_TOKEN": &settings.Token, "BASALT_CA": &settings.CA} {
-		if v := os.Getenv(key); v != "" {
-			*dest = v
-		}
-	}
-	if *server != "" {
-		settings.Server = *server
-	}
-	if *ca != "" {
-		settings.CA = *ca
-	}
+	settings.Server = cmp.Or(*server, os.Getenv("BASALT_SERVER"), settings.Server)
+	settings.Token = cmp.Or(os.Getenv("BASALT_TOKEN"), settings.Token)
+	settings.CA = cmp.Or(*ca, os.Getenv("BASALT_CA"), settings.CA)
 	if settings.Server == "" && fs.NFlag() == 0 && (first == "fork" || first == "merge") {
 		return false, nil
 	}
@@ -159,8 +148,7 @@ func runRemoteSandbox(ctx context.Context, client *cluster.Remote, args []string
 	}
 	if (op == "claim" || op == "fork") && key == "" {
 		var err error
-		key, err = id.New()
-		if err != nil {
+		if key, err = id.New(); err != nil {
 			return err
 		}
 		fmt.Fprintln(streams.Stderr, "Idempotency-Key:", key)
@@ -180,24 +168,17 @@ func runRemoteSandbox(ctx context.Context, client *cluster.Remote, args []string
 			return errors.New("usage: sandbox usage [--from RFC3339] [--until RFC3339] [--after ID] [--limit N] [--tenant NAME]")
 		}
 		q := url.Values{}
-		if from != "" {
-			q.Set("from", from)
-		}
-		if until != "" {
-			q.Set("until", until)
-		}
-		if after != "" {
-			q.Set("after", after)
+		for k, v := range map[string]string{"from": from, "until": until, "after": after, "tenant": tenant} {
+			if v != "" {
+				q.Set(k, v)
+			}
 		}
 		if limit > 0 {
 			q.Set("limit", strconv.Itoa(limit))
 		}
-		if tenant != "" {
-			q.Set("tenant", tenant)
-		}
 		path = "/usage"
-		if encoded := q.Encode(); encoded != "" {
-			path += "?" + encoded
+		if enc := q.Encode(); enc != "" {
+			path += "?" + enc
 		}
 	case "claim":
 		if fs.NArg() != 1 {
@@ -210,7 +191,7 @@ func runRemoteSandbox(ctx context.Context, client *cluster.Remote, args []string
 		}
 		path += "/" + fs.Arg(0)
 		switch op {
-		case "pause", "resume":
+		case "pause", "resume", "merge":
 			method, path = http.MethodPost, path+"/"+op
 			if op == "resume" {
 				body = map[string]bool{"allow_disk_fallback": allowDisk}
@@ -241,8 +222,6 @@ func runRemoteSandbox(ctx context.Context, client *cluster.Remote, args []string
 				payload["mode"] = forkMode
 			}
 			method, path, body = http.MethodPost, path+"/fork", payload
-		case "merge":
-			method, path = http.MethodPost, path+"/merge"
 		case "logs":
 			req := rpc.Request{Op: rpc.OpLogs, Cursor: after}
 			if fs.NArg() == 2 {
@@ -263,16 +242,14 @@ func runRemoteSandbox(ctx context.Context, client *cluster.Remote, args []string
 			if fs.NArg() != 2 || err != nil || port < 1 || port > 65535 {
 				return errors.New("usage: sandbox preview SANDBOX_ID PORT")
 			}
-			var result struct {
-				URL string `json:"url"`
-			}
+			var result struct{ URL string `json:"url"` }
 			if err := client.Request(ctx, http.MethodPost, path+"/preview/"+strconv.Itoa(port), "", nil, &result); err != nil {
 				return err
 			}
 			_, err = fmt.Fprintln(streams.Stdout, result.URL)
 			return err
 		}
-		if fs.NArg() != 1 {
+		if op != "rewind" && fs.NArg() != 1 {
 			return fmt.Errorf("%s requires one sandbox ID", op)
 		}
 	default:

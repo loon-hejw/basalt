@@ -1,34 +1,27 @@
 package runtime
 
 import (
-	"debug/elf"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/hejw/basalt/internal/cgroups"
+	"github.com/hejw/basalt/internal/core/process"
 	"github.com/hejw/basalt/internal/state"
 	"golang.org/x/sys/unix"
 )
 
-// ExecInContainer runs a command inside a running container's namespaces by
-// shelling out to nsenter against the container's PID. nsenter (from util-linux)
-// joins the target's mount, UTS, IPC, network and PID namespaces and executes the command.
-func ExecInContainer(st *state.Store, id string, args []string) error {
-	return ExecWithIO(st, id, args, os.Stdin, os.Stdout, os.Stderr)
-}
-
 func ExecWithIO(st *state.Store, id string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	return execWithIO(st, id, args, stdin, stdout, stderr, false)
 }
+
 func execWithIO(st *state.Store, id string, args []string, stdin io.Reader, stdout, stderr io.Writer, tty bool) error {
 	c, err := st.Load(id)
 	if err != nil {
@@ -43,7 +36,6 @@ func execWithIO(st *state.Store, id string, args []string, stdin io.Reader, stdo
 	if len(args) == 0 {
 		return fmt.Errorf("exec requires a command")
 	}
-
 	if c.Restricted {
 		exe, err := sealedForegroundHelper()
 		if err != nil {
@@ -61,39 +53,32 @@ func execWithIO(st *state.Store, id string, args []string, stdin io.Reader, stdo
 		}
 		defer group.Close()
 		cmd := foregroundCommandWithUserNS(proc, exe, !c.HostUserNS, append([]string{PayloadExec}, args...))
-		cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
 		imageEnv, _ := json.Marshal(c.ImageEnv)
 		explicitEnv, _ := json.Marshal(c.Env)
-		cmd.Env = append(cmd.Env, envImage+"="+string(imageEnv), envExplicit+"="+string(explicitEnv), envWorkdir+"="+c.WorkingDir)
+		cmd.Env = []string{
+			"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+			envImage + "=" + string(imageEnv), envExplicit + "=" + string(explicitEnv), envWorkdir + "=" + c.WorkingDir,
+		}
 		if len(c.Capabilities) > 0 {
 			capData, _ := json.Marshal(c.Capabilities)
 			cmd.Env = append(cmd.Env, envCapabilities+"="+string(capData))
 		}
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Pdeathsig: syscall.SIGKILL, Credential: &syscall.Credential{Uid: 0, Gid: 0, Groups: []uint32{}}, UseCgroupFD: true, CgroupFD: int(group.Fd())}
-		if rootlessService() {
-			cmd.SysProcAttr.Credential.NoSetGroups = true
-		}
 		if tty {
 			cmd.Env = append(cmd.Env, "BASALT_EXEC_TTY=1")
 		}
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+		cmd.SysProcAttr = &syscall.SysProcAttr{
+			Setsid: true, Pdeathsig: syscall.SIGKILL,
+			Credential:  &syscall.Credential{Uid: 0, Gid: 0, Groups: []uint32{}, NoSetGroups: rootlessService()},
+			UseCgroupFD: true, CgroupFD: int(group.Fd()),
+		}
 		return runForegroundExec(cmd)
 	}
-	// nsenter -t <pid> -m -u -i -n -p -- <cmd...>
-	nsenterArgs := []string{
-		"-t", strconv.Itoa(c.PID),
-		"-m", "-u", "-i", "-n", "-p",
-		"--",
-	}
-	nsenterArgs = append(nsenterArgs, args...)
-
-	cmd := exec.Command("nsenter", nsenterArgs...)
+	cmd := exec.Command("nsenter", append([]string{"-t", strconv.Itoa(c.PID), "-m", "-u", "-i", "-n", "-p", "--"}, args...)...)
 	if tty {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	}
-	cmd.Stdin = stdin
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	return cmd.Run()
 }
 
@@ -102,17 +87,11 @@ func foregroundCommand(proc, exe *os.File, args []string) *exec.Cmd {
 }
 
 func foregroundCommandWithUserNS(proc, exe *os.File, joinUserNS bool, args []string) *exec.Cmd {
-	// nsenter opens these paths relative to the pinned proc directory, then
-	// installs both the container root and cwd before it forks. The directory
-	// fd itself is close-on-exec and never enters the container.
 	flags := []string{"--preserve-credentials", "--setuid=0", "--setgid=0"}
 	if joinUserNS {
 		flags = append(flags, "--user=ns/user")
 	}
-	flags = append(flags,
-		"--mount=ns/mnt", "--pid=ns/pid", "--ipc=ns/ipc", "--uts=ns/uts", "--net=ns/net",
-		"--root=root", "--wd=root", "--", "/proc/self/fd/3",
-	)
+	flags = append(flags, "--mount=ns/mnt", "--pid=ns/pid", "--ipc=ns/ipc", "--uts=ns/uts", "--net=ns/net", "--root=root", "--wd=root", "--", "/proc/self/fd/3")
 	cmd := exec.Command("nsenter", append(flags, args...)...)
 	cmd.Dir = fmt.Sprintf("/proc/self/fd/%d", proc.Fd())
 	cmd.ExtraFiles = []*os.File{exe}
@@ -135,7 +114,6 @@ func sealedForegroundHelper() (*os.File, error) {
 	const flags = unix.MFD_ALLOW_SEALING | unix.MFD_CLOEXEC
 	fd, err := unix.MemfdCreate("basalt-exec", flags|unix.MFD_EXEC)
 	if errors.Is(err, unix.EINVAL) {
-		// Kernels predating MFD_EXEC create executable memfds by default.
 		fd, err = unix.MemfdCreate("basalt-exec", flags)
 	}
 	if err != nil {
@@ -146,10 +124,7 @@ func sealedForegroundHelper() (*os.File, error) {
 	if _, err := io.Copy(f, exe); err != nil {
 		return nil, err
 	}
-	if err := f.Chown(0, 0); err != nil {
-		return nil, err
-	}
-	if err := f.Chmod(0711); err != nil {
+	if err := errors.Join(f.Chown(0, 0), f.Chmod(0711)); err != nil {
 		return nil, err
 	}
 	const seals = unix.F_SEAL_WRITE | unix.F_SEAL_SHRINK | unix.F_SEAL_GROW | unix.F_SEAL_SEAL
@@ -159,30 +134,20 @@ func sealedForegroundHelper() (*os.File, error) {
 	return os.OpenFile(fmt.Sprintf("/proc/self/fd/%d", fd), unix.O_PATH, 0)
 }
 
-// The workload root must never supply a loader to the namespace setup helper.
 func checkForegroundHelper(exe *os.File, dumpMode string) error {
-	// For an execute-only image the kernel applies suid_dumpable at execve.
 	if dumpMode != "0" && dumpMode != "2" {
 		return errors.New("restricted exec requires fs.suid_dumpable to be 0 or 2")
 	}
-	const message = "restricted exec requires the static Linux build from make build-linux"
+	const msg = "restricted exec requires the static Linux build from make build-linux"
 	if _, _, err := syscall.AllThreadsSyscall(syscall.SYS_GETPID, 0, 0, 0); err != 0 {
-		return fmt.Errorf("%s: %w", message, err)
+		return fmt.Errorf("%s: %w", msg, err)
 	}
-	binary, err := elf.NewFile(exe)
-	if err != nil {
-		return err
-	}
-	for _, p := range binary.Progs {
-		if p.Type == elf.PT_INTERP {
-			return fmt.Errorf("%s: executable uses a dynamic loader", message)
-		}
+	if err := process.CheckStaticELF(exe); err != nil {
+		return fmt.Errorf("%s: %w", msg, err)
 	}
 	return nil
 }
 
-// The pipe belongs to this CLI. Signals queue during nsenter startup and EOF
-// reaches the in-namespace waiter even if the CLI is killed without cleanup.
 func runForegroundExec(cmd *exec.Cmd) error {
 	reader, control, err := os.Pipe()
 	if err != nil {
@@ -190,9 +155,6 @@ func runForegroundExec(cmd *exec.Cmd) error {
 	}
 	defer control.Close()
 	cmd.ExtraFiles = append(cmd.ExtraFiles, reader)
-	signals := make(chan os.Signal, 4)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
-	defer signal.Stop(signals)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := cmd.Start(); err != nil {
@@ -200,14 +162,7 @@ func runForegroundExec(cmd *exec.Cmd) error {
 		return err
 	}
 	reader.Close()
-	wait := make(chan error, 1)
-	go func() { wait <- cmd.Wait() }()
-	for {
-		select {
-		case sig := <-signals:
-			_, _ = control.Write([]byte{byte(sig.(syscall.Signal))})
-		case err := <-wait:
-			return err
-		}
-	}
+	stop := forwardSignals(func(sig os.Signal) { _, _ = control.Write([]byte{byte(sig.(syscall.Signal))}) }, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+	defer stop()
+	return cmd.Wait()
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"sync"
 	"syscall"
 
@@ -15,8 +14,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Each checkout has its own connected endpoint. Closing it discards an
-// unfinished checkout, including when the namespace or its caller disappears.
 func ProcessSocketPair() (*os.File, *os.File, error) {
 	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
@@ -32,9 +29,9 @@ func packetConn(f *os.File) (*net.UnixConn, error) {
 	}
 	return c.(*net.UnixConn), nil
 }
+
 func recvFiles(conn *net.UnixConn) (string, []*os.File, error) {
-	b := make([]byte, 4096)
-	oob := make([]byte, unix.CmsgSpace(4*4))
+	b, oob := make([]byte, 4096), make([]byte, unix.CmsgSpace(4*4))
 	n, on, flags, _, err := conn.ReadMsgUnix(b, oob)
 	if err != nil {
 		return "", nil, err
@@ -63,6 +60,7 @@ func recvFiles(conn *net.UnixConn) (string, []*os.File, error) {
 	}
 	return string(b[:n]), files, nil
 }
+
 func requestCacheFiles(ctx context.Context, channel *os.File) ([]*os.File, func(int) error, error) {
 	local, peer, err := ProcessSocketPair()
 	if err != nil {
@@ -118,8 +116,7 @@ func ServeProcessCaches(ctx context.Context, channel *os.File, acquire func(cont
 		return err
 	}
 	defer conn.Close()
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	defer stop()
+	defer context.AfterFunc(ctx, func() { conn.Close() })()
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
@@ -142,8 +139,7 @@ func ServeProcessCaches(ctx context.Context, channel *os.File, acquire func(cont
 			defer peer.Close()
 			checkout, cancel := context.WithCancel(ctx)
 			defer cancel()
-			abandon := context.AfterFunc(ctx, func() { peer.Close() })
-			defer abandon()
+			defer context.AfterFunc(ctx, func() { peer.Close() })()
 			type outcome struct {
 				publish bool
 				err     error
@@ -166,18 +162,15 @@ func ServeProcessCaches(ctx context.Context, channel *os.File, acquire func(cont
 				if err := sendCheckoutMounts(ctx, peer, set.Entries); err != nil {
 					return err
 				}
-				end := <-finished
-				if end.err != nil {
+				if end := <-finished; end.err != nil {
 					return end.err
-				}
-				if end.publish {
+				} else if end.publish {
 					return set.Publish()
 				}
 				return nil
 			}()
-			reply = errors.Join(reply, set.Close())
 			msg := "ok"
-			if reply != nil {
+			if reply = errors.Join(reply, set.Close()); reply != nil {
 				msg = reply.Error()
 			}
 			_, _ = peer.Write([]byte(msg))
@@ -187,8 +180,6 @@ func ServeProcessCaches(ctx context.Context, channel *os.File, acquire func(cont
 
 const CacheMountCommand = "__process_cache_mounts"
 
-// A rootless owner can clone mounts in a private user namespace. The clone
-// retains the filesystem's enforced checkout quota and the original owner map.
 func sendCheckoutMounts(ctx context.Context, peer *net.UnixConn, entries []cachemount.Lease) error {
 	if os.Geteuid() == 0 {
 		return writeMountFiles(peer, entries)
@@ -198,19 +189,21 @@ func sendCheckoutMounts(ctx context.Context, peer *net.UnixConn, entries []cache
 		return err
 	}
 	defer f.Close()
-	args, err := json.Marshal(entries)
+	attr := &syscall.SysProcAttr{
+		Cloneflags: unix.CLONE_NEWUSER | unix.CLONE_NEWNS, GidMappingsEnableSetgroups: false,
+		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Geteuid(), Size: 1}},
+		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getegid(), Size: 1}},
+	}
+	cmd, err := selfCommand(ctx, CacheMountCommand, "BASALT_CACHE_MOUNTS", entries, nil, attr, f)
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "/proc/self/exe", CacheMountCommand)
-	cmd.Env = []string{"BASALT_CACHE_MOUNTS=" + string(args)}
-	cmd.ExtraFiles = []*os.File{f}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWUSER | unix.CLONE_NEWNS, UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Geteuid(), Size: 1}}, GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getegid(), Size: 1}}, GidMappingsEnableSetgroups: false}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("prepare rootless checkout mount: %w: %s", err, out)
 	}
 	return nil
 }
+
 func CacheMountInit() error {
 	if os.Geteuid() != 0 {
 		return errors.New("expected checkout user namespace")
@@ -228,6 +221,7 @@ func CacheMountInit() error {
 	defer conn.Close()
 	return writeMountFiles(conn, entries)
 }
+
 func writeMountFiles(peer *net.UnixConn, entries []cachemount.Lease) error {
 	var fds []int
 	defer func() {

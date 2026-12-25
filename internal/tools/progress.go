@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,10 +11,10 @@ import (
 	"time"
 
 	"github.com/hejw/basalt/internal/rpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Older clients consume an ordinary JSON response for synchronous tools. Only
-// a request supplying a progress token needs an SSE response to its own POST.
+// ProgressRequest reports whether r is an exec tool call carrying a progressToken.
 func ProgressRequest(w http.ResponseWriter, r *http.Request) (bool, error) {
 	if r.Method != http.MethodPost || r.Body == nil {
 		return false, nil
@@ -24,7 +25,7 @@ func ProgressRequest(w http.ResponseWriter, r *http.Request) (bool, error) {
 		return false, err
 	}
 	r.Body = io.NopCloser(bytes.NewReader(b))
-	var envelope struct {
+	var env struct {
 		Method string
 		Params struct {
 			Name string
@@ -33,22 +34,21 @@ func ProgressRequest(w http.ResponseWriter, r *http.Request) (bool, error) {
 			} `json:"_meta"`
 		}
 	}
-	_ = json.Unmarshal(b, &envelope) // the MCP SDK owns protocol errors
-	return envelope.Method == "tools/call" && envelope.Params.Name == "exec" && envelope.Params.Meta.Token != nil, nil
+	_ = json.Unmarshal(b, &env)
+	return env.Method == "tools/call" && env.Params.Name == "exec" && env.Params.Meta.Token != nil, nil
 }
 
 type progressChunk struct {
 	stream string
 	data   []byte
 }
+
 type progress struct {
 	ctx    context.Context
 	chunks chan progressChunk
 	done   chan struct{}
 }
 
-// Publish the first chunk immediately. Coalesce subsequent writes so lots of
-// small writes do not generate a JSON-RPC notification for each byte.
 func newProgress(ctx context.Context, notify func(int, string) error) *progress {
 	p := &progress{ctx: ctx, chunks: make(chan progressChunk, 8), done: make(chan struct{})}
 	go func() {
@@ -56,20 +56,16 @@ func newProgress(ctx context.Context, notify func(int, string) error) *progress 
 		tick := time.NewTicker(100 * time.Millisecond)
 		defer tick.Stop()
 		pending := map[string]*bytes.Buffer{"stdout": {}, "stderr": {}}
-		n := 0
-		failed := false
+		n, failed := 0, false
 		flush := func() {
 			for _, stream := range []string{"stdout", "stderr"} {
-				b := pending[stream]
-				if b.Len() == 0 {
-					continue
+				if b := pending[stream]; b.Len() > 0 {
+					n++
+					if !failed && ctx.Err() == nil {
+						failed = notify(n, stream+" "+strings.ToValidUTF8(b.String(), "\uFFFD")) != nil
+					}
+					b.Reset()
 				}
-				n++
-				if !failed && ctx.Err() == nil {
-					msg := stream + " " + strings.ToValidUTF8(b.String(), "\uFFFD")
-					failed = notify(n, msg) != nil
-				}
-				b.Reset()
 			}
 		}
 		for {
@@ -100,10 +96,9 @@ type progressWriter struct {
 }
 
 func (p *progress) writer(stream string) io.Writer { return &progressWriter{p, stream, rpc.MaxOutput} }
+func (p *progress) finish()                        { close(p.chunks); <-p.done }
 func (w *progressWriter) Write(b []byte) (int, error) {
-	n := len(b)
-	size := min(n, w.remaining)
-	if size > 0 {
+	if size := min(len(b), w.remaining); size > 0 {
 		w.remaining -= size
 		select {
 		case w.p.chunks <- progressChunk{w.stream, bytes.Clone(b[:size])}:
@@ -111,6 +106,52 @@ func (w *progressWriter) Write(b []byte) (int, error) {
 			return 0, w.p.ctx.Err()
 		}
 	}
+	return len(b), nil
+}
+
+// StdioTransport accepts JSON whitespace between a message and its line ending.
+func StdioTransport(input io.Reader, output io.Writer) *mcp.IOTransport {
+	reader, ok := input.(io.ReadCloser)
+	if !ok {
+		reader = io.NopCloser(input)
+	}
+	writer, ok := output.(io.WriteCloser)
+	if !ok {
+		writer = stdioOutput{output}
+	}
+	lines := bufio.NewScanner(input)
+	lines.Buffer(nil, mcp.DefaultMaxLineLength+2)
+	return &mcp.IOTransport{Reader: &stdioInput{Closer: reader, lines: lines}, Writer: writer}
+}
+
+type stdioOutput struct{ io.Writer }
+
+func (stdioOutput) Close() error { return nil }
+
+type stdioInput struct {
+	io.Closer
+	lines   *bufio.Scanner
+	pending []byte
+}
+
+func (r *stdioInput) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if len(r.pending) == 0 {
+		if !r.lines.Scan() {
+			if err := r.lines.Err(); err != nil {
+				return 0, err
+			}
+			return 0, io.EOF
+		}
+		line := r.lines.Bytes()
+		if len(line) > mcp.DefaultMaxLineLength {
+			return 0, bufio.ErrTooLong
+		}
+		r.pending = append(bytes.TrimRight(line, " \t\r"), '\n')
+	}
+	n := copy(p, r.pending)
+	r.pending = r.pending[n:]
 	return n, nil
 }
-func (p *progress) finish() { close(p.chunks); <-p.done }

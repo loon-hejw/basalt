@@ -35,31 +35,20 @@ func TestClassicJobPublishesAfterCleanupDeadline(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	root := t.TempDir()
+	root, parent := t.TempDir(), t.TempDir()
 	b := &Backend{Store: state.NewStore(root)}
-	parent := t.TempDir()
-	if err := os.Chmod(parent, 0700); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.Chmod(parent, 0700))
 	work := filepath.Join(parent, "work")
-	if err := os.Mkdir(work, 0700); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.Mkdir(work, 0700))
 	input, resume, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer input.Close()
 	defer resume.Close()
 	ready, output, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer ready.Close()
 	target, err := os.MkdirTemp("/", "basalt-job-test-")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer os.Remove(target)
 	spec := driver.Spec{Privileged: true, Network: driver.NetBridge, WorkingDir: target, TimeoutSec: 4,
 		Args: []string{"/bin/sh", "-ec", "echo completed > result; printf ready; read go"}}
@@ -77,16 +66,11 @@ func TestClassicJobPublishesAfterCleanupDeadline(t *testing.T) {
 	if _, err := io.ReadFull(ready, marker[:]); err != nil {
 		t.Fatalf("job startup: %v (%v): %s", <-done, err, &stderr)
 	}
-	// Address allocation is complete. RemoveContainer must reacquire this
-	// lock to release the address after the command exits.
 	lock, err := storage.Lock(filepath.Join(root, "network", "allocations.json.lock"), false, 0755)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer lock.Close()
-	if _, err := resume.WriteString("go\n"); err != nil {
-		t.Fatal(err)
-	}
+	_, err = resume.WriteString("go\n")
+	must(t, err)
 	select {
 	case err := <-done:
 		t.Fatalf("job finished before releasing the cleanup lock: %v", err)
@@ -97,50 +81,43 @@ func TestClassicJobPublishesAfterCleanupDeadline(t *testing.T) {
 		t.Fatalf("job: %v: %s", err, &stderr)
 	}
 	result := filepath.Join(work, "result")
-	if data, err := os.ReadFile(result); err != nil || string(data) != "completed\n" {
-		t.Fatalf("completed workspace %q: %v", data, err)
+	checkResult := func(want string) {
+		t.Helper()
+		if data, err := os.ReadFile(result); err != nil || string(data) != want {
+			t.Fatalf("workspace %q, want %q (%v)", data, want, err)
+		}
 	}
-	spec.Network = driver.NetNone
-	spec.Args = []string{"/bin/sh", "-c", "echo ordinary > result; exit 124"}
+	checkResult("completed\n")
+	spec.Network, spec.Args = driver.NetNone, []string{"/bin/sh", "-c", "echo ordinary > result; exit 124"}
 	if code, err := b.RunJob(ctx, spec, driver.JobIO{WorkspaceDir: work}); err != nil || code != 124 {
 		t.Fatalf("command exit: %d, %v", code, err)
 	}
-	spec.TimeoutSec = 1
-	spec.Args = []string{"/bin/sh", "-c", "echo partial > result; exec sleep 60"}
+	spec.TimeoutSec, spec.Args = 1, []string{"/bin/sh", "-c", "echo partial > result; exec sleep 60"}
 	if code, err := b.RunJob(ctx, spec, driver.JobIO{WorkspaceDir: work}); err != nil || code != 124 {
 		t.Fatalf("timeout: %d, %v", code, err)
 	}
-	if data, err := os.ReadFile(result); err != nil || string(data) != "ordinary\n" {
-		t.Fatalf("workspace after timeout %q: %v", data, err)
-	}
+	checkResult("ordinary\n")
 	jobCtx, cancelJob := context.WithCancel(ctx)
 	defer cancelJob()
 	r, w := io.Pipe()
 	go func() {
-		var marker [1]byte
-		if _, err := r.Read(marker[:]); err == nil {
+		var b [1]byte
+		if _, err := r.Read(b[:]); err == nil {
 			cancelJob()
 		}
 		r.Close()
 	}()
-	spec.TimeoutSec = 0
-	spec.Args = []string{"/bin/sh", "-c", "echo partial > result; printf x; exec sleep 60"}
+	spec.TimeoutSec, spec.Args = 0, []string{"/bin/sh", "-c", "echo partial > result; printf x; exec sleep 60"}
 	code, err := b.RunJob(jobCtx, spec, driver.JobIO{WorkspaceDir: work, Stdout: w})
 	w.Close()
 	if code != -1 || !errors.Is(err, context.Canceled) {
 		t.Fatalf("caller cancellation: %d, %v", code, err)
 	}
-
-	// Damage only this fixture's allocation record after setup. Address
-	// release must report its decode error even though the command exits 0.
-	spec.Network = driver.NetBridge
-	spec.Args = []string{"/bin/sh", "-ec", `echo discard > result; echo invalid > "$1"`, "job", filepath.Join(root, "network", "allocations.json")}
+	spec.Network, spec.Args = driver.NetBridge, []string{"/bin/sh", "-ec", `echo discard > result; echo invalid > "$1"`, "job", filepath.Join(root, "network", "allocations.json")}
 	code, err = b.RunJob(ctx, spec, driver.JobIO{WorkspaceDir: work})
 	var syntax *json.SyntaxError
 	if code != -1 || !errors.As(err, &syntax) {
 		t.Fatalf("cleanup failure: %d, %v", code, err)
 	}
-	if data, err := os.ReadFile(result); err != nil || string(data) != "ordinary\n" {
-		t.Fatalf("workspace after failed job %q: %v", data, err)
-	}
+	checkResult("ordinary\n")
 }

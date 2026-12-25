@@ -20,8 +20,6 @@ type containerImageRoot struct {
 	Manifest    image.ImageManifest `json:"image_manifest,omitempty"`
 }
 
-// prepareRootfs pins the exact image selected on first start. A stopped
-// container can remount its existing upper even after its tag is removed.
 func prepareRootfs(store *image.Store, imageRef, containerID string, uid, gid int) (string, image.ImageManifest, func() error, error) {
 	var pin containerImageRoot
 	lock, err := store.LockLayers(true)
@@ -31,14 +29,10 @@ func prepareRootfs(store *image.Store, imageRef, containerID string, uid, gid in
 	defer lock.Close()
 	cdir := storage.ContainerDir(store.Root, containerID)
 	owner := filepath.Join(cdir, "image-root.json")
-	err = storage.ReadJSON(owner, &pin)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err = storage.ReadJSON(owner, &pin); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", pin.Manifest, nil, err
 	}
 	if len(pin.Manifest.Layers) == 0 && pin.Root != "" {
-		// Legacy pins record only their materialized lower. The state that
-		// launched that lower keeps its resolved configuration even if the
-		// tag has since been replaced or removed.
 		prior, err := state.NewStore(store.Root).Load(containerID)
 		if err != nil {
 			return "", pin.Manifest, nil, err
@@ -49,8 +43,7 @@ func prepareRootfs(store *image.Store, imageRef, containerID string, uid, gid in
 		if err != nil {
 			return "", pin.Manifest, nil, err
 		}
-		pin.Manifest, err = store.Lookup(ref)
-		if err != nil {
+		if pin.Manifest, err = store.Lookup(ref); err != nil {
 			return "", pin.Manifest, nil, fmt.Errorf("image %q: %w", imageRef, err)
 		}
 	}
@@ -74,8 +67,7 @@ func prepareRootfs(store *image.Store, imageRef, containerID string, uid, gid in
 		}
 		return image.UnmountOverlay(merged)
 	}
-	err = storage.WriteJSON(owner, &pin, 0755, 0600)
-	if err == nil {
+	if err = storage.WriteJSON(owner, &pin, 0755, 0600); err == nil {
 		err = store.BindRoot(owner)
 	}
 	if err != nil {
@@ -85,10 +77,11 @@ func prepareRootfs(store *image.Store, imageRef, containerID string, uid, gid in
 }
 
 func (p *containerImageRoot) mount(store *image.Store, upper, work, merged string, uid, gid int) error {
-	if rootlessService() {
-		return p.mountRootless(store, upper, work, merged, uid, gid)
+	rootless := rootlessService()
+	if rootless && p.PrivateTree {
+		return nil
 	}
-	if p.Root != "" {
+	if !rootless && p.Root != "" {
 		return image.MountOverlay([]string{p.Root}, upper, work, merged)
 	}
 	ctx := context.Background()
@@ -96,92 +89,60 @@ func (p *containerImageRoot) mount(store *image.Store, upper, work, merged strin
 	if err != nil {
 		return err
 	}
-	lowers, err := store.NativeLowers(view, uid > 0)
-	if err != nil {
-		return err
-	}
-	if len(lowers) != 0 {
-		var ns *os.File
-		if uid > 0 {
-			ns, err = volumeUserNS(serviceIDs{uid, gid}, serviceIDs{})
-			if ns != nil {
-				defer ns.Close()
-			}
-		}
-		if err == nil {
-			err = image.MountLowers(lowers, upper, work, merged, ns, false)
-		}
-		if err == nil {
-			p.Layers = lowers
-			return nil
-		}
-		if !image.UnsupportedOverlay(err) {
+	if p.Root == "" && (!rootless || uid == 0) {
+		lowers, err := store.NativeLowers(view, !rootless && uid > 0)
+		if err != nil {
 			return err
 		}
-	}
-	if uid > 0 {
-		p.Root, err = store.MaterializeServiceRoot(ctx, view, uid, gid)
-	} else {
-		p.Root, err = store.MaterializeRoot(ctx, view)
-	}
-	if err != nil {
-		return err
-	}
-	p.Layers = nil
-	return image.MountOverlay([]string{p.Root}, upper, work, merged)
-}
-
-func (p *containerImageRoot) mountRootless(store *image.Store, upper, work, merged string, uid, gid int) error {
-	if p.PrivateTree {
-		return nil
-	}
-	ctx := context.Background()
-	view, err := store.View(ctx, p.Manifest)
-	if err != nil {
-		return err
-	}
-	if p.Root == "" && uid == 0 {
-		ls, e := store.NativeLowers(view, false)
-		if e != nil {
-			return e
-		}
-		if len(ls) > 0 {
-			if e = image.MountLowers(ls, upper, work, merged, nil, true); e == nil {
-				p.Layers = ls
+		if len(lowers) > 0 {
+			var ns *os.File
+			if !rootless && uid > 0 {
+				if ns, err = volumeUserNS(serviceIDs{uid, gid}, serviceIDs{}); ns != nil {
+					defer ns.Close()
+				}
+			}
+			if err == nil {
+				err = image.MountLowers(lowers, upper, work, merged, ns, rootless)
+			}
+			if err == nil {
+				p.Layers = lowers
 				return nil
-			} else if !image.UnsupportedOverlay(e) {
-				return e
+			}
+			if !image.UnsupportedOverlay(err) {
+				return err
 			}
 		}
 	}
 	if p.Root == "" {
-		if uid == 0 {
-			p.Root, err = store.MaterializeSingleID(ctx, view)
-		} else {
+		switch {
+		case uid > 0:
 			p.Root, err = store.MaterializeServiceRoot(ctx, view, uid, gid)
+		case rootless:
+			p.Root, err = store.MaterializeSingleID(ctx, view)
+		default:
+			p.Root, err = store.MaterializeRoot(ctx, view)
 		}
 		if err != nil {
 			return err
 		}
+	}
+	if !rootless {
+		p.Layers = nil
+		return image.MountOverlay([]string{p.Root}, upper, work, merged)
 	}
 	if err = image.MountLowers([]string{p.Root}, upper, work, merged, nil, true); err == nil {
 		return nil
 	} else if !image.UnsupportedOverlay(err) {
 		return err
 	}
-	// The published private tree persists writes across starts on filesystems
-	// where the kernel cannot mount userxattr OverlayFS.
-	children, err := os.ReadDir(upper)
-	if err != nil {
+	if children, err := os.ReadDir(upper); err != nil {
 		return err
-	}
-	if len(children) > 0 {
+	} else if len(children) > 0 {
 		return errors.New("cannot switch an existing writable overlay to a materialized root")
 	}
 	if data, e := exec.Command("cp", "-a", "--reflink=auto", "--", p.Root+"/.", merged).CombinedOutput(); e != nil {
 		return fmt.Errorf("materialize rootless image: %w: %s", e, data)
 	}
-	p.PrivateTree = true
-	p.Layers = nil
+	p.PrivateTree, p.Layers = true, nil
 	return nil
 }

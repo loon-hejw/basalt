@@ -17,8 +17,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// A native lower is a distinct directory tree. The portable layer keeps
-// its OCI markers and the metadata index used by the ext4 builder.
 func (s *Store) prepareNativeLayer(id, source string, members map[string]Member) error {
 	dest := s.nativePath(id)
 	if st, err := os.Stat(dest); err == nil && st.IsDir() {
@@ -28,22 +26,18 @@ func (s *Store) prepareNativeLayer(id, source string, members map[string]Member)
 	}
 	v := &View{Files: map[string]Member{}}
 	if err := v.applyLayer(source, members); err != nil {
-		// Resolution may depend on the preceding image. The complete
-		// image view still validates every link and reports invalid paths.
 		return nil
 	}
 	var markers []string
 	for name := range members {
-		base := filepath.Base(name)
-		if !strings.HasPrefix(base, ".wh.") {
+		target, ok := strings.CutPrefix(filepath.Base(name), ".wh.")
+		if !ok {
 			continue
 		}
-		target := strings.TrimPrefix(base, ".wh.")
 		if target == "" || target == "." || target == ".." {
 			return nil
 		}
-		resolved, err := v.imagePath(name)
-		if err != nil || resolved != name {
+		if resolved, err := v.imagePath(name); err != nil || resolved != name {
 			return nil
 		}
 		for dir := filepath.Dir(name); dir != "."; dir = filepath.Dir(dir) {
@@ -54,7 +48,6 @@ func (s *Store) prepareNativeLayer(id, source string, members map[string]Member)
 		}
 		markers = append(markers, name)
 	}
-
 	dir := filepath.Dir(dest)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -69,12 +62,11 @@ func (s *Store) prepareNativeLayer(id, source string, members map[string]Member)
 		for _, name := range markers {
 			parent, base := filepath.Dir(name), filepath.Base(name)
 			target := filepath.Join(parent, strings.TrimPrefix(base, ".wh."))
+			var err error
 			switch {
 			case base == ".wh..wh..opq":
 				err = setOpaque(filepath.Join(tmp, parent))
 			case v.Files[target].Type == tar.TypeDir:
-				// A whiteout and a new directory at the same path replace
-				// the complete old subtree.
 				err = setOpaque(filepath.Join(tmp, target))
 			case v.Files[target].Type == 0:
 				err = unix.Mknod(filepath.Join(tmp, target), unix.S_IFCHR|0600, 0)
@@ -93,9 +85,7 @@ func (s *Store) prepareNativeLayer(id, source string, members map[string]Member)
 		return err
 	}
 	if err = os.Rename(tmp, dest); errors.Is(err, unix.EEXIST) || errors.Is(err, unix.ENOTEMPTY) {
-		// Concurrent imports publish an equivalent complete projection.
-		st, check := os.Stat(dest)
-		if check == nil && st.IsDir() {
+		if st, check := os.Stat(dest); check == nil && st.IsDir() {
 			return nil
 		}
 	}
@@ -122,8 +112,6 @@ func nativePayload(e Member, target string) error {
 	stat := st.Sys().(*syscall.Stat_t)
 	sameOwners := os.Geteuid() != 0 || int(stat.Uid) == e.UID && int(stat.Gid) == e.GID
 	if stat.Nlink == 1 && sameOwners && int64(stat.Mode&07777) == e.Mode&01777 {
-		// Both directory trees are still private. A matching inode may be
-		// shared without changing the original payload's access rights.
 		if err := os.Link(e.Source, target); err == nil {
 			return nil
 		} else if !errors.Is(err, unix.EXDEV) && !errors.Is(err, unix.EPERM) && !errors.Is(err, unix.EMLINK) {
@@ -133,8 +121,6 @@ func nativePayload(e Member, target string) error {
 	return copyRegular(e, target)
 }
 
-// UnsupportedOverlay identifies kernel and filesystem compatibility errors
-// that allow a merged lower fallback. I/O and space errors remain visible.
 func UnsupportedOverlay(err error) bool {
 	return errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENODEV) || errors.Is(err, unix.EOPNOTSUPP) ||
 		errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.E2BIG) || errors.Is(err, unix.ELOOP)
@@ -178,8 +164,7 @@ func (s *Store) sandboxLowers(ctx context.Context, v *View, writable bool) ([]st
 	if err != nil || len(lowers) == 0 {
 		return nil, err
 	}
-	ok, err := s.probeSandboxLowers(ctx, lowers, writable)
-	if err != nil || !ok {
+	if ok, err := s.probeSandboxLowers(ctx, lowers, writable); err != nil || !ok {
 		return nil, err
 	}
 	return lowers, nil

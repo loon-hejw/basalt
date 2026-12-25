@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"net"
 	"net/http"
@@ -54,20 +53,18 @@ func (f previewTransport) RoundTrip(r *http.Request) (*http.Response, error) { r
 func previewFixture(t *testing.T, port string) (*server, *previewStore) {
 	t.Helper()
 	key := filepath.Join(t.TempDir(), "preview.key")
-	if err := os.WriteFile(key, []byte(strings.Repeat("k", 32)), 0600); err != nil {
-		t.Fatal(err)
-	}
-	g, err := preview.Open(preview.Config{ControlOrigin: "https://control.example.test" + port, Domain: "apps.preview.test" + port, SigningKeyFile: key})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(key, []byte(strings.Repeat("k", 32)), 0600))
+	g := mustVal(preview.Open(preview.Config{ControlOrigin: "https://control.example.test" + port, Domain: "apps.preview.test" + port, SigningKeyFile: key}))(t)
 	now := time.Now()
-	store := &previewStore{t: Task{ID: previewID, State: "running", Node: "node", Tenant: "red", Owner: "alice", Ready: &now,
+	st := &previewStore{t: Task{ID: previewID, State: "running", Node: "node", Tenant: "red", Owner: "alice", Ready: &now,
 		Spec: Spec{Kind: "session", Policy: &policy.Policy{Version: 1, AllowPreviewPorts: []int{8080}}}}}
-	cfg := ServerConfig{Workers: map[string]string{"node": "https://worker.test"}, Credentials: map[string]Principal{}, IdentityProxies: []string{"identity.test"}}
-	for _, pair := range [][2]string{{"red", "alice"}, {"red", "bob"}, {"blue", "alice"}} {
-		h := sha256.Sum256([]byte(pair[0] + "-" + pair[1]))
-		cfg.Credentials[hex.EncodeToString(h[:])] = Principal{Tenant: pair[0], Owner: pair[1], Permissions: []string{permissionExecute, permissionManage}}
+	cfg := ServerConfig{
+		Workers: map[string]string{"node": "https://worker.test"}, IdentityProxies: []string{"identity.test"},
+		Credentials: makeCreds(map[string]Principal{
+			"red-alice":  {Tenant: "red", Owner: "alice", Permissions: []string{permissionExecute, permissionManage}},
+			"red-bob":    {Tenant: "red", Owner: "bob", Permissions: []string{permissionExecute, permissionManage}},
+			"blue-alice": {Tenant: "blue", Owner: "alice", Permissions: []string{permissionExecute, permissionManage}},
+		}),
 	}
 	app := previewTransport(func(r *http.Request) (*http.Response, error) {
 		for _, name := range []string{"Authorization", preview.TenantHeader, preview.OwnerHeader, preview.PathHeader, "X-Basalt-Owner", "X-Forwarded-Host"} {
@@ -107,24 +104,20 @@ func previewFixture(t *testing.T, port string) (*server, *previewStore) {
 		preview.Forward(w, r, app, url.URL{Scheme: "http", Host: "127.0.0.1:8080"}, r.Header.Get(preview.PathHeader), "", "", true)
 		return w.Result(), nil
 	})
-	s := &server{preview: g, store: store, cfg: cfg, clients: map[string]*http.Client{"node": {Transport: worker}}}
+	s := &server{preview: g, store: st, cfg: cfg, clients: map[string]*http.Client{"node": {Transport: worker}}}
 	s.reportChanged("node", Report{Backends: map[string]Offer{"microvm": {Preview: true}}})
-	return s, store
+	return s, st
 }
 
 func TestPreviewBrowserGrant(t *testing.T) {
-	s, store := previewFixture(t, "")
-	handler := s.routes()
-	control := s.preview.Control.String()
-	app := "https://" + s.preview.Host(previewID, 8080)
-	entry := control + "/v1/sandboxes/" + previewID + "/preview/"
+	s, st := previewFixture(t, "")
+	handler, control := s.routes(), s.preview.Control.String()
+	app, entry := "https://"+s.preview.Host(previewID, 8080), control+"/v1/sandboxes/"+previewID+"/preview/"
 	do := func(r *http.Request, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
-		if w.Code != want {
-			t.Fatalf("%s %s: %d, want %d: %s", r.Method, r.URL.Path, w.Code, want, w.Body.String())
-		}
+		check(t, w.Code == want, r.Method, r.URL.Path, w.Code, "want", want, w.Body.String())
 		return w
 	}
 	for _, tc := range []struct {
@@ -133,24 +126,18 @@ func TestPreviewBrowserGrant(t *testing.T) {
 	}{
 		{"red-alice", "8080", 200}, {"red-bob", "8080", 403}, {"blue-alice", "8080", 403}, {"red-alice", "3128", 403}, {"red-alice", "9999", 403}, {"", "8080", 401},
 	} {
-		r := httptest.NewRequest("POST", entry+tc.port, nil)
-		if tc.token != "" {
-			r.Header.Set("Authorization", "Bearer "+tc.token)
-		}
-		do(r, tc.want)
+		check(t, doAuthReq(handler, "POST", entry+tc.port, tc.token, nil).Code == tc.want, tc)
 	}
-	enter := httptest.NewRequest("GET", entry+"8080/a%2Fb?x=1", nil)
-	begin := httptest.NewRequest("GET", do(enter, 303).Header().Get("Location"), nil)
+	begin := httptest.NewRequest("GET", do(httptest.NewRequest("GET", entry+"8080/a%2Fb?x=1", nil), 303).Header().Get("Location"), nil)
 	begin.Header.Set("Accept", "text/html")
 	w := do(begin, 303)
 	login, nonce := w.Header().Get("Location"), w.Result().Cookies()[0]
-	// Existing deployments can authenticate this request at their mTLS gateway.
-	proxyRequest := httptest.NewRequest("GET", login, nil)
-	proxyRequest.TLS.VerifiedChains = [][]*x509.Certificate{{{DNSNames: []string{"identity.test"}}}}
-	proxyRequest.Header.Set("X-Basalt-Tenant", "red")
-	proxyRequest.Header.Set("X-Basalt-Owner", "alice")
-	proxyRequest.Header.Set("X-Basalt-Permissions", permissionExecute)
-	do(proxyRequest, 303)
+	proxyReq := httptest.NewRequest("GET", login, nil)
+	proxyReq.TLS.VerifiedChains = [][]*x509.Certificate{{{DNSNames: []string{"identity.test"}}}}
+	proxyReq.Header.Set("X-Basalt-Tenant", "red")
+	proxyReq.Header.Set("X-Basalt-Owner", "alice")
+	proxyReq.Header.Set("X-Basalt-Permissions", permissionExecute)
+	do(proxyReq, 303)
 	do(httptest.NewRequest("GET", login, nil), 200)
 	post := httptest.NewRequest("POST", login, strings.NewReader("token=red-alice"))
 	post.Header.Set("Origin", control)
@@ -160,13 +147,9 @@ func TestPreviewBrowserGrant(t *testing.T) {
 	exchange := httptest.NewRequest("GET", ticket, nil)
 	exchange.AddCookie(nonce)
 	w = do(exchange, 303)
-	if loc := w.Header().Get("Location"); loc != app+"/a%2Fb?x=1" {
-		t.Fatal(loc)
-	}
+	check(t, w.Header().Get("Location") == app+"/a%2Fb?x=1", w.Header().Get("Location"))
 	sessionCookie := w.Result().Cookies()[1]
-	if !sessionCookie.HttpOnly || !sessionCookie.Secure || sessionCookie.Domain != "" {
-		t.Fatal("unsafe session cookie")
-	}
+	check(t, sessionCookie.HttpOnly && sessionCookie.Secure && sessionCookie.Domain == "", "unsafe session cookie")
 	request := func(method, path string) *http.Request {
 		r := httptest.NewRequest(method, app+path, nil)
 		r.AddCookie(sessionCookie)
@@ -175,9 +158,8 @@ func TestPreviewBrowserGrant(t *testing.T) {
 		return r
 	}
 	w = do(request("GET", "/asset.js?v=1"), 200)
-	if cookies := w.Result().Cookies(); len(cookies) != 1 || cookies[0].Name != "app" || cookies[0].Domain != "" || w.Header().Get("X-Basalt-Owner") != "" {
-		t.Fatal("untrusted app response headers")
-	}
+	cookies := w.Result().Cookies()
+	check(t, len(cookies) == 1 && cookies[0].Name == "app" && cookies[0].Domain == "" && w.Header().Get("X-Basalt-Owner") == "", "untrusted app response headers")
 	do(request("POST", "/"), 403)
 	expired := httptest.NewRequest("GET", app+previewExchange+"?ticket="+s.preview.Sign(preview.Claims{Kind: "ticket", ID: previewID, Port: 8080, Expires: time.Now().Add(-time.Minute).Unix(), Challenge: preview.Challenge(nonce.Value)}), nil)
 	expired.AddCookie(nonce)
@@ -185,16 +167,14 @@ func TestPreviewBrowserGrant(t *testing.T) {
 	otherPort := httptest.NewRequest("GET", "https://"+s.preview.Host(previewID, 8081)+"/", nil)
 	otherPort.AddCookie(sessionCookie)
 	do(otherPort, 403)
-	store.t.Deleting = true
+	st.t.Deleting = true
 	do(request("GET", "/"), 409)
-	store.t.Deleting = false
-	store.t.State = "stopped"
+	st.t.Deleting, st.t.State = false, "stopped"
 	do(request("GET", "/"), 409)
-	store.t.State = "running"
-	restarted := store.t.Ready.Add(time.Second)
-	store.t.Ready = &restarted
+	restarted := st.t.Ready.Add(time.Second)
+	st.t.State, st.t.Ready = "running", &restarted
 	do(request("GET", "/"), 403)
-	store.t.Owner = "new-owner"
+	st.t.Owner = "new-owner"
 	do(request("GET", "/"), 403)
 }
 
@@ -206,23 +186,17 @@ func TestPreviewChromium(t *testing.T) {
 	ts := httptest.NewUnstartedServer(nil)
 	defer ts.Close()
 	_, port, err := net.SplitHostPort(ts.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	s, _ := previewFixture(t, ":"+port)
 	ts.Config.Handler = s.routes()
 	ts.StartTLS()
 	spki := sha256.Sum256(ts.Certificate().RawSubjectPublicKeyInfo)
-	cmd := exec.CommandContext(t.Context(), python, "testdata/preview_browser.py", s.preview.Control.String(), previewID, base64.StdEncoding.EncodeToString(spki[:]))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("Chromium preview: %v: %s", err, out)
-	}
+	out, err := exec.CommandContext(t.Context(), python, "testdata/preview_browser.py", s.preview.Control.String(), previewID, base64.StdEncoding.EncodeToString(spki[:])).CombinedOutput()
+	check(t, err == nil, "Chromium preview:", err, string(out))
 }
 
 func TestOldPreviewWorkerAndGuest(t *testing.T) {
 	s, _ := previewFixture(t, "")
-	req := httptest.NewRequest("POST", s.preview.Control.String()+"/v1/sandboxes/"+previewID+"/preview/8080", nil)
-	req.Header.Set("Authorization", "Bearer red-alice")
 	contacted := false
 	s.clients["node"].Transport = previewTransport(func(*http.Request) (*http.Response, error) {
 		contacted = true
@@ -232,10 +206,7 @@ func TestOldPreviewWorkerAndGuest(t *testing.T) {
 	})
 	for _, supports := range []bool{false, true} {
 		s.reportChanged("node", Report{Backends: map[string]Offer{"microvm": {Preview: supports}}})
-		w := httptest.NewRecorder()
-		s.routes().ServeHTTP(w, req)
-		if w.Code != http.StatusConflict || contacted != supports {
-			t.Fatalf("advertised %v, contacted %v, status %d", supports, contacted, w.Code)
-		}
+		w := doAuthReq(s.routes(), "POST", s.preview.Control.String()+"/v1/sandboxes/"+previewID+"/preview/8080", "red-alice", nil)
+		check(t, w.Code == http.StatusConflict && contacted == supports, supports, contacted, w.Code)
 	}
 }

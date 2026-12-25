@@ -25,9 +25,10 @@ func Private(name string) bool {
 }
 
 type entry struct {
+	kind   string
 	mode   fs.FileMode
 	size   int64
-	digest [32]byte
+	digest string
 	link   string
 }
 
@@ -37,37 +38,23 @@ type tree struct {
 }
 
 func inspect(dir string) (tree, error) {
-	t := tree{dir, make(map[string]entry)}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return t, err
+		return tree{}, err
 	}
 	defer root.Close()
-	err = fs.WalkDir(root.FS(), ".", func(name string, item fs.DirEntry, err error) error {
-		if err != nil || name == "." {
-			return err
+	m, err := filetree.ScanManifest(root)
+	if err != nil {
+		return tree{}, err
+	}
+	t := tree{dir, make(map[string]entry, len(m))}
+	for _, e := range m {
+		if Private(e.Path) {
+			return tree{}, fmt.Errorf("private dependency path in project revision: %s", e.Path)
 		}
-		if Private(name) {
-			return fmt.Errorf("private dependency path in project revision: %s", name)
-		}
-		st, err := item.Info()
-		if err != nil {
-			return err
-		}
-		e := entry{mode: st.Mode().Type() | st.Mode().Perm()}
-		switch {
-		case st.IsDir():
-		case st.Mode()&fs.ModeSymlink != 0:
-			e.link, err = root.Readlink(name)
-		case st.Mode().IsRegular():
-			e.digest, e.size, err = filetree.HashRegular(root, name)
-		default:
-			return fmt.Errorf("unsupported project file: %s", name)
-		}
-		t.files[name] = e
-		return err
-	})
-	return t, err
+		t.files[e.Path] = entry{e.Kind, e.Mode, e.Size, e.Digest, e.Target}
+	}
+	return t, nil
 }
 
 type choice struct {
@@ -75,25 +62,16 @@ type choice struct {
 	source string
 }
 
-// A missing map entry is a deletion. A zero-permission empty regular file
-// still has a nonzero content digest and cannot compare equal to a deletion.
 func merge(base, draft, head tree, resolve []string, keepLocal bool) (map[string]choice, []string) {
 	names := map[string]entry{}
 	for _, t := range []tree{base, draft, head} {
 		maps.Copy(names, t.files)
 	}
-	out := map[string]choice{}
-	conflicts := map[string]bool{}
+	out, conflicts := map[string]choice{}, map[string]bool{}
 	for name := range names {
 		b, l, h := base.files[name], draft.files[name], head.files[name]
 		pick := head
-		forced := false
-		for _, p := range resolve {
-			if p == name || strings.HasPrefix(name, p+"/") {
-				forced = true
-				break
-			}
-		}
+		forced := slices.ContainsFunc(resolve, func(p string) bool { return p == name || strings.HasPrefix(name, p+"/") })
 		switch {
 		case forced:
 			if keepLocal {
@@ -110,10 +88,8 @@ func merge(base, draft, head tree, resolve []string, keepLocal bool) (map[string
 			out[name] = choice{e, filepath.Join(pick.dir, name)}
 		}
 	}
-	// A deletion or file/directory replacement also conflicts with a new child
-	// on the other side, even though they are different map keys.
 	for name := range out {
-		if parent := path.Dir(name); parent != "." && !out[parent].mode.IsDir() {
+		if parent := path.Dir(name); parent != "." && out[parent].kind != "dir" {
 			conflicts[parent] = true
 		}
 	}
@@ -145,13 +121,12 @@ func materialize(dir string, selected map[string]choice) error {
 	}
 	names := slices.Sorted(maps.Keys(selected))
 	for _, name := range names {
-		item := selected[name]
-		target := filepath.Join(dir, name)
+		item, target := selected[name], filepath.Join(dir, name)
 		var err error
-		switch {
-		case item.mode.IsDir():
+		switch item.kind {
+		case "dir":
 			err = os.Mkdir(target, 0700)
-		case item.mode&fs.ModeSymlink != 0:
+		case "link":
 			err = os.Symlink(item.link, target)
 		default:
 			err = os.Link(item.source, target)
@@ -161,8 +136,8 @@ func materialize(dir string, selected map[string]choice) error {
 		}
 	}
 	for _, name := range slices.Backward(names) {
-		if e := selected[name]; e.mode.IsDir() {
-			if err := os.Chmod(filepath.Join(dir, name), e.mode.Perm()); err != nil {
+		if e := selected[name]; e.kind == "dir" {
+			if err := os.Chmod(filepath.Join(dir, name), e.mode); err != nil {
 				return err
 			}
 		}

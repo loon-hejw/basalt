@@ -30,8 +30,6 @@ type proxyReady struct {
 	Error string
 }
 
-// The service may outlive the CLI. Its host-side broker watches the actual
-// supervisor's pidfd, including during a failed start or a detached stop.
 func startServiceEgress(spec ContainerSpec, pid int) ([]byte, error) {
 	ns, err := os.Open(fmt.Sprintf("/proc/%d/ns/net", pid))
 	if err != nil {
@@ -51,10 +49,11 @@ func startServiceEgress(spec ContainerSpec, pid int) ([]byte, error) {
 	defer ready.Close()
 	data, _ := json.Marshal(spec.Policy)
 	cmd := exec.Command("/proc/self/exe", ServiceProxyCommand)
-	cmd.Env = []string{envServicePolicy + "=" + string(data), "BASALT_PROXY_TENANT=" + spec.Tenant,
-		"BASALT_PROXY_OWNER=" + spec.Owner, "BASALT_CREDENTIALS=" + os.Getenv("BASALT_CREDENTIALS")}
-	cmd.ExtraFiles = []*os.File{ns, supervisor, reply}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Env = []string{
+		envServicePolicy + "=" + string(data), "BASALT_PROXY_TENANT=" + spec.Tenant,
+		"BASALT_PROXY_OWNER=" + spec.Owner, "BASALT_CREDENTIALS=" + os.Getenv("BASALT_CREDENTIALS"),
+	}
+	cmd.ExtraFiles, cmd.SysProcAttr = []*os.File{ns, supervisor, reply}, &syscall.SysProcAttr{Setsid: true}
 	err = cmd.Start()
 	reply.Close()
 	if err != nil {
@@ -76,8 +75,6 @@ func startServiceEgress(spec ContainerSpec, pid int) ([]byte, error) {
 	return result.CA, nil
 }
 
-// ServeServiceProxy listens on the workload's loopback. Only the temporary
-// thread creating the listener enters its netns; every outbound dial uses the host.
 func ServeServiceProxy() error {
 	namespace, supervisor, ready := os.NewFile(3, "service netns"), os.NewFile(4, "service pidfd"), os.NewFile(5, "proxy ready")
 	defer namespace.Close()
@@ -98,7 +95,7 @@ func ServeServiceProxy() error {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			runtime.LockOSThread() // Exiting discards the thread and its network namespace.
+			runtime.LockOSThread()
 			if err = unix.Setns(int(namespace.Fd()), unix.CLONE_NEWNET); err == nil {
 				listener, err = net.Listen("tcp4", serviceProxyAddress)
 			}

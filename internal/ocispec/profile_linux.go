@@ -10,10 +10,10 @@ import (
 )
 
 type argument struct {
-	Index    uint   `json:"index"`
+	Index           uint   `json:"index"`
 	Value    uint64 `json:"value"`
 	ValueTwo uint64 `json:"valueTwo,omitempty"`
-	Op       string `json:"op"`
+	Op              string `json:"op"`
 }
 type rule struct {
 	Names  []string   `json:"names"`
@@ -34,8 +34,6 @@ func denied(action string) bool {
 	return slices.Contains([]string{"SCMP_ACT_ERRNO", "SCMP_ACT_KILL", "SCMP_ACT_KILL_THREAD", "SCMP_ACT_KILL_PROCESS", "SCMP_ACT_TRAP"}, action)
 }
 
-// Keep stricter caller restrictions, and intersect each allowed syscall with
-// the existing workload allowlist. Native ABI filtering is performed by runc.
 func confinedProfile(raw json.RawMessage) (profile, error) {
 	var p profile
 	normal := policy.SyscallNames()
@@ -46,6 +44,8 @@ func confinedProfile(raw json.RawMessage) (profile, error) {
 			limited[name] = append(limited[name], []argument{{Index: 0, Value: family, Op: "SCMP_CMP_EQ"}})
 		}
 	}
+	enosys := uint(unix.ENOSYS)
+	clone3Deny := rule{Names: []string{"clone3"}, Action: "SCMP_ACT_ERRNO", Errno: &enosys}
 	if len(raw) == 0 || string(raw) == "null" {
 		p.DefaultAction = "SCMP_ACT_ERRNO"
 		p.Syscalls = []rule{{Names: normal, Action: "SCMP_ACT_ALLOW"}}
@@ -54,8 +54,7 @@ func confinedProfile(raw json.RawMessage) (profile, error) {
 				p.Syscalls = append(p.Syscalls, rule{Names: []string{name}, Action: "SCMP_ACT_ALLOW", Args: args})
 			}
 		}
-		enosys := uint(unix.ENOSYS)
-		p.Syscalls = append(p.Syscalls, rule{Names: []string{"clone3"}, Action: "SCMP_ACT_ERRNO", Errno: &enosys})
+		p.Syscalls = append(p.Syscalls, clone3Deny)
 		return p, nil
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -64,7 +63,6 @@ func confinedProfile(raw json.RawMessage) (profile, error) {
 	if !denied(p.DefaultAction) || p.Listener != "" {
 		return p, errors.New("OCI profile must default to deny and cannot delegate decisions")
 	}
-	// The native ABI is the only ABI covered by the workload's syscall allowlist.
 	p.Architectures = nil
 	var out []rule
 	for _, r := range p.Syscalls {
@@ -75,7 +73,7 @@ func confinedProfile(raw json.RawMessage) (profile, error) {
 		if r.Action != "SCMP_ACT_ALLOW" {
 			return p, errors.New("unsupported OCI seccomp action")
 		}
-		allowed := []string{}
+		var allowed []string
 		for _, name := range r.Names {
 			if slices.Contains(normal, name) {
 				allowed = append(allowed, name)
@@ -83,26 +81,19 @@ func confinedProfile(raw json.RawMessage) (profile, error) {
 			}
 			for _, args := range limited[name] {
 				combined := r
-				combined.Names = []string{name}
-				combined.Args = slices.Clone(r.Args)
-				// libseccomp cannot combine two predicates on the same argument. Retain
-				// an existing exact predicate only when it meets our native restriction.
-				for _, a := range r.Args {
-					if a.Index != 0 {
-						continue
-					}
+				combined.Names, combined.Args = []string{name}, slices.Clone(r.Args)
+				if idx := slices.IndexFunc(r.Args, func(a argument) bool { return a.Index == 0 }); idx >= 0 {
+					a := r.Args[idx]
 					if a.Op != "SCMP_CMP_EQ" && a != args[0] {
 						return p, errors.New("unsupported overlapping OCI seccomp argument")
 					}
-					match := a == args[0] || a.Op == "SCMP_CMP_EQ" && (args[0].Op == "SCMP_CMP_EQ" && a.Value == args[0].Value || args[0].Op == "SCMP_CMP_MASKED_EQ" && a.Value&args[0].Value == args[0].ValueTwo)
-					if match {
+					if a == args[0] || a.Op == "SCMP_CMP_EQ" && (args[0].Op == "SCMP_CMP_EQ" && a.Value == args[0].Value || args[0].Op == "SCMP_CMP_MASKED_EQ" && a.Value&args[0].Value == args[0].ValueTwo) {
 						out = append(out, combined)
 					}
-					goto next
+					continue
 				}
 				combined.Args = append(combined.Args, args...)
 				out = append(out, combined)
-			next:
 			}
 		}
 		if len(allowed) > 0 {
@@ -110,16 +101,8 @@ func confinedProfile(raw json.RawMessage) (profile, error) {
 			out = append(out, r)
 		}
 	}
-	hasClone3Deny := false
-	for _, r := range out {
-		if denied(r.Action) && slices.Contains(r.Names, "clone3") {
-			hasClone3Deny = true
-			break
-		}
-	}
-	if !hasClone3Deny {
-		enosys := uint(unix.ENOSYS)
-		out = append(out, rule{Names: []string{"clone3"}, Action: "SCMP_ACT_ERRNO", Errno: &enosys})
+	if !slices.ContainsFunc(out, func(r rule) bool { return denied(r.Action) && slices.Contains(r.Names, "clone3") }) {
+		out = append(out, clone3Deny)
 	}
 	p.Syscalls = out
 	return p, nil

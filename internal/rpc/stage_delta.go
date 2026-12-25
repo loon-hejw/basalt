@@ -26,19 +26,18 @@ const (
 	stageSyncVersion = "manifest-v1"
 )
 
+var (
+	errStageFull         = errors.New("worker requested full stage transfer")
+	errStageCacheChanged = errors.New("worker stage content changed during upload")
+	stageScopes          keylock.Gates
+)
+
 func fullStage(resp *http.Response) bool {
 	return resp.StatusCode == http.StatusUnprocessableEntity && resp.Header.Get(StageSyncHeader) == "full"
 }
 
-var errStageFull = errors.New("worker requested full stage transfer")
-
-var errStageCacheChanged = errors.New("worker stage content changed during upload")
-
 func (c StageClient) deltaAction(action string) StageClient {
-	c.Headers = c.Headers.Clone()
-	if c.Headers == nil {
-		c.Headers = make(http.Header)
-	}
+	c.Headers = cloneHeader(c.Headers)
 	c.Headers.Set(StageSyncHeader, action)
 	return c
 }
@@ -50,17 +49,12 @@ type stageTransfer struct {
 }
 
 func (c StageClient) offerDelta(ctx context.Context, workspace string) (*stageTransfer, error) {
-	probe := c.deltaAction(stageSyncVersion)
-	res, err := probe.send(ctx, http.MethodOptions, nil)
+	res, err := c.deltaAction(stageSyncVersion).send(ctx, http.MethodOptions, nil)
 	if err != nil {
 		return nil, err
 	}
 	res.Body.Close()
-	if fullStage(res) {
-		return nil, nil
-	}
-	switch res.StatusCode {
-	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+	if fullStage(res) || res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusMethodNotAllowed || res.StatusCode == http.StatusNotImplemented {
 		return nil, nil
 	}
 	if res.StatusCode/100 != 2 {
@@ -79,19 +73,18 @@ func (c StageClient) offerDelta(ctx context.Context, workspace string) (*stageTr
 		return nil, err
 	}
 	b, err := m.Encode()
-	if errors.Is(err, filetree.ErrManifestSize) {
-		root.Close()
-		return nil, nil
-	}
 	if err != nil {
 		root.Close()
+		if errors.Is(err, filetree.ErrManifestSize) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	t := &stageTransfer{c, root, m}
 	if err = t.upload(ctx, b); err != nil {
 		root.Close()
 		if errors.Is(err, errStageCacheChanged) || errors.Is(err, errStageFull) {
-			return nil, nil // A full PUT can still safely precede the single command POST.
+			return nil, nil
 		}
 		return nil, err
 	}
@@ -99,9 +92,8 @@ func (c StageClient) offerDelta(ctx context.Context, workspace string) (*stageTr
 }
 
 func (t *stageTransfer) upload(ctx context.Context, manifest []byte) error {
-	for attempt := 0; attempt < 2; attempt++ {
-		offer := t.client.deltaAction("offer")
-		resp, err := offer.send(ctx, http.MethodPut, bytes.NewReader(manifest))
+	for range 2 {
+		resp, err := t.client.deltaAction("offer").send(ctx, http.MethodPut, bytes.NewReader(manifest))
 		if err != nil {
 			return err
 		}
@@ -118,31 +110,32 @@ func (t *stageTransfer) upload(ctx context.Context, manifest []byte) error {
 		if err != nil {
 			return err
 		}
-		reader, writer := io.Pipe()
-		done := make(chan error, 1)
-		go func() {
-			err := filetree.WriteDelta(writer, t.input, missing, filetree.WorkspaceBlobs(t.root))
-			writer.CloseWithError(err)
-			done <- err
-		}()
-		apply := t.client.deltaAction("apply")
-		resp, err = apply.send(ctx, http.MethodPut, reader)
-		reader.CloseWithError(err)
-		produce := <-done
-		if err != nil {
-			return errors.Join(err, produce)
-		}
-		resp.Body.Close()
-		if fullStage(resp) {
-			return errStageFull
-		}
-		if resp.StatusCode == http.StatusConflict {
+		var conflict bool
+		err = pipeStream(
+			func(w io.Writer) error { return filetree.WriteDelta(w, t.input, missing, filetree.WorkspaceBlobs(t.root)) },
+			func(r io.Reader) error {
+				resp, err := t.client.deltaAction("apply").send(ctx, http.MethodPut, r)
+				if err != nil {
+					return err
+				}
+				resp.Body.Close()
+				if fullStage(resp) {
+					return errStageFull
+				}
+				if resp.StatusCode == http.StatusConflict {
+					conflict = true
+					return nil
+				}
+				if resp.StatusCode/100 != 2 {
+					return fmt.Errorf("apply stage delta: %s", resp.Status)
+				}
+				return nil
+			},
+		)
+		if conflict {
 			continue
 		}
-		if resp.StatusCode/100 != 2 {
-			return fmt.Errorf("apply stage delta: %s", resp.Status)
-		}
-		return produce
+		return err
 	}
 	return errStageCacheChanged
 }
@@ -150,14 +143,13 @@ func (t *stageTransfer) upload(ctx context.Context, manifest []byte) error {
 func (t *stageTransfer) download(ctx context.Context, workspace string) (bool, error) {
 	input := t.input.Files()
 	have, err := filetree.MarshalDigests(slices.Sorted(maps.Keys(input)))
-	if errors.Is(err, filetree.ErrManifestSize) {
-		return false, nil
-	}
 	if err != nil {
+		if errors.Is(err, filetree.ErrManifestSize) {
+			return false, nil
+		}
 		return false, err
 	}
-	fetch := t.client.deltaAction("download")
-	resp, err := fetch.send(ctx, http.MethodPut, have)
+	resp, err := t.client.deltaAction("download").send(ctx, http.MethodPut, have)
 	if err != nil {
 		return true, err
 	}
@@ -214,11 +206,6 @@ func (x *stageExport) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// ServeStageDelta adapts both workspace-backed sessions and older guest images
-// at the worker edge. The inter-node link carries only missing blobs. The
-// existing driver import/export boundary continues to enforce sandbox identity.
-var stageScopes keylock.Gates
-
 func ServeStageDelta(w http.ResponseWriter, r *http.Request, store filetree.BlobStore, limit int64, workspace string, legacy http.Handler) {
 	action := r.Header.Get(StageSyncHeader)
 	if r.Method == http.MethodOptions && action == stageSyncVersion {
@@ -240,11 +227,11 @@ func ServeStageDelta(w http.ResponseWriter, r *http.Request, store filetree.Blob
 			release()
 		}
 	}()
+	now := time.Now()
 	if err := os.MkdirAll(name, 0700); err != nil {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	now := time.Now()
 	if err := os.Chtimes(name, now, now); err != nil {
 		http.Error(w, err.Error(), 500)
 		return
@@ -253,13 +240,11 @@ func ServeStageDelta(w http.ResponseWriter, r *http.Request, store filetree.Blob
 	switch action {
 	case "offer":
 		var manifest filetree.Manifest
-		manifest, err = filetree.ReadManifest(r.Body, limit)
-		if err == nil {
+		if manifest, err = filetree.ReadManifest(r.Body, limit); err == nil {
 			var missing []string
 			for key, e := range manifest.Files() {
 				var has bool
-				has, err = store.Has(e)
-				if err != nil {
+				if has, err = store.Has(e); err != nil {
 					break
 				}
 				if !has {
@@ -291,13 +276,12 @@ func ServeStageDelta(w http.ResponseWriter, r *http.Request, store filetree.Blob
 	}
 	if err != nil {
 		code := http.StatusBadRequest
-		if errors.Is(err, os.ErrNotExist) {
+		switch {
+		case errors.Is(err, os.ErrNotExist):
 			code = http.StatusConflict
-		}
-		if errors.Is(err, filetree.ErrArchiveLimit) {
+		case errors.Is(err, filetree.ErrArchiveLimit):
 			code = http.StatusRequestEntityTooLarge
-		}
-		if errors.Is(err, filetree.ErrManifestSize) {
+		case errors.Is(err, filetree.ErrManifestSize):
 			code = http.StatusUnprocessableEntity
 			w.Header().Set(StageSyncHeader, "full")
 		}
@@ -333,19 +317,15 @@ func exchangeStage(w http.ResponseWriter, r *http.Request, store filetree.BlobSt
 			w.WriteHeader(http.StatusNoContent)
 			return nil
 		}
-		rd, wr := io.Pipe()
-		done := make(chan error, 1)
-		go func() {
-			err := filetree.PackLimited(wr, work, StageFormat, nil, limit)
-			wr.CloseWithError(err)
-			done <- err
-		}()
-		req.Method, req.Body, req.ContentLength = http.MethodPut, rd, -1
-		req.Header.Set("Content-Type", "application/gzip")
-		defer rd.Close()
-		legacy.ServeHTTP(w, req)
-		rd.Close()
-		<-done // legacy has already reported any import error in the response
+		_ = pipeStream(
+			func(wr io.Writer) error { return filetree.PackLimited(wr, work, StageFormat, nil, limit) },
+			func(rd io.Reader) error {
+				req.Method, req.Body, req.ContentLength = http.MethodPut, io.NopCloser(rd), -1
+				req.Header.Set("Content-Type", "application/gzip")
+				legacy.ServeHTTP(w, req)
+				return nil
+			},
+		)
 		return nil
 	}
 	have, err := filetree.DecodeDigests(r.Body)
@@ -363,10 +343,10 @@ func exchangeStage(w http.ResponseWriter, r *http.Request, store filetree.BlobSt
 	}
 	defer root.Close()
 	m, err := filetree.ScanManifest(root)
-	if err != nil {
-		return err
-	}
-	if err = m.Validate(limit); err != nil {
+	if err != nil || m.Validate(limit) != nil {
+		if err == nil {
+			err = m.Validate(limit)
+		}
 		return err
 	}
 	if _, err = m.Encode(); err != nil {

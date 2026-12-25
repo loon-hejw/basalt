@@ -12,9 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Linux UAPI linux/dqblk_xfs.h. XFS reports limits in 512-byte blocks.
 const (
-	// FS_IOC_FS{GET,SET}XATTR encode struct fsxattr (28 bytes).
 	fsGetXAttr      = 0x801c581f
 	fsSetXAttr      = 0x401c5820
 	projectQuota    = 2
@@ -28,8 +26,7 @@ const (
 )
 
 type diskQuota struct {
-	Version                                          uint8
-	Flags                                            uint8
+	Version, Flags                                   uint8
 	Fields                                           uint16
 	ID                                               uint32
 	Hard, Soft, InodeHard, InodeSoft, Blocks, Inodes uint64
@@ -42,16 +39,14 @@ type attributes struct {
 }
 
 func quota(fd int, command, id uintptr, data unsafe.Pointer) error {
-	_, _, errno := unix.Syscall6(unix.SYS_QUOTACTL_FD, uintptr(fd), command, id, uintptr(data), 0, 0)
-	if errno != 0 {
+	if _, _, errno := unix.Syscall6(unix.SYS_QUOTACTL_FD, uintptr(fd), command, id, uintptr(data), 0, 0); errno != 0 {
 		return errno
 	}
 	return nil
 }
 
 func ioctl(fd int, request uintptr, a *attributes) error {
-	_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), request, uintptr(unsafe.Pointer(a)))
-	if errno != 0 {
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), request, uintptr(unsafe.Pointer(a))); errno != 0 {
 		return errno
 	}
 	return nil
@@ -80,8 +75,6 @@ func supported(f *os.File) error {
 	return nil
 }
 
-// Assign sets inheritance and the limit on a newly created, empty directory.
-// All allocators sharing a device serialize ID selection with a private host lock.
 func Assign(dir string, gib int) error {
 	if gib < 1 || gib > 1024 {
 		return errors.New("disk_gib must be between 1 and 1024")
@@ -113,29 +106,23 @@ func Assign(dir string, gib int) error {
 		return err
 	}
 	id := max(uint32(st.Ino), 1)
-	start := id
-	for {
+	for start := id; ; {
 		var old diskQuota
 		err = quota(fd, getQuota, uintptr(id), unsafe.Pointer(&old))
-		if errors.Is(err, unix.ENOENT) {
+		if errors.Is(err, unix.ENOENT) || (err == nil && old.Hard == 0 && old.Soft == 0 && old.InodeHard == 0 && old.InodeSoft == 0 && old.Blocks == 0 && old.Inodes == 0) {
 			break
 		}
 		if err != nil {
 			return err
 		}
-		if old.Hard == 0 && old.Soft == 0 && old.InodeHard == 0 && old.InodeSoft == 0 && old.Blocks == 0 && old.Inodes == 0 {
-			break
-		}
-		id = max(id+1, 1)
-		if id == start {
+		if id = max(id+1, 1); id == start {
 			return errors.New("XFS project IDs exhausted")
 		}
 	}
 	if err := setLimit(fd, id, gib); err != nil {
 		return err
 	}
-	a.Project = id
-	a.Flags |= projectInherit
+	a.Project, a.Flags = id, a.Flags|projectInherit
 	if err = ioctl(fd, fsSetXAttr, &a); err != nil {
 		return errors.Join(err, setLimit(fd, id, 0))
 	}
@@ -157,13 +144,10 @@ func Supported(dir string) bool {
 		return false
 	}
 	defer f.Close()
-	// The worker configures each project using initial-namespace CAP_SYS_ADMIN.
-	var h = unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
-	var data [2]unix.CapUserData
+	h, data := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}, [2]unix.CapUserData{}
 	return supported(f) == nil && unix.Capget(&h, &data[0]) == nil && data[0].Effective&(1<<unix.CAP_SYS_ADMIN) != 0
 }
 
-// Remove serializes teardown with allocation, retaining the project ID until a failed quota reset can be retried.
 func Remove(dir string, remove func() error) error {
 	dir = filepath.Clean(dir)
 	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_DIRECTORY, 0)
@@ -179,36 +163,30 @@ func Remove(dir string, remove func() error) error {
 		return err
 	}
 	f := os.NewFile(uintptr(fd), dir)
-	var lock *os.File
-	defer func() {
-		f.Close()
-		if lock != nil {
-			lock.Close()
-		}
-	}()
+	defer f.Close()
 	var fs unix.Statfs_t
-	if err = unix.Fstatfs(int(f.Fd()), &fs); err != nil {
+	if err = unix.Fstatfs(fd, &fs); err != nil {
 		return err
 	}
 	if fs.Type != unix.XFS_SUPER_MAGIC {
 		return remove()
 	}
 	var st unix.Stat_t
-	if err = unix.Fstat(int(f.Fd()), &st); err != nil {
+	if err = unix.Fstat(fd, &st); err != nil {
 		return err
 	}
-	lock, err = quotaLock(st.Dev)
+	lock, err := quotaLock(st.Dev)
 	if err != nil {
 		return err
 	}
+	defer lock.Close()
 	var a attributes
-	if err = ioctl(int(f.Fd()), fsGetXAttr, &a); err != nil {
+	if err = ioctl(fd, fsGetXAttr, &a); err != nil {
 		return err
 	}
 	if a.Project == 0 || a.Flags&projectInherit == 0 {
 		return remove()
 	}
-	// Removing an ordinary child of another project must preserve the ancestor's limits.
 	parentfd, err := unix.Openat(fd, "..", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
@@ -216,29 +194,26 @@ func Remove(dir string, remove func() error) error {
 	parent := os.NewFile(uintptr(parentfd), "quota parent")
 	defer parent.Close()
 	var parentStat unix.Stat_t
-	if err := unix.Fstat(int(parent.Fd()), &parentStat); err != nil {
+	if err = unix.Fstat(parentfd, &parentStat); err != nil {
 		return err
 	}
 	if parentStat.Dev == st.Dev {
 		var inherited attributes
-		if err := ioctl(int(parent.Fd()), fsGetXAttr, &inherited); err != nil {
+		if err = ioctl(parentfd, fsGetXAttr, &inherited); err != nil {
 			return err
 		}
 		if a.Project == inherited.Project {
 			return remove()
 		}
 	}
-
-	// Keep the charged inode discoverable until its limit can be reset successfully.
-
 	var prior diskQuota
-	if err := quota(fd, getQuota, uintptr(a.Project), unsafe.Pointer(&prior)); err != nil {
+	if err = quota(fd, getQuota, uintptr(a.Project), unsafe.Pointer(&prior)); err != nil {
 		return err
 	}
-	if err := setLimit(fd, a.Project, 0); err != nil {
+	if err = setLimit(fd, a.Project, 0); err != nil {
 		return err
 	}
-	if err := remove(); err != nil {
+	if err = remove(); err != nil {
 		if _, statErr := os.Stat(dir); !errors.Is(statErr, os.ErrNotExist) {
 			prior.Fields = blockHardLimit | inodeHardLimit
 			return errors.Join(err, quota(fd, setQuota, uintptr(a.Project), unsafe.Pointer(&prior)))

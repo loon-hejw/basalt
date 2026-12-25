@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,8 +18,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const DefaultWindow = 4 << 20
-const maxSessionOutput = 16 << 20
+const (
+	DefaultWindow    = 4 << 20
+	maxSessionOutput = 16 << 20
+)
 
 type Manager struct {
 	mu              sync.Mutex
@@ -31,8 +34,7 @@ type Manager struct {
 type child struct {
 	owner *Manager
 	Info
-	mu              sync.Mutex
-	inputMu         sync.Mutex
+	mu, inputMu     sync.Mutex
 	out             output
 	cmd             *exec.Cmd
 	in              *os.File
@@ -54,8 +56,6 @@ func (w writer) Write(b []byte) (int, error) {
 	p.out.append(w.channel, b)
 	m.outputAllocated += len(p.out.bytes) - before
 	p.mu.Unlock()
-	// Evict older replays only when real output storage reaches the session
-	// budget. Quiet handles do not reduce another process's replay window.
 	for _, old := range m.processes {
 		if m.outputAllocated <= maxSessionOutput {
 			break
@@ -71,8 +71,6 @@ func (w writer) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// Start waits for RunAsInit to confirm that the actual user command has started.
-// The manager owns cleanup on every path, including setup failures.
 func (m *Manager) Start(cmd *exec.Cmd, tty bool, rows, cols uint16, limit, timeout int, cleanup func(int) error) (Info, error) {
 	started := false
 	defer func() {
@@ -91,14 +89,8 @@ func (m *Manager) Start(cmd *exec.Cmd, tty bool, rows, cols uint16, limit, timeo
 		return Info{}, errors.New("session is stopping")
 	}
 	if len(m.processes) >= MaxHandles {
-		var evict int
-		for evict = 0; evict < len(m.processes); evict++ {
-			p := m.processes[evict]
-			if p.info().State == "exited" {
-				break
-			}
-		}
-		if evict == len(m.processes) {
+		evict := slices.IndexFunc(m.processes, func(p *child) bool { return p.info().State == "exited" })
+		if evict < 0 {
 			return Info{}, ErrCapacity
 		}
 		old := m.processes[evict]
@@ -106,7 +98,7 @@ func (m *Manager) Start(cmd *exec.Cmd, tty bool, rows, cols uint16, limit, timeo
 		m.outputAllocated -= len(old.out.bytes)
 		old.out.discard()
 		old.mu.Unlock()
-		m.processes = append(m.processes[:evict], m.processes[evict+1:]...)
+		m.processes = slices.Delete(m.processes, evict, evict+1)
 	}
 	key, err := id.New()
 	if err != nil {
@@ -118,17 +110,13 @@ func (m *Manager) Start(cmd *exec.Cmd, tty bool, rows, cols uint16, limit, timeo
 	}
 	var childInput *os.File
 	if tty {
-		p.in, childInput, err = OpenPTY(rows, cols)
-		if err != nil {
+		if p.in, childInput, err = OpenPTY(rows, cols); err != nil {
 			return Info{}, err
 		}
-		cmd.SysProcAttr.Setsid = true
-		cmd.SysProcAttr.Setctty = true
-		cmd.SysProcAttr.Ctty = 0
+		cmd.SysProcAttr.Setsid, cmd.SysProcAttr.Setctty, cmd.SysProcAttr.Ctty = true, true, 0
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = childInput, childInput, childInput
 	} else {
-		childInput, p.in, err = os.Pipe()
-		if err != nil {
+		if childInput, p.in, err = os.Pipe(); err != nil {
 			return Info{}, err
 		}
 		cmd.SysProcAttr.Setpgid = true
@@ -166,7 +154,6 @@ func (m *Manager) Start(cmd *exec.Cmd, tty bool, rows, cols uint16, limit, timeo
 		if timer != nil {
 			defer timer.Stop()
 		}
-		// A zombie leader reserves its pid and process group until Wait.
 		err := process.WaitExited(cmd.Process.Pid)
 		p.mu.Lock()
 		if err == nil {
@@ -180,7 +167,6 @@ func (m *Manager) Start(cmd *exec.Cmd, tty bool, rows, cols uint16, limit, timeo
 			cleanupErr = cleanup(cmd.ProcessState.ExitCode())
 		}
 		if copied != nil {
-			// A daemon could have left the group while retaining the terminal.
 			_ = p.in.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
 			<-copied
 		}
@@ -192,10 +178,10 @@ func (m *Manager) Start(cmd *exec.Cmd, tty bool, rows, cols uint16, limit, timeo
 		defer p.mu.Unlock()
 		code := -1
 		if cmd.ProcessState != nil {
-			code = cmd.ProcessState.ExitCode()
-			if st, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && st.Signaled() {
-				p.Signal = unix.SignalName(st.Signal())
-				code = 128 + int(st.Signal())
+			var sig syscall.Signal
+			code, sig = process.ExitCode(cmd.ProcessState)
+			if sig != 0 {
+				p.Signal = unix.SignalName(sig)
 			}
 		}
 		if cleanupErr != nil {
@@ -204,46 +190,38 @@ func (m *Manager) Start(cmd *exec.Cmd, tty bool, rows, cols uint16, limit, timeo
 				code = 1
 			}
 		}
-		p.ExitCode = &code
-		p.State = "exited"
+		p.ExitCode, p.State = &code, "exited"
 	})
 	m.mu.Unlock()
 	locked = false
 	_ = ack.SetReadDeadline(time.Now().Add(10 * time.Second))
 	var ready [1]byte
-	_, err = io.ReadFull(ack, ready[:])
-	if err != nil || ready[0] != 1 {
+	if _, err = io.ReadFull(ack, ready[:]); err != nil || ready[0] != 1 {
 		_ = p.signal(unix.SIGKILL)
 		close(p.ready)
 		<-p.finished
 		p.mu.Lock()
 		page := p.out.page(p.Info, p.out.start)
 		p.mu.Unlock()
-		var message strings.Builder
+		var msg strings.Builder
 		for _, f := range page.Frames {
 			if f.Channel == "stderr" || f.Channel == "pty" {
-				message.Write(f.Data)
+				msg.Write(f.Data)
 			}
 		}
-		return Info{}, fmt.Errorf("start sandbox command: %v: %s", err, strings.TrimSpace(message.String()))
+		return Info{}, fmt.Errorf("start sandbox command: %v: %s", err, strings.TrimSpace(msg.String()))
 	}
 	close(p.ready)
 	return p.info(), nil
 }
 
-func (p *child) info() Info {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.Info
-}
+func (p *child) info() Info { p.mu.Lock(); defer p.mu.Unlock(); return p.Info }
 
 func (m *Manager) get(id string) (*child, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, p := range m.processes {
-		if p.ID == id {
-			return p, nil
-		}
+	if i := slices.IndexFunc(m.processes, func(p *child) bool { return p.ID == id }); i >= 0 {
+		return m.processes[i], nil
 	}
 	return nil, ErrNotFound
 }
@@ -251,9 +229,9 @@ func (m *Manager) get(id string) (*child, error) {
 func (m *Manager) List() []Info {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	list := make([]Info, 0, len(m.processes))
-	for _, p := range m.processes {
-		list = append(list, p.info())
+	list := make([]Info, len(m.processes))
+	for i, p := range m.processes {
+		list[i] = p.info()
 	}
 	return list
 }
@@ -289,11 +267,10 @@ func (m *Manager) Signal(id, name string) (Info, error) {
 		return Info{}, err
 	}
 	sig := unix.SignalNum("SIG" + strings.TrimPrefix(strings.ToUpper(name), "SIG"))
-	if sig != unix.SIGTERM && sig != unix.SIGKILL && sig != unix.SIGINT && sig != unix.SIGHUP {
+	if !slices.Contains([]syscall.Signal{unix.SIGTERM, unix.SIGKILL, unix.SIGINT, unix.SIGHUP}, sig) {
 		return Info{}, errors.New("unsupported process signal")
 	}
-	err = p.signal(sig)
-	return p.info(), err
+	return p.info(), p.signal(sig)
 }
 
 func (m *Manager) Resize(id string, rows, cols uint16) (Info, error) {
@@ -326,8 +303,7 @@ func (m *Manager) Input(id string, b []byte, eof bool) (Info, error) {
 		return Info{}, err
 	}
 	if len(b) > 0 {
-		n, err := p.in.Write(b)
-		if err != nil {
+		if n, err := p.in.Write(b); err != nil {
 			return Info{}, fmt.Errorf("wrote %d input bytes: %w", n, err)
 		}
 	}
@@ -354,10 +330,5 @@ func (m *Manager) Close() {
 func (m *Manager) Active() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, p := range m.processes {
-		if p.info().State == "running" {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(m.processes, func(p *child) bool { return p.info().State == "running" })
 }

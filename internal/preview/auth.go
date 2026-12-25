@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -31,14 +30,10 @@ type Config struct {
 
 // Claims is signed for a particular purpose and bound to the task's ready timestamp.
 type Claims struct {
-	Kind      string
-	Tenant    string
-	Owner     string
-	ID        string
-	Port      int
-	Ready     int64
-	Expires   int64
-	Challenge string `json:",omitempty"`
+	Kind, Tenant, Owner, ID string
+	Port                    int
+	Ready, Expires          int64
+	Challenge               string `json:",omitempty"`
 }
 
 type bucket struct {
@@ -47,13 +42,12 @@ type bucket struct {
 }
 
 type Gateway struct {
-	Control *url.URL
-	domain  string
-	port    string
-	key     []byte
-	mu      sync.Mutex
-	buckets map[string]bucket
-	swept   time.Time
+	Control      *url.URL
+	domain, port string
+	key          []byte
+	mu           sync.Mutex
+	buckets      map[string]bucket
+	swept        time.Time
 }
 
 func Open(c Config) (*Gateway, error) {
@@ -70,8 +64,7 @@ func Open(c Config) (*Gateway, error) {
 		return nil, errors.New("preview domain must be separate from the controller")
 	}
 	if d.Port() != "" {
-		port, err := strconv.Atoi(d.Port())
-		if err != nil || port < 1 || port > 65535 {
+		if port, err := strconv.Atoi(d.Port()); err != nil || port < 1 || port > 65535 {
 			return nil, errors.New("invalid preview HTTPS port")
 		}
 	}
@@ -91,7 +84,7 @@ func Open(c Config) (*Gateway, error) {
 	if err != nil || len(key) < 32 || len(key) > 4096 {
 		return nil, errors.New("invalid preview signing key")
 	}
-	return &Gateway{Control: control, domain: domain, port: d.Port(), key: key, buckets: make(map[string]bucket)}, nil
+	return &Gateway{Control: control, domain: domain, port: d.Port(), key: key, buckets: map[string]bucket{}}, nil
 }
 
 func (g *Gateway) Host(key string, port int) string {
@@ -104,13 +97,11 @@ func (g *Gateway) Host(key string, port int) string {
 
 // Target returns inZone even for malformed preview hosts so they cannot reach control routes.
 func (g *Gateway) Target(host string) (key string, port int, inZone bool) {
-	u := url.URL{Host: strings.ToLower(host)}
-	name := strings.TrimSuffix(u.Hostname(), ".")
+	name := strings.TrimSuffix((&url.URL{Host: strings.ToLower(host)}).Hostname(), ".")
 	if name != g.domain && !strings.HasSuffix(name, "."+g.domain) {
 		return "", 0, false
 	}
-	label := strings.TrimSuffix(name, "."+g.domain)
-	raw, key, ok := strings.Cut(label, "-")
+	raw, key, ok := strings.Cut(strings.TrimSuffix(name, "."+g.domain), "-")
 	port, err := strconv.Atoi(raw)
 	if !ok || err != nil || !policy.ValidPreviewPort(port) || !id.Valid(key) || !strings.EqualFold(g.Host(key, port), host) {
 		return "", 0, true
@@ -118,11 +109,15 @@ func (g *Gateway) Target(host string) (key string, port int, inZone bool) {
 	return key, port, true
 }
 
+func (g *Gateway) macSum(data []byte) []byte {
+	m := hmac.New(sha256.New, g.key)
+	m.Write(data)
+	return m.Sum(nil)
+}
+
 func (g *Gateway) Sign(c Claims) string {
 	data, _ := json.Marshal(c)
-	mac := hmac.New(sha256.New, g.key)
-	mac.Write(data)
-	return base64.RawURLEncoding.EncodeToString(data) + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return base64.RawURLEncoding.EncodeToString(data) + "." + base64.RawURLEncoding.EncodeToString(g.macSum(data))
 }
 
 func (g *Gateway) Check(token, kind, key string, port int) (Claims, bool) {
@@ -136,9 +131,7 @@ func (g *Gateway) Check(token, kind, key string, port int) (Claims, bool) {
 		return c, false
 	}
 	digest, err := base64.RawURLEncoding.DecodeString(sig)
-	mac := hmac.New(sha256.New, g.key)
-	mac.Write(data)
-	if err != nil || !hmac.Equal(digest, mac.Sum(nil)) || json.Unmarshal(data, &c) != nil {
+	if err != nil || !hmac.Equal(digest, g.macSum(data)) || json.Unmarshal(data, &c) != nil {
 		return c, false
 	}
 	return c, c.Kind == kind && c.ID == key && c.Port == port && c.Expires > time.Now().Unix()
@@ -149,6 +142,7 @@ func Nonce() string {
 	rand.Read(b[:])
 	return base64.RawURLEncoding.EncodeToString(b[:])
 }
+
 func Challenge(nonce string) string {
 	sum := sha256.Sum256([]byte(nonce))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
@@ -160,7 +154,7 @@ func Cookie(w http.ResponseWriter, name, value string, age int) {
 
 // Allow limits authenticated traffic per identity. Idle buckets expire after a minute.
 func (g *Gateway) Allow(tenant, owner string) bool {
-	key := fmt.Sprintf("%s/%s", tenant, owner)
+	key := tenant + "/" + owner
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()

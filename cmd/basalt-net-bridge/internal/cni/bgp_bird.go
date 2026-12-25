@@ -1,30 +1,63 @@
 package cni
 
 import (
+	"bytes"
 	"context"
-	"fmt"
+	"maps"
 	"net/netip"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"text/template"
 
 	"github.com/hejw/basalt/cmd/basalt-net-bridge/internal/config"
 	"github.com/hejw/basalt/cmd/basalt-net-bridge/internal/guard"
 	corev1 "k8s.io/api/core/v1"
 )
 
-// BGPBirdDriver dynamically renders a hardened BIRD2 configuration (zero
-// CAP_SYS_ADMIN, strict prefix allowlist, ECMP merge paths on) from discovered
-// Kubernetes worker nodes and hot-reloads BIRD2 via `birdc configure`.
-type BGPBirdDriver struct {
-	vnodeCfg config.VirtualNodeConfig
-	bgpCfg   config.BGPConfig
-	guard    *guard.SafetyGuard
-	reloadFn func(cmd string) error
+var birdConfTmpl = template.Must(template.New("bird").Parse(`# Managed by basalt-net-bridge (bgp-bird)
+router id {{.PublicIP}};
 
+protocol device {
+    scan time 10;
+}
+
+protocol kernel {
+    ipv4 {
+        import none;
+        export where net ~ [ {{.AllowedSet}} ];
+    };
+    merge paths on;
+}
+
+filter cluster_in {
+    if net ~ [ {{.AllowedSet}} ] then accept;
+    reject;
+}
+
+template bgp cluster_worker {
+    local {{.PublicIP}} as {{.LocalASN}};
+    hold time {{.HoldTime}};
+    keepalive time {{.KeepaliveTime}};
+{{- if .Password}}
+    password {{printf "%q" .Password}};
+{{- end}}
+    ipv4 {
+        import filter cluster_in;
+        export none;
+    };
+}
+
+{{range .Peers}}protocol bgp peer_{{.SafeName}} from cluster_worker {
+    neighbor {{.IP}} as {{$.ClusterASN}};
+}
+{{end}}`))
+
+type BGPBirdDriver struct {
+	vnodeCfg    config.VirtualNodeConfig
+	bgpCfg      config.BGPConfig
+	guard       *guard.SafetyGuard
+	reloadFn    func(cmd string) error
 	mu          sync.Mutex
 	peers       map[string]netip.Addr
 	lastContent string
@@ -32,37 +65,21 @@ type BGPBirdDriver struct {
 
 func NewBGPBirdDriver(vnodeCfg config.VirtualNodeConfig, bgpCfg config.BGPConfig) *BGPBirdDriver {
 	return &BGPBirdDriver{
-		vnodeCfg: vnodeCfg,
-		bgpCfg:   bgpCfg,
-		peers:    map[string]netip.Addr{},
-		reloadFn: defaultBirdReload,
+		vnodeCfg: vnodeCfg, bgpCfg: bgpCfg, peers: map[string]netip.Addr{},
+		reloadFn: func(cmdline string) error { return config.ExecReload("bird", cmdline) },
 	}
 }
 
-func defaultBirdReload(cmdline string) error {
-	fields := strings.Fields(cmdline)
-	if len(fields) == 0 {
-		return nil
-	}
-	out, err := exec.Command(fields[0], fields[1:]...).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("reload bird (%s): %w: %s", cmdline, err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-func (d *BGPBirdDriver) Name() string { return "bgp-bird" }
-
+func (d *BGPBirdDriver) Name() string   { return "bgp-bird" }
+func (d *BGPBirdDriver) Healthy() error { return nil }
+func (d *BGPBirdDriver) Cleanup() error { return nil }
 func (d *BGPBirdDriver) Init(_ context.Context, g *guard.SafetyGuard) (LocalEndpoint, error) {
 	d.guard = g
 	return LocalEndpoint{}, nil
 }
 
 func (d *BGPBirdDriver) ReconcilePeer(_ context.Context, node *corev1.Node) (bool, error) {
-	if node.Name == d.vnodeCfg.Name {
-		return false, nil
-	}
-	if _, isCP := node.Labels["node-role.kubernetes.io/control-plane"]; isCP {
+	if _, isCP := node.Labels["node-role.kubernetes.io/control-plane"]; isCP || node.Name == d.vnodeCfg.Name {
 		return false, nil
 	}
 	ip, ok := nodeInternalIP(node)
@@ -75,7 +92,7 @@ func (d *BGPBirdDriver) ReconcilePeer(_ context.Context, node *corev1.Node) (boo
 		return true, nil
 	}
 	d.peers[node.Name] = ip
-	return true, d.syncConfigLocked()
+	return true, config.WriteAndReload(d.bgpCfg.BirdConfigPath, d.RenderConfig(), d.bgpCfg.BirdReloadCmd, &d.lastContent, d.reloadFn)
 }
 
 func (d *BGPBirdDriver) RemovePeer(_ context.Context, nodeName string) error {
@@ -85,70 +102,29 @@ func (d *BGPBirdDriver) RemovePeer(_ context.Context, nodeName string) error {
 		return nil
 	}
 	delete(d.peers, nodeName)
-	return d.syncConfigLocked()
+	return config.WriteAndReload(d.bgpCfg.BirdConfigPath, d.RenderConfig(), d.bgpCfg.BirdReloadCmd, &d.lastContent, d.reloadFn)
 }
-
-func (d *BGPBirdDriver) Healthy() error { return nil }
-func (d *BGPBirdDriver) Cleanup() error { return nil }
 
 func (d *BGPBirdDriver) RenderConfig() string {
 	var allowed []string
-	for _, p := range d.guard.AllowedServiceCIDRs() {
-		allowed = append(allowed, p.String()+"+")
-	}
-	for _, p := range d.guard.AllowedPodCIDRs() {
+	for _, p := range slices.Concat(d.guard.AllowedServiceCIDRs(), d.guard.AllowedPodCIDRs()) {
 		allowed = append(allowed, p.String()+"+")
 	}
 	slices.Sort(allowed)
-	allowedSet := strings.Join(allowed, ", ")
-
-	var names []string
-	for name := range d.peers {
-		names = append(names, name)
+	repl := strings.NewReplacer("-", "_", ".", "_")
+	type birdPeer struct {
+		SafeName string
+		IP       netip.Addr
 	}
-	slices.Sort(names)
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "# Managed by basalt-net-bridge (bgp-bird)\n")
-	fmt.Fprintf(&b, "router id %s;\n\n", d.vnodeCfg.PublicIP)
-	fmt.Fprintf(&b, "protocol device {\n    scan time 10;\n}\n\n")
-	fmt.Fprintf(&b, "protocol kernel {\n    ipv4 {\n        import none;\n        export where net ~ [ %s ];\n    };\n    merge paths on;\n}\n\n", allowedSet)
-	fmt.Fprintf(&b, "filter cluster_in {\n    if net ~ [ %s ] then accept;\n    reject;\n}\n\n", allowedSet)
-	fmt.Fprintf(&b, "template bgp cluster_worker {\n")
-	fmt.Fprintf(&b, "    local %s as %d;\n", d.vnodeCfg.PublicIP, d.bgpCfg.LocalASN)
-	fmt.Fprintf(&b, "    hold time %d;\n", d.bgpCfg.HoldTime)
-	fmt.Fprintf(&b, "    keepalive time %d;\n", d.bgpCfg.KeepaliveTime)
-	if d.bgpCfg.Password != "" {
-		fmt.Fprintf(&b, "    password %q;\n", d.bgpCfg.Password)
+	var peers []birdPeer
+	for _, name := range slices.Sorted(maps.Keys(d.peers)) {
+		peers = append(peers, birdPeer{SafeName: repl.Replace(name), IP: d.peers[name]})
 	}
-	fmt.Fprintf(&b, "    ipv4 {\n        import filter cluster_in;\n        export none;\n    };\n}\n\n")
-	for _, name := range names {
-		safeName := strings.NewReplacer("-", "_", ".", "_").Replace(name)
-		fmt.Fprintf(&b, "protocol bgp peer_%s from cluster_worker {\n    neighbor %s as %d;\n}\n", safeName, d.peers[name], d.bgpCfg.ClusterASN)
-	}
-	return b.String()
-}
-
-func (d *BGPBirdDriver) syncConfigLocked() error {
-	content := d.RenderConfig()
-	if content == d.lastContent {
-		return nil
-	}
-	dir := filepath.Dir(d.bgpCfg.BirdConfigPath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return err
-	}
-	tmp := d.bgpCfg.BirdConfigPath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, d.bgpCfg.BirdConfigPath); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	d.lastContent = content
-	if d.reloadFn != nil {
-		return d.reloadFn(d.bgpCfg.BirdReloadCmd)
-	}
-	return nil
+	var buf bytes.Buffer
+	_ = birdConfTmpl.Execute(&buf, struct {
+		config.BGPConfig
+		PublicIP, AllowedSet string
+		Peers                []birdPeer
+	}{d.bgpCfg, d.vnodeCfg.PublicIP, strings.Join(allowed, ", "), peers})
+	return buf.String()
 }

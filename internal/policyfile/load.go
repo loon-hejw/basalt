@@ -9,23 +9,23 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/hejw/basalt/internal/core/safefs"
 	"github.com/hejw/basalt/internal/policy"
 	"gopkg.in/yaml.v3"
 )
 
-// Load parses exactly one versioned policy using a strict decoder.
 func Load(name string) (*policy.Policy, error) {
 	f, err := os.Open(name)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 65537))
+	data, err := safefs.ReadLimited(f, 65536)
 	if err != nil {
+		if strings.HasPrefix(err.Error(), "data exceeds ") {
+			return nil, errors.New("policy exceeds 64 KiB")
+		}
 		return nil, err
-	}
-	if len(data) > 65536 {
-		return nil, errors.New("policy exceeds 64 KiB")
 	}
 	var dec interface{ Decode(any) error }
 	if strings.EqualFold(filepath.Ext(name), ".json") {

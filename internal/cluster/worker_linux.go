@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -48,14 +49,7 @@ type worker struct {
 func defaultDrivers(cfg WorkerConfig) []string {
 	names := []string{driver.Container}
 	if os.Geteuid() == 0 && microvm.KVM() == nil {
-		path := cfg.VMConfig
-		if path == "" {
-			path = os.Getenv("BASALT_VM_CONFIG")
-		}
-		if path == "" {
-			path = microvm.ConfigPath
-		}
-		if _, err := os.Stat(path); err == nil {
+		if _, err := os.Stat(cmp.Or(cfg.VMConfig, os.Getenv("BASALT_VM_CONFIG"), microvm.ConfigPath)); err == nil {
 			names = append(names, driver.MicroVM)
 		}
 	}
@@ -113,24 +107,20 @@ func hostCapacity(cfg WorkerConfig) (Report, error) {
 func (w *worker) describe(r *Report) error {
 	profiles := []string{}
 	for name := range w.host.Profiles {
-		mount, err := w.host.Open(name)
-		if err != nil {
-			continue
+		if mount, err := w.host.Open(name); err == nil {
+			mount.Close()
+			profiles = append(profiles, name)
 		}
-		mount.Close()
-		profiles = append(profiles, name)
 	}
 	slices.Sort(profiles)
-	r.Runtime = "firecracker"
-	r.Kernel = w.kernel
-	r.Template = w.host.TemplateVersion
-	r.Profiles = profiles
+	r.Runtime, r.Kernel, r.Template, r.Profiles = "firecracker", w.kernel, w.host.TemplateVersion, profiles
 	writable := w.host.GuestInit && w.host.GuestWritableRoot
-	r.Backends[driver.MicroVM] = Offer{Processes: w.host.GuestInit, WritableRoot: writable, PackageInstall: writable, Isolation: "firecracker", Fork: true, CacheMounts: w.host.GuestInit, WarmClaims: true, Policy: w.host.GuestInit, Arch: r.Arch, Profiles: profiles, Template: r.Template, OCI: true, Offline: true, Stages: true}
-	offer := r.Backends[driver.MicroVM]
-	offer.MemorySnapshot = w.host.GuestInit
-	offer.Preview = w.host.GuestInit
-	r.Backends[driver.MicroVM] = offer
+	r.Backends[driver.MicroVM] = Offer{
+		Processes: w.host.GuestInit, MemorySnapshot: w.host.GuestInit, Preview: w.host.GuestInit,
+		WritableRoot: writable, PackageInstall: writable, Isolation: "firecracker",
+		Fork: true, CacheMounts: w.host.GuestInit, WarmClaims: true, Policy: w.host.GuestInit,
+		Arch: r.Arch, Profiles: profiles, Template: r.Template, OCI: true, Offline: true, Stages: true,
+	}
 	dirs, err := os.ReadDir(netutil.RunDir)
 	if os.IsNotExist(err) {
 		return nil
@@ -152,11 +142,8 @@ func (w *worker) describe(r *Report) error {
 			continue
 		}
 		if !t.ClusterManaged {
-			r.CPUs = max(0, r.CPUs-t.CPUs)
-			r.Memory = max(0, r.Memory-t.Memory)
-			continue
-		}
-		if t.State == taskstate.Running && w.ready(id) {
+			r.CPUs, r.Memory = max(0, r.CPUs-t.CPUs), max(0, r.Memory-t.Memory)
+		} else if t.State == taskstate.Running && w.ready(id) {
 			r.Live = append(r.Live, id)
 		}
 	}
@@ -174,8 +161,7 @@ func (w *worker) servePreview(out http.ResponseWriter, r *http.Request, id strin
 		http.Error(out, "preview target denied", http.StatusForbidden)
 		return
 	}
-	transport := w.host.PreviewTransport(id)
-	forwardGuestPreview(out, r, port, transport)
+	forwardGuestPreview(out, r, port, w.host.PreviewTransport(id))
 }
 
 func (w *worker) stage(rw http.ResponseWriter, r *http.Request, id string, store filetree.BlobStore, limit int64) {
@@ -194,12 +180,7 @@ func (w *worker) stage(rw http.ResponseWriter, r *http.Request, id string, store
 		http.Error(rw, err.Error(), 400)
 		return
 	}
-	forward := rpc.Local(path).Stage().Forward
-	if store != "" {
-		rpc.ServeStageDelta(rw, r, store, min(limit, int64(t.Disk)<<30), "", http.HandlerFunc(forward))
-		return
-	}
-	forward(rw, r)
+	forwardGuestStage(rw, r, path, store, min(limit, int64(t.Disk)<<30))
 }
 
 func socketReady(id string) bool {
@@ -251,6 +232,7 @@ func (w *worker) inspect(t Task) (string, error) {
 
 func (w *worker) apply(ctx context.Context, c command) observation {
 	t := c.Task
+	inspect := func(_ context.Context, task Task) (string, error) { return w.inspect(task) }
 	if c.Op == bindClaim {
 		if t.Deleting {
 			if disk, e := w.host.Inspect(t.Spec.Storage, t.ID); e == nil && disk != nil && (disk.Binding || disk.State == taskstate.Faulted) {
@@ -266,13 +248,11 @@ func (w *worker) apply(ctx context.Context, c command) observation {
 						return observation{Error: e.Error()}
 					}
 				}
-				// A writer can finish booting after Stop first observed a missing socket.
-				// discardBinding re-inspects the assignment and local host before stopping it.
 				if e = w.host.DiscardConsumed(ctx, t.Spec.Storage, expected); e != nil && !errors.Is(e, microvm.ErrClaimRunning) {
 					return observation{Error: e.Error()}
 				}
 			}
-			out := discardBinding(ctx, t, func(_ context.Context, task Task) (string, error) { return w.inspect(task) }, w.apply)
+			out := discardBinding(ctx, t, inspect, w.apply)
 			if out.State == taskstate.Absent && out.Error == "" {
 				if e := w.disks.FinishRemoval(ctx, t.Spec.Storage, t.ID); e != nil {
 					out.Error = e.Error()
@@ -283,164 +263,138 @@ func (w *worker) apply(ctx context.Context, c command) observation {
 		if err := w.backend.BindWarm(ctx, t.workload()); err != nil {
 			return observation{State: taskstate.Unknown, Error: err.Error()}
 		}
-		return w.after(t, observation{}, nil)
+		return finalizeObservation(observation{}, func() (string, error) { return w.inspect(t) }, nil)
 	}
-	state, err := w.inspect(t)
-	out := observation{State: state}
-	if err != nil {
-		out.Error = err.Error()
-		return out
-	}
-	switch c.Op {
-	case "fork":
-		if c.ForkMode == "memory" || c.CheckpointID != "" {
-			err = w.backend.ForkFromCheckpoint(ctx, t.ID, c.CheckpointID, c.Children)
-		} else {
-			err = w.backend.Fork(ctx, t.ID, c.Children)
-		}
-	case opCheckpoint:
-		if state != taskstate.Running {
-			out.Error = "checkpoint requires a running session"
-			return out
-		}
-		info, e := microvm.CheckpointContext(ctx, t.ID, c.CheckpointID, c.CheckpointName)
-		if e != nil {
-			out.Error = e.Error()
-			return out
-		}
-		out.Checkpoint = &Checkpoint{
-			ID: info.ID, SandboxID: t.ID, Name: info.Name, ParentCheckpoint: info.Parent,
-			Generation: info.Generation, MemorySHA256: info.MemorySHA256,
-			StateSHA256: info.StateSHA256, RootSHA256: info.RootSHA256, CreatedAt: info.CreatedAt,
-		}
-		return out
-	case opRewind:
-		err = w.host.Rewind(t.ID, c.CheckpointID)
-		out = w.after(t, out, err)
-		if out.State == taskstate.Running && out.Error == "" {
-			out.ResumeMode = "memory"
-		}
-		return out
-	case "merge":
-		var merged *workspace.Report
-		merged, err = w.backend.Merge(ctx, t.ID)
-		if err == nil {
-			out.Result = &rpc.Result{Workspace: merged}
-		}
-	case opStatus:
-		return out
-	case opPause:
-		if state == taskstate.Paused {
-			return out
-		}
-		if state != taskstate.Running {
-			out.Error = "pause requires a running session"
-			return out
-		}
-		err = microvm.PauseContext(ctx, t.ID)
-	case opResume:
-		if state == taskstate.Paused {
-			err = w.host.Resume(t.ID, t.AllowDiskFallback)
-		}
-		out = w.after(t, out, err)
-		if out.State == taskstate.Running && out.Error == "" {
-			disk, e := w.disks.Inspect(t.Spec.Storage, t.ID)
-			if e != nil || disk == nil {
-				out.Error = "cannot verify resume receipt"
+	return applyOps(ctx, c, inspect, func(state string, out *observation) (bool, error) {
+		var err error
+		switch c.Op {
+		case "fork":
+			if c.ForkMode == "memory" || c.CheckpointID != "" {
+				err = w.backend.ForkFromCheckpoint(ctx, t.ID, c.CheckpointID, c.Children)
 			} else {
-				out.ResumeMode = disk.ResumeMode
+				err = w.backend.Fork(ctx, t.ID, c.Children)
 			}
-		}
-		return out
-	case opStart:
-		if state == taskstate.Running {
-			return out
-		}
-		if state != taskstate.Stopped && (state != taskstate.Absent || t.Provisioned) {
-			out.Error = "cannot start disk in state " + state
-			return out
-		}
-		if w.kernel != t.Kernel || runtime.GOARCH != t.Arch || w.host.TemplateVersion != t.Template {
-			out.Error = "incompatible worker"
-			return out
-		}
-		if state == taskstate.Absent {
-			begin := time.Now()
-			_, err = w.backend.Create(ctx, t.workload())
-			out.DiskMS = time.Since(begin).Milliseconds()
-		}
-		if err == nil {
-			begin := time.Now()
-			err = w.disks.Start(t.ID)
-			out.BootMS = time.Since(begin).Milliseconds()
-		}
-	case opStop:
-		if state == taskstate.Stopped {
-			return out
-		}
-		if state == taskstate.Running {
-			err = w.stop(ctx, t.ID)
-		} else {
-			err = fmt.Errorf("cannot stop disk in state %s", state)
-		}
-	case opRemove:
-		if state == taskstate.Absent {
-			if err := w.disks.FinishRemoval(ctx, t.Spec.Storage, t.ID); err != nil {
+		case opCheckpoint:
+			if state != taskstate.Running {
+				out.Error = "checkpoint requires a running session"
+				return true, nil
+			}
+			info, e := microvm.CheckpointContext(ctx, t.ID, c.CheckpointID, c.CheckpointName)
+			if e != nil {
+				out.Error = e.Error()
+				return true, nil
+			}
+			out.Checkpoint = &Checkpoint{
+				ID: info.ID, SandboxID: t.ID, Name: info.Name, ParentCheckpoint: info.Parent,
+				Generation: info.Generation, MemorySHA256: info.MemorySHA256,
+				StateSHA256: info.StateSHA256, RootSHA256: info.RootSHA256, CreatedAt: info.CreatedAt,
+			}
+			return true, nil
+		case opRewind:
+			*out = finalizeObservation(*out, func() (string, error) { return w.inspect(t) }, w.host.Rewind(t.ID, c.CheckpointID))
+			if out.State == taskstate.Running && out.Error == "" {
+				out.ResumeMode = "memory"
+			}
+			return true, nil
+		case "merge":
+			if merged, e := w.backend.Merge(ctx, t.ID); e != nil {
+				err = e
+			} else {
+				out.Result = &rpc.Result{Workspace: merged}
+			}
+		case opPause:
+			if state == taskstate.Paused {
+				return true, nil
+			}
+			if state != taskstate.Running {
+				out.Error = "pause requires a running session"
+				return true, nil
+			}
+			err = microvm.PauseContext(ctx, t.ID)
+		case opResume:
+			if state == taskstate.Paused {
+				err = w.host.Resume(t.ID, t.AllowDiskFallback)
+			}
+			*out = finalizeObservation(*out, func() (string, error) { return w.inspect(t) }, err)
+			if out.State == taskstate.Running && out.Error == "" {
+				if disk, e := w.disks.Inspect(t.Spec.Storage, t.ID); e != nil || disk == nil {
+					out.Error = "cannot verify resume receipt"
+				} else {
+					out.ResumeMode = disk.ResumeMode
+				}
+			}
+			return true, nil
+		case opStart:
+			if state == taskstate.Running {
+				return true, nil
+			}
+			if state != taskstate.Stopped && (state != taskstate.Absent || t.Provisioned) {
+				out.Error = "cannot start disk in state " + state
+				return true, nil
+			}
+			if w.kernel != t.Kernel || runtime.GOARCH != t.Arch || w.host.TemplateVersion != t.Template {
+				out.Error = "incompatible worker"
+				return true, nil
+			}
+			if state == taskstate.Absent {
+				out.DiskMS, err = measureMS(func() error { _, e := w.backend.Create(ctx, t.workload()); return e })
+			}
+			if err == nil {
+				out.BootMS, err = measureMS(func() error { return w.disks.Start(t.ID) })
+			}
+		case opStop:
+			if state == taskstate.Stopped {
+				return true, nil
+			}
+			if state == taskstate.Running {
+				err = w.stop(ctx, t.ID)
+			} else {
+				err = fmt.Errorf("cannot stop disk in state %s", state)
+			}
+		case opRemove:
+			if state == taskstate.Absent {
+				if e := w.disks.FinishRemoval(ctx, t.Spec.Storage, t.ID); e != nil {
+					out.Error = e.Error()
+				}
+				return true, nil
+			}
+			if state == taskstate.Stopped || state == taskstate.Paused {
+				err = w.disks.Remove(ctx, t.ID)
+			} else {
+				err = fmt.Errorf("cannot remove disk in state %s", state)
+			}
+		case opCall:
+			if state != taskstate.Running {
+				out.Error = "sandbox is " + state
+				return true, nil
+			}
+			var result rpc.Result
+			if c.Tool.Op == rpc.OpInstall {
+				if !t.Spec.AllowPackageInstall {
+					out.Error = "package installation is disabled"
+					return true, nil
+				}
+				result, err = w.backend.Install(ctx, t.ID, c.Tool.Args)
+			} else if err = c.Tool.ValidateTool(); err == nil {
+				path, _ := netutil.ToolsSocket(t.ID)
+				result, err = rpc.Local(path).Call(ctx, c.Tool)
+			}
+			if err != nil {
 				out.Error = err.Error()
-			}
-			return out
-		}
-		if state == taskstate.Stopped || state == taskstate.Paused {
-			err = w.disks.Remove(ctx, t.ID)
-		} else {
-			err = fmt.Errorf("cannot remove disk in state %s", state)
-		}
-	case opCall:
-		if state != taskstate.Running {
-			out.Error = "sandbox is " + state
-			return out
-		}
-		if c.Tool.Op == rpc.OpInstall {
-			if !t.Spec.AllowPackageInstall {
-				out.Error = "package installation is disabled"
-				return out
-			}
-			var result rpc.Result
-			result, err = w.backend.Install(ctx, t.ID, c.Tool.Args)
-			if err == nil {
+			} else {
 				out.Result = &result
 			}
-		} else if err = c.Tool.ValidateTool(); err == nil {
-			path, _ := netutil.ToolsSocket(t.ID)
-			var result rpc.Result
-			result, err = rpc.Local(path).Call(ctx, c.Tool)
-			if err == nil {
-				out.Result = &result
-			}
+			return true, nil
+		default:
+			out.Error = "unknown worker operation"
+			return true, nil
 		}
-		if err != nil {
-			out.Error = err.Error()
-		}
-		return out
-	default:
-		out.Error = "unknown worker operation"
-		return out
-	}
-	return w.after(t, out, err)
-}
-
-func (w *worker) after(t Task, out observation, operationErr error) observation {
-	state, err := w.inspect(t)
-	out.State = state
-	if err = errors.Join(operationErr, err); err != nil {
-		out.Error = err.Error()
-	}
-	return out
+		return false, err
+	})
 }
 
 func (w *worker) forkFiles(out http.ResponseWriter, r *http.Request, id string) {
-	err := w.backend.WithForkView(r.Context(), id, func(v workspace.View, base string) { serveForkFiles(out, r, v, base) })
-	if err != nil {
+	if err := w.backend.WithForkView(r.Context(), id, func(v workspace.View, base string) { serveForkFiles(out, r, v, base) }); err != nil {
 		http.Error(out, err.Error(), 409)
 	}
 }

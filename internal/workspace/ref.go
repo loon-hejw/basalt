@@ -2,10 +2,14 @@
 package workspace
 
 import (
+	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -29,12 +33,8 @@ func (r Ref) Bind(uid int) (*Ref, error) {
 		}
 		return nil, nil
 	}
-	if r.Tenant == "" {
-		r.Tenant = "local"
-	}
-	if r.Owner == "" {
-		r.Owner = "uid-" + strconv.Itoa(uid)
-	}
+	r.Tenant = cmp.Or(r.Tenant, "local")
+	r.Owner = cmp.Or(r.Owner, "uid-"+strconv.Itoa(uid))
 	if !identifier(r.Name) || !identifier(r.Tenant) || !identifier(r.Owner) {
 		return nil, errors.New("workspace, tenant and owner must be nonempty UTF-8 identifiers without NUL")
 	}
@@ -52,3 +52,28 @@ func (r Ref) Namespace() (string, error) {
 	}
 	return path.Join("projects-v1", r.Key()), nil
 }
+
+type Head struct{ Revision, ETag string }
+
+type Revisions interface {
+	Head(context.Context) (Head, error)
+	Advance(context.Context, Head, string) (bool, error)
+	Upload(context.Context, string, *os.File) error
+	Download(context.Context, string) (io.ReadCloser, error)
+	DiscardRevision(context.Context, string) error
+}
+
+type Change struct {
+	Save     bool
+	Revision string
+	Resolve  []string
+}
+
+type Report struct {
+	Status    string   `json:"status"`
+	Base      string   `json:"base_revision"`
+	Revision  string   `json:"revision"`
+	Conflicts []string `json:"conflicts,omitempty"`
+}
+
+func (r *Report) Rejected() bool { return r.Status == "conflict" || r.Status == "stale_revision" }

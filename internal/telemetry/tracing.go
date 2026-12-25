@@ -2,6 +2,7 @@
 package telemetry
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -22,11 +23,7 @@ func Open(ctx context.Context, service string) (func() error, error) {
 	}
 	var ex sdk.SpanExporter
 	var err error
-	protocol := os.Getenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL")
-	if protocol == "" {
-		protocol = os.Getenv("OTEL_EXPORTER_OTLP_PROTOCOL")
-	}
-	switch protocol {
+	switch cmp.Or(os.Getenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"), os.Getenv("OTEL_EXPORTER_OTLP_PROTOCOL")) {
 	case "", "grpc":
 		ex, err = otlptracegrpc.New(ctx)
 	case "http/protobuf":

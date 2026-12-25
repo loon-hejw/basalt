@@ -13,32 +13,19 @@ def main():
         line = line.strip()
         if not line:
             continue
-        req_id = ""
+        req_id, ok, out, err, exc = "", True, "", "", ""
         try:
             req = json.loads(line)
-            req_id = str(req.get("id", ""))
-            code = req.get("code", "")
+            req_id, code = str(req.get("id", "")), req.get("code", "")
             if not isinstance(code, str):
                 raise TypeError("code must be a string")
             out_buf, err_buf = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
                 exec(compile(code, "<sandbox>", "exec"), ns, ns)
-            resp = {
-                "id": req_id,
-                "ok": True,
-                "stdout": out_buf.getvalue(),
-                "stderr": err_buf.getvalue(),
-                "error": "",
-            }
+            out, err = out_buf.getvalue(), err_buf.getvalue()
         except Exception:
-            resp = {
-                "id": req_id,
-                "ok": False,
-                "stdout": "",
-                "stderr": "",
-                "error": traceback.format_exc(),
-            }
-        sys.stdout.write(json.dumps(resp) + "\n")
+            ok, exc = False, traceback.format_exc()
+        sys.stdout.write(json.dumps({"id": req_id, "ok": ok, "stdout": out, "stderr": err, "error": exc}) + "\n")
         sys.stdout.flush()
 
 

@@ -9,19 +9,22 @@ import (
 	"github.com/hejw/basalt/internal/state"
 )
 
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestServiceRecognizesHistoricalNamedVolume(t *testing.T) {
 	root := t.TempDir()
 	b := &Backend{Store: state.NewStore(root)}
-	key := "123456789abcdef012345678"
-	spec := map[string]any{"mounts": []map[string]string{
+	const key = "123456789abcdef012345678"
+	must(t, storage.WriteJSON(b.servicePath(key), map[string]any{"mounts": []map[string]string{
 		{"source": filepath.Join(root, "volumes", "shared"), "target": "/data"},
 		{"source": filepath.Join(root, "volumes", ".v2", "bind"), "target": "/other"},
-	}}
-	if err := storage.WriteJSON(b.servicePath(key), spec, 0700, 0600); err != nil {
-		t.Fatal(err)
-	}
-	saved, err := b.service(key)
-	if err != nil || len(saved.Mounts) != 2 || !saved.Mounts[0].Named || saved.Mounts[1].Named {
+	}}, 0700, 0600))
+	if saved, err := b.service(key); err != nil || len(saved.Mounts) != 2 || !saved.Mounts[0].Named || saved.Mounts[1].Named {
 		t.Fatalf("legacy mounts: %+v, %v", saved.Mounts, err)
 	}
 }
@@ -29,25 +32,18 @@ func TestServiceRecognizesHistoricalNamedVolume(t *testing.T) {
 func TestInspectAndListLeavePersistedStateUntouched(t *testing.T) {
 	root := t.TempDir()
 	m, err := session.OpenAt("", filepath.Join(root, "sessions"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	st := state.NewStore(root)
 	b := New(st, m)
 	c := state.Container{ID: "abcdabcdabcd", Status: state.StatusRunning}
-	if err := st.Save(&c); err != nil {
-		t.Fatal(err)
-	}
-	v, err := b.Inspect(t.Context(), c.ID)
-	if err != nil || v.State != state.StatusExited {
+	must(t, st.Save(&c))
+	if v, err := b.Inspect(t.Context(), c.ID); err != nil || v.State != state.StatusExited {
 		t.Fatal(v, err)
 	}
-	list, err := b.List(t.Context())
-	if err != nil || len(list) != 1 || list[0].State != state.StatusExited {
+	if list, err := b.List(t.Context()); err != nil || len(list) != 1 || list[0].State != state.StatusExited {
 		t.Fatal(list, err)
 	}
-	saved, err := st.Load(c.ID)
-	if err != nil || saved.Status != state.StatusRunning {
+	if saved, err := st.Load(c.ID); err != nil || saved.Status != state.StatusRunning {
 		t.Fatal(saved, err)
 	}
 }

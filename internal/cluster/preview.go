@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"errors"
@@ -96,18 +97,21 @@ func (s *server) issuePreview(w http.ResponseWriter, r *http.Request, p Principa
 		return err
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	jsonReply(w, http.StatusOK, map[string]string{"url": s.preview.Control.String() + "/v1/sandboxes/" + key + "/preview/" + strconv.Itoa(port) + "/"})
+	reply := map[string]string{"url": s.preview.Control.String() + "/v1/sandboxes/" + key + "/preview/" + strconv.Itoa(port) + "/"}
+	if port == 9222 {
+		host := s.preview.Host(key, port)
+		reply["cdp_http_url"], reply["cdp_ws_url"] = "https://"+host, "wss://"+host
+	}
+	jsonReply(w, http.StatusOK, reply)
 	return nil
 }
 
 func (s *server) previewWorkerURL(t Task, port int) *url.URL {
-	dst, _ := url.Parse(s.cfg.Workers[t.Node]) // validated at startup
+	dst, _ := url.Parse(s.cfg.Workers[t.Node])
 	dst.Path = "/internal/preview/" + t.Spec.backend() + "/" + t.ID + "/" + strconv.Itoa(port)
 	return dst
 }
 
-// Workers and guest templates can be upgraded independently. Check the actual
-// instance before returning an entry URL or issuing a browser ticket.
 func (s *server) probePreview(ctx context.Context, t Task, port int) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -141,6 +145,7 @@ func securePreviewPage(w http.ResponseWriter) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 }
+
 func (s *server) controlPreviewHost(w http.ResponseWriter, r *http.Request) bool {
 	if s.preview == nil {
 		http.NotFound(w, r)
@@ -153,16 +158,15 @@ func (s *server) controlPreviewHost(w http.ResponseWriter, r *http.Request) bool
 	securePreviewPage(w)
 	return true
 }
+
 func safePreviewNext(raw string) (*url.URL, error) {
-	if raw == "" {
-		raw = "/"
-	}
-	u, err := url.ParseRequestURI(raw)
+	u, err := url.ParseRequestURI(cmp.Or(raw, "/"))
 	if err != nil || u.IsAbs() || u.Host != "" || !strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") || strings.ContainsAny(u.Path, "\\\r\n") || strings.HasPrefix(u.Path, "/.basalt/") {
 		return nil, errors.New("invalid preview application path")
 	}
 	return u, nil
 }
+
 func (s *server) previewEntry(w http.ResponseWriter, r *http.Request) {
 	if !s.controlPreviewHost(w, r) {
 		return
@@ -173,8 +177,7 @@ func (s *server) previewEntry(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid preview target", 403)
 		return
 	}
-	p, ok := s.cfg.authenticate(r)
-	if ok {
+	if p, ok := s.cfg.authenticate(r); ok {
 		if _, err = s.previewAccess(r.Context(), p, key, port); err != nil {
 			writeError(w, err)
 			return
@@ -235,9 +238,7 @@ func (s *server) loginPreview(out http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		// A same-origin form POST needs its Origin for the check above.
 		w.Header().Set("Referrer-Policy", "same-origin")
-		// Chromium applies form-action to the cross-origin redirect after login.
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; form-action 'self' https://"+s.preview.Host(key, port)+"; frame-ancestors 'none'; base-uri 'none'")
 		_ = loginForm.Execute(w, struct {
 			ID   string
@@ -290,7 +291,8 @@ func (s *server) servePreviewHost(out http.ResponseWriter, r *http.Request, key 
 		return
 	}
 	var grant preview.Claims
-	var valid bool
+	var valid, bearerAuth bool
+	var bearerPrincipal Principal
 	if exchange {
 		if r.Method != http.MethodGet {
 			http.Error(w, "GET required", 405)
@@ -303,10 +305,16 @@ func (s *server) servePreviewHost(out http.ResponseWriter, r *http.Request, key 
 			return
 		}
 	} else if c, e := r.Cookie(preview.CookiePrefix + "Session"); e == nil {
-		grant, valid = s.preview.Check(c.Value, "session", key, port)
-		if !valid {
+		if grant, valid = s.preview.Check(c.Value, "session", key, port); !valid {
 			preview.Cookie(w, "Session", "", -1)
 			http.Error(w, "preview session expired", 403)
+			return
+		}
+	} else if r.Header.Get("Authorization") != "" {
+		if bp, ok := s.cfg.authenticate(r); ok {
+			bearerAuth, bearerPrincipal, valid = true, bp, true
+		} else {
+			http.Error(w, "invalid controller credential", 401)
 			return
 		}
 	}
@@ -327,6 +335,9 @@ func (s *server) servePreviewHost(out http.ResponseWriter, r *http.Request, key 
 		return
 	}
 	p := Principal{Tenant: grant.Tenant, Owner: grant.Owner, Permissions: []string{permissionExecute}}
+	if bearerAuth {
+		p = bearerPrincipal
+	}
 	subject = p
 	if !s.preview.Allow(p.Tenant, p.Owner) {
 		writeError(w, problem(429, "preview request rate exceeded"))
@@ -337,7 +348,7 @@ func (s *server) servePreviewHost(out http.ResponseWriter, r *http.Request, key 
 		writeError(w, err)
 		return
 	}
-	if t.Ready.UnixMicro() != grant.Ready {
+	if !bearerAuth && t.Ready.UnixMicro() != grant.Ready {
 		http.Error(w, "preview belongs to a previous sandbox run", 403)
 		return
 	}
@@ -355,11 +366,9 @@ func (s *server) servePreviewHost(out http.ResponseWriter, r *http.Request, key 
 		return
 	}
 	origin := r.Header.Get("Origin")
-	if origin != "" || r.Method != http.MethodGet && r.Method != http.MethodHead || r.Header.Get("Upgrade") != "" {
-		if origin != "https://"+s.preview.Host(key, port) {
-			http.Error(w, "invalid application origin", 403)
-			return
-		}
+	if !bearerAuth && (origin != "" || (r.Method != http.MethodGet && r.Method != http.MethodHead) || r.Header.Get("Upgrade") != "") && origin != "https://"+s.preview.Host(key, port) {
+		http.Error(w, "invalid application origin", 403)
+		return
 	}
 	if r.Header.Get("Service-Worker") == "script" || r.Header.Get("Sec-Fetch-Dest") == "serviceworker" {
 		http.Error(w, "service workers cannot outlive preview authorization", http.StatusForbidden)
@@ -370,10 +379,17 @@ func (s *server) servePreviewHost(out http.ResponseWriter, r *http.Request, key 
 		return
 	}
 	dst := s.previewWorkerURL(t, port)
-	// The application has its own origin and supplies its own CSP.
 	w.Header().Del("Content-Security-Policy")
 	w.Header().Del("Referrer-Policy")
-	ctx, cancel := context.WithDeadline(r.Context(), time.Unix(grant.Expires, 0))
-	defer cancel()
-	preview.Forward(w, r.WithContext(ctx), s.clients[t.Node].Transport, *dst, r.URL.EscapedPath(), p.Tenant, p.Owner, false)
+	ctx := r.Context()
+	if !bearerAuth {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, time.Unix(grant.Expires, 0))
+		defer cancel()
+	}
+	var opts preview.ForwardOptions
+	if port == 9222 {
+		opts = preview.ForwardOptions{RewriteCDP: true, PublicHost: s.preview.Host(key, port), PublicScheme: "https"}
+	}
+	preview.ForwardWithOptions(w, r.WithContext(ctx), s.clients[t.Node].Transport, *dst, r.URL.EscapedPath(), p.Tenant, p.Owner, false, opts)
 }

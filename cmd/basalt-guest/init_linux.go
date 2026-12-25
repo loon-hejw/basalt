@@ -18,8 +18,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// PID 1 supervises a separate copy of the RPC service. Only PID 1 waits for
-// adopted grandchildren, so orphan cleanup cannot consume an exec.Cmd's status.
 func guestInit() error {
 	if err := mountGuest(); err != nil {
 		return err
@@ -41,7 +39,8 @@ func guestInit() error {
 	defer unix.Close(pair[0])
 	control := os.NewFile(uintptr(pair[1]), "pid1-control")
 	service, err := os.StartProcess("/proc/self/exe", []string{"basalt-guest", "serve"}, &os.ProcAttr{
-		Env: []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "BASALT_PID1_SERVICE=1"}, Files: []*os.File{os.Stdin, os.Stdout, os.Stderr, control},
+		Env:   []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "BASALT_PID1_SERVICE=1"},
+		Files: []*os.File{os.Stdin, os.Stdout, os.Stderr, control},
 	})
 	control.Close()
 	if err != nil {
@@ -55,21 +54,17 @@ func guestInit() error {
 		var n int
 		var e error
 		for {
-			_, n, _, _, e = unix.Recvmsg(pair[0], make([]byte, 1), oob, unix.MSG_CMSG_CLOEXEC)
-			if !errors.Is(e, unix.EINTR) {
+			if _, n, _, _, e = unix.Recvmsg(pair[0], make([]byte, 1), oob, unix.MSG_CMSG_CLOEXEC); !errors.Is(e, unix.EINTR) {
 				break
 			}
 		}
 		if e != nil || n == 0 {
 			return
 		}
-		msgs, e := unix.ParseSocketControlMessage(oob[:n])
-		if e != nil || len(msgs) != 1 {
-			return
-		}
-		fds, e := unix.ParseUnixRights(&msgs[0])
-		if e == nil && len(fds) == 1 {
-			shutdown <- os.NewFile(uintptr(fds[0]), "shutdown-vsock")
+		if msgs, e := unix.ParseSocketControlMessage(oob[:n]); e == nil && len(msgs) == 1 {
+			if fds, e := unix.ParseUnixRights(&msgs[0]); e == nil && len(fds) == 1 {
+				shutdown <- os.NewFile(uintptr(fds[0]), "shutdown-vsock")
+			}
 		}
 	}()
 	for {
@@ -80,7 +75,7 @@ func guestInit() error {
 			return shutdownGuest(nil)
 		case <-children:
 		}
-		for count := 0; count < 64; count++ {
+		for count := range 64 {
 			var status unix.WaitStatus
 			pid, err := unix.Wait4(-1, &status, unix.WNOHANG, nil)
 			if errors.Is(err, unix.EINTR) {
@@ -115,8 +110,7 @@ func handoffShutdown(conn net.Conn) error {
 	err = raw.Control(func(fd uintptr) {
 		rights := unix.UnixRights(int(fd))
 		for {
-			send = unix.Sendmsg(3, []byte{1}, rights, nil, 0)
-			if !errors.Is(send, unix.EINTR) {
+			if send = unix.Sendmsg(3, []byte{1}, rights, nil, 0); !errors.Is(send, unix.EINTR) {
 				break
 			}
 		}
@@ -172,11 +166,9 @@ func requestGuestShutdown() error {
 	if os.Getenv("BASALT_PID1_SERVICE") == "1" {
 		return unix.Kill(1, unix.SIGUSR1)
 	}
-	// An upgraded service can also run inside a previous systemd-based template.
 	return exec.Command("/usr/bin/systemctl", "--no-block", "reboot").Run()
 }
 
-// Unmount nested workload mounts first and release the overlay before its lower image.
 func shutdownMounts(mountinfo string) []string {
 	var targets []string
 	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
@@ -194,17 +186,13 @@ func shutdownMounts(mountinfo string) []string {
 }
 
 func sealGuest() error {
-	// The supervisor drains tool RPCs before asking for shutdown. Terminate
-	// the remaining service and all orphans before sealing the writable disk.
 	if err := unix.Kill(-1, unix.SIGKILL); err != nil && !errors.Is(err, unix.ESRCH) {
 		return err
 	}
 	for {
-		_, err := unix.Wait4(-1, nil, 0, nil)
-		if errors.Is(err, unix.ECHILD) {
+		if _, err := unix.Wait4(-1, nil, 0, nil); errors.Is(err, unix.ECHILD) {
 			break
-		}
-		if err != nil && !errors.Is(err, unix.EINTR) {
+		} else if err != nil && !errors.Is(err, unix.EINTR) {
 			return err
 		}
 	}
@@ -231,19 +219,15 @@ func shutdownGuest(reply *os.File) error {
 		if sealErr != nil {
 			res = rpc.Result{Error: sealErr.Error()}
 		}
-		data, err := json.Marshal(res)
-		if err == nil {
+		if data, err := json.Marshal(res); err == nil {
 			_ = reply.SetWriteDeadline(time.Now().Add(2 * time.Second))
-			_, err = fmt.Fprintf(reply, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(data), data)
-		}
-		if err == nil {
-			// The client closes this one-shot connection after reading Content-Length.
-			deadline := time.Now().Add(2 * time.Second)
-			fds := []unix.PollFd{{Fd: int32(reply.Fd()), Events: unix.POLLRDHUP}}
-			for remaining := time.Until(deadline); remaining > 0; remaining = time.Until(deadline) {
-				_, e := unix.Poll(fds, int((remaining+time.Millisecond-1)/time.Millisecond))
-				if !errors.Is(e, unix.EINTR) {
-					break
+			if _, err = fmt.Fprintf(reply, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(data), data); err == nil {
+				deadline := time.Now().Add(2 * time.Second)
+				fds := []unix.PollFd{{Fd: int32(reply.Fd()), Events: unix.POLLRDHUP}}
+				for rem := time.Until(deadline); rem > 0; rem = time.Until(deadline) {
+					if _, e := unix.Poll(fds, int((rem+time.Millisecond-1)/time.Millisecond)); !errors.Is(e, unix.EINTR) {
+						break
+					}
 				}
 			}
 		}
@@ -252,8 +236,6 @@ func shutdownGuest(reply *os.File) error {
 	if sealErr != nil {
 		fmt.Fprintln(os.Stderr, sealErr)
 	}
-	// ARM KVM and Virtualization.framework implement PSCI system power-off.
-	// Firecracker on x86 exits on an i8042 reset (reboot=k).
 	if runtime.GOARCH == "arm64" {
 		return unix.Reboot(unix.LINUX_REBOOT_CMD_POWER_OFF)
 	}

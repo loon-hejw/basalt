@@ -17,10 +17,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const imageMount = "/run/basalt-workload"
-
-const mergedImage = "/run/basalt-merged"
-const imageData = "/var/lib/basalt-image"
+const (
+	imageMount  = "/run/basalt-workload"
+	mergedImage = "/run/basalt-merged"
+	imageData   = "/var/lib/basalt-image"
+)
 
 func mountImage(writable bool) (*rpc.GuestImage, error) {
 	if _, err := os.Stat("/dev/vdb"); errors.Is(err, os.ErrNotExist) {
@@ -57,7 +58,7 @@ func mountImage(writable bool) (*rpc.GuestImage, error) {
 		if err = os.Mkdir(upper, rootInfo.Mode().Perm()); err != nil && !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
-		opts := "lowerdir=" + lower + ",upperdir=" + filepath.Join(imageData, "upper") + ",workdir=" + filepath.Join(imageData, "work")
+		opts := "lowerdir=" + lower + ",upperdir=" + upper + ",workdir=" + filepath.Join(imageData, "work")
 		if err := unix.Mount("overlay", mergedImage, "overlay", unix.MS_NOSUID|unix.MS_NODEV, opts); err != nil {
 			return nil, fmt.Errorf("mount writable OCI root: %w", err)
 		}
@@ -65,8 +66,69 @@ func mountImage(writable bool) (*rpc.GuestImage, error) {
 	return cfg, nil
 }
 
-// Enter an immutable workload filesystem in this invocation's private mount
-// namespace. The guest service, its configuration and init remain on the boot disk.
+func setupImageRoot(root string, installing bool, p *policy.Policy) ([]string, error) {
+	var isolated []string
+	targets := []string{"/workspace", "/home/sandbox", "/tmp"}
+	if installing && os.Getenv("BASALT_INSTALL_CACHE_DISK") == "1" {
+		targets = append(targets, "/cache")
+	}
+	for _, target := range targets {
+		if installing {
+			flags, opts := uintptr(unix.MS_NOSUID|unix.MS_NODEV), "mode=0555,size=4k"
+			if target == "/tmp" {
+				opts = "mode=1777,size=64m"
+			} else {
+				flags |= unix.MS_RDONLY | unix.MS_NOEXEC
+			}
+			if err := mountImagePath(root, target, "tmpfs", "tmpfs", flags, opts); err != nil {
+				return nil, err
+			}
+			isolated = append(isolated, target)
+			continue
+		}
+		if err := mountImagePath(root, target, target, "", unix.MS_BIND, ""); err != nil {
+			return nil, err
+		}
+	}
+	if err := mountImagePath(root, "/proc", "proc", "proc", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
+		return nil, err
+	}
+	if p != nil && len(p.Secrets) > 0 {
+		trust := filepath.Dir(policy.GuestCA)
+		if err := mountImagePath(root, trust, trust, "", unix.MS_BIND, ""); err != nil {
+			return nil, err
+		}
+		if err := mountImagePath(root, trust, "", "", unix.MS_REMOUNT|unix.MS_BIND|unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV, ""); err != nil {
+			return nil, err
+		}
+	}
+	dev := filepath.Join(root, "dev")
+	if err := mountImagePath(root, "/dev", "tmpfs", "tmpfs", unix.MS_NOSUID, "mode=0755"); err != nil {
+		return nil, err
+	}
+	for _, name := range []string{"null", "zero", "full", "random", "urandom", "tty"} {
+		dst := filepath.Join(dev, name)
+		f, err := os.Create(dst)
+		if err != nil {
+			return nil, err
+		}
+		f.Close()
+		if err = unix.Mount("/dev/"+name, dst, "", unix.MS_BIND, ""); err != nil {
+			return nil, err
+		}
+	}
+	for name, target := range map[string]string{"fd": "/proc/self/fd", "stdin": "/proc/self/fd/0", "stdout": "/proc/self/fd/1", "stderr": "/proc/self/fd/2"} {
+		if err := os.Symlink(target, filepath.Join(dev, name)); err != nil {
+			return nil, err
+		}
+	}
+	shm := filepath.Join(dev, "shm")
+	if err := os.Mkdir(shm, 0755); err != nil {
+		return nil, err
+	}
+	return isolated, unix.Mount("tmpfs", shm, "tmpfs", unix.MS_NODEV|unix.MS_NOSUID|unix.MS_NOEXEC, "mode=1777,size=64m")
+}
+
 func runImageCommand(raw string, image bool) error {
 	runtime.LockOSThread()
 	var request rpc.StageCommand
@@ -96,76 +158,12 @@ func runImageCommand(raw string, image bool) error {
 		if os.Getenv("BASALT_IMAGE_WRITABLE") == "1" {
 			root = mergedImage
 		}
-		targets := []string{"/workspace", "/home/sandbox", "/tmp"}
-		if installing && os.Getenv("BASALT_INSTALL_CACHE_DISK") == "1" {
-			targets = append(targets, "/cache")
-		}
-		for _, target := range targets {
-			if installing {
-				flags := uintptr(unix.MS_NOSUID | unix.MS_NODEV)
-				opts := "mode=0555,size=4k"
-				if target == "/tmp" {
-					opts = "mode=1777,size=64m"
-				} else {
-					flags |= unix.MS_RDONLY | unix.MS_NOEXEC
-				}
-				if err := mountImagePath(root, target, "tmpfs", "tmpfs", flags, opts); err != nil {
-					return err
-				}
-				isolated = append(isolated, target)
-				continue
-			}
-			if err := mountImagePath(root, target, target, "", unix.MS_BIND, ""); err != nil {
-				return err
-			}
-		}
-		if err := mountImagePath(root, "/proc", "proc", "proc", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
+		var err error
+		if isolated, err = setupImageRoot(root, installing, p); err != nil {
 			return err
 		}
-		if p != nil && len(p.Secrets) > 0 {
-			trust := filepath.Dir(policy.GuestCA)
-			if err := mountImagePath(root, trust, trust, "", unix.MS_BIND, ""); err != nil {
-				return err
-			}
-			if err := mountImagePath(root, trust, "", "", unix.MS_REMOUNT|unix.MS_BIND|unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV, ""); err != nil {
-				return err
-			}
-		}
-		dev := filepath.Join(root, "dev")
-		if err := mountImagePath(root, "/dev", "tmpfs", "tmpfs", unix.MS_NOSUID, "mode=0755"); err != nil {
-			return err
-		}
-		for _, name := range []string{"null", "zero", "full", "random", "urandom", "tty"} {
-			dst := filepath.Join(dev, name)
-			f, err := os.Create(dst)
-			if err != nil {
-				return err
-			}
-			f.Close()
-			if err = unix.Mount("/dev/"+name, dst, "", unix.MS_BIND, ""); err != nil {
-				return err
-			}
-		}
-		for fd, name := range []string{"stdin", "stdout", "stderr"} {
-			if err := os.Symlink(fmt.Sprintf("/proc/self/fd/%d", fd), filepath.Join(dev, name)); err != nil {
-				return err
-			}
-		}
-		shm := filepath.Join(dev, "shm")
-		if err := os.Mkdir(shm, 0755); err != nil {
-			return err
-		}
-		if err := unix.Mount("tmpfs", shm, "tmpfs", unix.MS_NODEV|unix.MS_NOSUID|unix.MS_NOEXEC, "mode=1777,size=64m"); err != nil {
-			return err
-		}
-		if err := os.Symlink("/proc/self/fd", filepath.Join(dev, "fd")); err != nil {
-			return err
-		}
-	}
-	if !image {
-		if err := unix.Mount("proc", "/proc", "proc", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
-			return err
-		}
+	} else if err := unix.Mount("proc", "/proc", "proc", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
+		return err
 	}
 	if target := request.WorkspaceAt; !installing && target != "" && target != rpc.Workspace {
 		if err := bindGuestDir(root, target, "/", strings.TrimPrefix(rpc.Workspace, "/"), !image, 0); err != nil {
@@ -191,8 +189,8 @@ func runImageCommand(raw string, image bool) error {
 		if !image {
 			writableDirs = append(writableDirs, "/var/tmp")
 		}
-		var caches []rpc.GuestCache
 		if raw := os.Getenv("BASALT_HELPER_CACHES"); raw != "" {
+			var caches []rpc.GuestCache
 			if err := json.Unmarshal([]byte(raw), &caches); err != nil {
 				return err
 			}
@@ -200,16 +198,11 @@ func runImageCommand(raw string, image bool) error {
 				writableDirs = append(writableDirs, "/cache/"+c.Tool)
 			}
 		}
-		masks := *p
-		alias := request.WorkspaceAt
+		masks, alias := *p, request.WorkspaceAt
 		if installing {
-			alias = ""
-			masks.DenyRead = nil
+			alias, masks.DenyRead = "", nil
 			for _, name := range p.DenyRead {
-				hidden := slices.ContainsFunc(isolated, func(dir string) bool {
-					return strings.HasPrefix(name, dir+"/")
-				})
-				if !hidden {
+				if !slices.ContainsFunc(isolated, func(dir string) bool { return strings.HasPrefix(name, dir+"/") }) {
 					masks.DenyRead = append(masks.DenyRead, name)
 				}
 			}
@@ -224,16 +217,10 @@ func runImageCommand(raw string, image bool) error {
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return err
 	}
-	if os.Getenv("BASALT_PACKAGE_INSTALL") == "1" {
+	if installing {
 		return installPackages(request)
 	}
-	if err := unix.Setgroups([]int{}); err != nil {
-		return err
-	}
-	if err := unix.Setresgid(userID, userID, userID); err != nil {
-		return err
-	}
-	if err := unix.Setresuid(userID, userID, userID); err != nil {
+	if err := errors.Join(unix.Setgroups([]int{}), unix.Setresgid(userID, userID, userID), unix.Setresuid(userID, userID, userID)); err != nil {
 		return err
 	}
 	if err := policy.RestrictSyscalls(); err != nil {
@@ -246,8 +233,7 @@ func runImageCommand(raw string, image bool) error {
 	var ready *os.File
 	if resident {
 		var err error
-		ready, err = procman.InitReadyFile()
-		if err != nil {
+		if ready, err = procman.InitReadyFile(); err != nil {
 			return err
 		}
 		defer ready.Close()
@@ -269,15 +255,15 @@ func runImageCommand(raw string, image bool) error {
 	return unix.Exec(program, request.Args, os.Environ())
 }
 
-// Pin mount destinations below the workload root. A writable OCI root may
-// contain tenant-created symlinks when an invocation starts.
 func mountImagePath(root, target, source, kind string, flags uintptr, data string) error {
 	fd, err := unix.Open(root, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(fd)
-	dest, err := unix.Openat2(fd, strings.TrimPrefix(target, "/"), &unix.OpenHow{Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS})
+	dest, err := unix.Openat2(fd, strings.TrimPrefix(target, "/"), &unix.OpenHow{
+		Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS,
+	})
 	if err != nil {
 		return err
 	}

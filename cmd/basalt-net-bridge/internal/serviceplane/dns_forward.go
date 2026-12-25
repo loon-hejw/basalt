@@ -10,15 +10,11 @@ import (
 	"github.com/hejw/basalt/cmd/basalt-net-bridge/internal/config"
 )
 
-// DNSForwarder is a zero-dependency UDP DNS stub forwarder that forwards
-// queries matching *.<clusterDomain> to the cluster CoreDNS ClusterIP.
 type DNSForwarder struct {
 	cfg config.DNSForwardConfig
 }
 
-func NewDNSForwarder(cfg config.DNSForwardConfig) *DNSForwarder {
-	return &DNSForwarder{cfg: cfg}
-}
+func NewDNSForwarder(cfg config.DNSForwardConfig) *DNSForwarder { return &DNSForwarder{cfg: cfg} }
 
 func (f *DNSForwarder) Run(ctx context.Context) error {
 	if !f.cfg.Enabled {
@@ -28,10 +24,7 @@ func (f *DNSForwarder) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	go func() {
-		<-ctx.Done()
-		_ = pc.Close()
-	}()
+	go func() { <-ctx.Done(); _ = pc.Close() }()
 	upstream := net.JoinHostPort(f.cfg.CoreDNSClusterIP, "53")
 	suffix := "." + strings.ToLower(strings.Trim(f.cfg.ClusterDomain, "."))
 	buf := make([]byte, 4096)
@@ -43,15 +36,13 @@ func (f *DNSForwarder) Run(ctx context.Context) error {
 			}
 			continue
 		}
-		pkt := append([]byte(nil), buf[:n]...)
-		go f.handlePacket(pc, addr, pkt, upstream, suffix)
+		go f.handlePacket(pc, addr, append([]byte(nil), buf[:n]...), upstream, suffix)
 	}
 }
 
 func (f *DNSForwarder) handlePacket(pc net.PacketConn, client net.Addr, pkt []byte, upstream, suffix string) {
 	qname, ok := ParseDNSQuestionName(pkt)
 	if !ok || (!strings.HasSuffix(qname, suffix) && qname != strings.TrimPrefix(suffix, ".")) {
-		// Return REFUSED (RCODE=5) for non-cluster domains.
 		if len(pkt) >= 12 {
 			resp := append([]byte(nil), pkt...)
 			resp[2] |= 0x80
@@ -70,21 +61,17 @@ func (f *DNSForwarder) handlePacket(pc net.PacketConn, client net.Addr, pkt []by
 		return
 	}
 	resp := make([]byte, 4096)
-	rn, err := conn.Read(resp)
-	if err != nil {
-		return
+	if rn, err := conn.Read(resp); err == nil {
+		_, _ = pc.WriteTo(resp[:rn], client)
 	}
-	_, _ = pc.WriteTo(resp[:rn], client)
 }
 
-// ParseDNSQuestionName extracts the lowercase QNAME from a DNS wire packet.
 func ParseDNSQuestionName(pkt []byte) (string, bool) {
 	if len(pkt) < 13 {
 		return "", false
 	}
-	pos := 12
 	var labels []string
-	for pos < len(pkt) {
+	for pos := 12; pos < len(pkt); {
 		l := int(pkt[pos])
 		pos++
 		if l == 0 {

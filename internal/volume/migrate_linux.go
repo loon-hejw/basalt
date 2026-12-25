@@ -20,7 +20,6 @@ type migrationSource struct {
 	Backup        string
 }
 
-// Migrate is called under the store lock, after the runtime checks for live mounts.
 func (s *Store) Migrate(ctx context.Context, name string, uid, gid int, nobody bool) error {
 	if !validName.MatchString(name) || uid < 65536 || gid < 65536 {
 		return errors.New("invalid migration name or backing owners")
@@ -60,10 +59,7 @@ func (s *Store) Migrate(ctx context.Context, name string, uid, gid int, nobody b
 		}
 	} else {
 		tmp := filepath.Join(filepath.Dir(dest), ".migrate-"+name)
-		if err = os.RemoveAll(tmp); err != nil {
-			return err
-		}
-		if err = os.Mkdir(tmp, 0700); err != nil {
+		if err = errors.Join(os.RemoveAll(tmp), os.Mkdir(tmp, 0700)); err != nil {
 			return err
 		}
 		defer os.RemoveAll(tmp)
@@ -85,21 +81,13 @@ func (s *Store) Migrate(ctx context.Context, name string, uid, gid int, nobody b
 			return err
 		}
 	}
-	if err = syncDirectory(filepath.Dir(dest)); err != nil {
+	if err = storage.SyncDir(filepath.Dir(dest)); err != nil {
 		return err
 	}
 	if err = os.Rename(old, filepath.Join(q, origin.Backup)); err != nil {
 		return err
 	}
-	return errors.Join(syncDirectory(q), syncDirectory(s.volumesDir()))
-}
-
-func syncDirectory(path string) error {
-	d, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	return errors.Join(d.Sync(), d.Close())
+	return errors.Join(storage.SyncDir(q), storage.SyncDir(s.volumesDir()))
 }
 
 type volumeCopy struct {
@@ -154,10 +142,7 @@ func (c *volumeCopy) copyDir(dir *os.File, to string, st unix.Stat_t) error {
 	if st.Mode&unix.S_ISVTX != 0 {
 		mode |= os.ModeSticky
 	}
-	if err := os.Chmod(to, mode); err != nil {
-		return err
-	}
-	return syncDirectory(to)
+	return errors.Join(os.Chmod(to, mode), storage.SyncDir(to))
 }
 
 func (c *volumeCopy) copyEntry(parent *os.File, name, to string) error {
@@ -205,8 +190,8 @@ func (c *volumeCopy) copyEntry(parent *os.File, name, to string) error {
 		}
 		return c.copyDir(in, to, st)
 	}
-	key := [2]uint64{uint64(st.Dev), st.Ino}
 	if st.Nlink > 1 {
+		key := [2]uint64{uint64(st.Dev), st.Ino}
 		if prior, ok := c.links[key]; ok {
 			return os.Link(prior, to)
 		}
@@ -217,29 +202,20 @@ func (c *volumeCopy) copyEntry(parent *os.File, name, to string) error {
 		return err
 	}
 	defer out.Close()
-	before := sha256.New()
-	n, err := io.Copy(io.MultiWriter(out, before), in)
-	if err != nil {
+	before, after := sha256.New(), sha256.New()
+	if n, err := io.Copy(io.MultiWriter(out, before), in); err != nil {
 		return err
-	}
-	if n != st.Size {
+	} else if n != st.Size {
 		return errors.New("source size changed")
 	}
 	if _, err = out.Seek(0, 0); err != nil {
 		return err
 	}
-	after := sha256.New()
 	if _, err = io.Copy(after, out); err != nil {
 		return err
 	}
 	if string(before.Sum(nil)) != string(after.Sum(nil)) {
 		return errors.New("copy verification failed")
 	}
-	if err = c.owners(to, st); err != nil {
-		return err
-	}
-	if err = out.Chmod(os.FileMode(st.Mode & 0777)); err != nil {
-		return err
-	}
-	return out.Sync()
+	return errors.Join(c.owners(to, st), out.Chmod(os.FileMode(st.Mode&0777)), out.Sync())
 }

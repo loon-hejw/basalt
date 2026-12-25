@@ -2,19 +2,12 @@ import { once } from "node:events";
 import WebSocket, { createWebSocketStream } from "ws";
 
 export interface ProcessInfo {
-  process_id: string;
-  state: "running" | "exited";
-  pty: boolean;
-  exit_code?: number;
-  signal?: string;
-  error?: string;
+  process_id: string; state: "running" | "exited"; pty: boolean;
+  exit_code?: number; signal?: string; error?: string;
 }
 
 export interface ProcessPage extends ProcessInfo {
-  earliest: number;
-  next: number;
-  end: number;
-  truncated: boolean;
+  earliest: number; next: number; end: number; truncated: boolean;
   frames: {channel: "stdout" | "stderr" | "pty"; offset: number; data: Uint8Array}[];
 }
 
@@ -62,7 +55,6 @@ export async function connectProcess(url: URL, id: string, token: string, offset
     followRedirects: false, handshakeTimeout: timeout, maxPayload: 256 << 10, perMessageDeflate: false,
   });
   const stream = createWebSocketStream(socket, {objectMode: true});
-  // A connection may close before an application requests its next frame.
   stream.on("error", () => {});
   const frames = stream[Symbol.asyncIterator]();
   await once(socket, "open");

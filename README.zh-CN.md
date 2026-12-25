@@ -9,9 +9,10 @@ basalt 是用 Go 编写的 AI 沙箱与 Linux 容器运行时。用 `basalt sand
 | 用途 | 命令入口 | 运行内容 | 宿主要求 |
 | --- | --- | --- | --- |
 | 在 Linux 上运行智能体代码 | `sandbox --driver container` | 离线包中的 Linux 工具，或与宿主架构匹配的 OCI 镜像 | Linux 用户命名空间、cgroup v2 |
-| 为每个智能体提供独立的 Linux 内核 | `sandbox --driver microvm` | Firecracker 启动模板，可另挂 OCI 工作负载镜像 | 支持 KVM 的 Linux、已配置的存储 profile |
-| 在 Mac 本机运行智能体工具 | `sandbox --driver native` | 离线包中的 macOS 工具 | 支持 Seatbelt 的 Apple Silicon Mac |
-| 运行常驻 Linux 服务 | `run` | Linux OCI 镜像，支持命名卷和端口映射 | Linux 宿主 root 权限、用户命名空间、cgroup v2、OverlayFS |
+| 为每个智能体提供独立的 Linux 内核 | `sandbox --driver microvm` | Firecracker 启动模板，支持 OCI 工作负载盘、内存快照、检查点回退与跨节点 Rollout | 支持 KVM 的 Linux、已配置的存储 profile |
+| 在 Mac 本机运行智能体工具 | `sandbox --driver native` | 离线包中的 macOS 工具（另含 Apple Virtualization `vz` 辅助程序） | 支持 Seatbelt 的 Apple Silicon Mac |
+| 运行桌面与移动端 GUI 智能体 | `sandbox --driver desktopvm` / `android` | Linux/Windows 桌面虚拟机（`basalt-gui-agent`、`basalt-guest-windows`）与 Android 沙箱 | 对应虚拟化/Android 运行环境与模板镜像 |
+| 运行常驻 Linux 服务 | `run` | Linux OCI 镜像，支持命名卷、bridge / `macvlan` / `host` 网络和端口映射 | Linux 宿主 root 权限、用户命名空间、cgroup v2、OverlayFS |
 
 ## 在沙箱里运行 Python
 
@@ -67,9 +68,9 @@ Linux 上导入和拉取镜像时，basalt 按 DiffID 准备只读 OverlayFS 层
 
 在 Linux arm64 节点的 50 轮 1 GiB 镜像测试中，导入后首次创建至命令完成的 **P50 为 28.04 ms，P95 为 92.25 ms**。包含导入的完整冷启动 P50 为 **1,059.55 ms**。[计时条件与原始样本](docs/plans/2026-12-02-phase2-implementation.md)
 
-Linux 容器和 Firecracker 会话支持后台进程、可重连 PTY 和经认证的浏览器预览。经典容器可用 `basalt exec -it` 打开终端。远程 CLI、Python 和 TypeScript SDK 共用同一套控制面 API。[SDK 示例](sdk/README.md) · [HTTP 与 WebSocket 契约](docs/openapi.yaml)
+Linux 容器和 Firecracker 会话支持后台进程、可重连 PTY、内存快照（`pause`/`resume`）、`checkpoint`/`rewind`/内存 `fork`、跨节点 Rollout 批量克隆、经认证的浏览器与 CDP 预览（`basalt-router`）以及多模态模板（`code-interpreter`、`browser`、`desktop`、`windows`、`android`）。经典容器可用 `basalt exec -it` 打开终端。远程 CLI、本地 Unix 守护连接（`Client.local`）以及 Python/TypeScript SDK（`BrowserSession`、`DesktopClient`、`MobileClient`、`RolloutPool`）共用同一套控制面 API。[SDK 示例](sdk/README.md) · [HTTP 与 WebSocket 契约](docs/openapi.yaml)
 
-按需拉取镜像、内存态恢复及 Kubernetes 集成列入后续阶段。[架构与路线图](docs/specs/2026-12-02-phase2-to-phase4-roadmap-design.md)
+Kubernetes 与云原生集成已包含 `basalt-k8s-controller`、`containerd-shim-basalt-v2` / `basalt-microvm-oci` 以及通用虚拟 K8s 网络节点 `basalt-net-bridge`（连接外部 LB 与集群 CNI/Service 平面）。[架构与设计文档索引](docs/README.md) · [沙箱与集群使用说明](sandbox/README.md)
 
 ## 许可
 

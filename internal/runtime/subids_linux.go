@@ -15,49 +15,58 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Allocate from the service's delegated ranges, shared by every local state root.
-// A root-owned reservation survives restarts alongside its container directory.
 type serviceIDs struct{ UID, GID int }
 
-func subBlocks(path string) ([]int, error) {
+func scanSubIDs(path string, match func(string) bool, visit func(start, count uint64) error) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer f.Close()
-	var blocks []int
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		parts := strings.Split(strings.TrimSpace(sc.Text()), ":")
-		if len(parts) != 3 || (parts[0] != "root" && parts[0] != "0" && parts[0] != "basalt") {
+		if len(parts) != 3 || !match(parts[0]) {
 			continue
 		}
-		start, e := strconv.ParseUint(parts[1], 10, 32)
+		start, e1 := strconv.ParseUint(parts[1], 10, 32)
 		count, e2 := strconv.ParseUint(parts[2], 10, 32)
-		if e != nil || e2 != nil || start+count > 1<<32-1 {
-			return nil, fmt.Errorf("invalid delegated range in %s", path)
+		if e1 != nil || e2 != nil {
+			return fmt.Errorf("invalid delegated range in %s", path)
+		}
+		if err := visit(start, count); err != nil {
+			return err
+		}
+	}
+	return sc.Err()
+}
+
+func subBlocks(path string) ([]int, error) {
+	var blocks []int
+	err := scanSubIDs(path, func(owner string) bool { return owner == "root" || owner == "0" || owner == "basalt" }, func(start, count uint64) error {
+		if start+count > 1<<32-1 {
+			return fmt.Errorf("invalid delegated range in %s", path)
 		}
 		for base := start; base+userns.ImageCount <= start+count; base += userns.ImageCount {
 			if base >= 65536 && (base+userns.ImageCount <= userns.ImageBase || base >= userns.ImageBase+userns.ImageCount) {
 				blocks = append(blocks, int(base))
 			}
 		}
-	}
-	return blocks, sc.Err()
+		return nil
+	})
+	return blocks, err
 }
 
 func allocateServiceIDs(container string) (serviceIDs, error) {
 	if rootlessService() {
 		return rootlessIDs(), nil
 	}
-	var ids serviceIDs
 	dir, err := filepath.EvalSymlinks(container)
-	if err != nil {
-		return ids, err
+	if err == nil {
+		dir, err = filepath.Abs(dir)
 	}
-	dir, err = filepath.Abs(dir)
 	if err != nil {
-		return ids, err
+		return serviceIDs{}, err
 	}
 	return reserveIDs(dir)
 }
@@ -133,10 +142,10 @@ func serviceMap(base int) []syscall.SysProcIDMap {
 func serviceMapping() (serviceIDs, error) {
 	var ids serviceIDs
 	var err error
-	if ids.UID, err = strconv.Atoi(os.Getenv("BASALT_SERVICE_SUBUID")); err != nil {
-		return ids, err
+	if ids.UID, err = strconv.Atoi(os.Getenv("BASALT_SERVICE_SUBUID")); err == nil {
+		ids.GID, err = strconv.Atoi(os.Getenv("BASALT_SERVICE_SUBGID"))
 	}
-	if ids.GID, err = strconv.Atoi(os.Getenv("BASALT_SERVICE_SUBGID")); err != nil {
+	if err != nil {
 		return ids, err
 	}
 	if rootlessService() && ids == rootlessIDs() {
@@ -148,13 +157,9 @@ func serviceMapping() (serviceIDs, error) {
 	return ids, nil
 }
 
-// A trusted child creates the user namespace used to present canonical volume
-// owners through the same UID and GID mapping as the service.
 const MappingHelper = userns.MappingHelper
 
-func HoldMapping() error {
-	return userns.HoldMapping()
-}
+func HoldMapping() error { return userns.HoldMapping() }
 
 func volumeUserNS(ids, backing serviceIDs) (*os.File, error) {
 	return userns.Mapping(

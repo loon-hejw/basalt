@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,31 +37,76 @@ import (
 
 const userID = 1000
 
-var toolEnv = []string{"PATH=/workspace/.venv/bin:/usr/local/bin:/usr/bin:/bin", "VIRTUAL_ENV=/workspace/.venv", "HOME=/home/sandbox", "USER=sandbox", "LOGNAME=sandbox", "LANG=C.UTF-8", "TMPDIR=/tmp"}
-
-func asUser(c *exec.Cmd) {
-	c.Dir = rpc.Workspace
-	c.Env = toolEnv
-	c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: userID, Gid: userID}}
+var toolEnv = []string{
+	"PATH=/workspace/.venv/bin:/usr/local/bin:/usr/bin:/bin", "VIRTUAL_ENV=/workspace/.venv",
+	"HOME=/home/sandbox", "USER=sandbox", "LOGNAME=sandbox", "LANG=C.UTF-8", "TMPDIR=/tmp",
 }
 
 type installContext struct{}
 
 type guestGate struct {
 	sync.RWMutex
-	closing    bool
-	retiredSeq uint64
-	quiesced   bool
+	closing, quiesced bool
+	retiredSeq        uint64
 }
 
-// guestCommand builds the same confined helper for synchronous and resident processes.
-func guestCommand(ctx context.Context, req rpc.StageCommand, image *rpc.GuestImage, proxyAddress string) (*exec.Cmd, error) {
+type guestAgent struct {
+	guestGate
+	cg                                 string
+	image                              *rpc.GuestImage
+	proxy                              string
+	pid1Service, writable, install     bool
+	hasCache                           bool
+	processes                          atomic.Pointer[procman.Manager]
+	writableExec                       sync.Mutex
+}
+
+func userHelperCmd(ctx context.Context, args ...string) *exec.Cmd {
+	c := exec.CommandContext(ctx, "/proc/self/exe", args...)
+	c.Dir = rpc.Workspace
+	c.Env = toolEnv
+	c.Stderr = os.Stderr
+	c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: userID, Gid: userID}}
+	return c
+}
+
+func waitCgroupEvent(ctx context.Context, dir, want string, interval time.Duration) error {
+	for {
+		data, err := os.ReadFile(filepath.Join(dir, "cgroup.events"))
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(data), want) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(interval):
+		}
+	}
+}
+
+func syncFS(paths ...string) error {
+	for _, p := range paths {
+		f, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		if err = errors.Join(unix.Syncfs(int(f.Fd())), f.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *guestAgent) guestCommand(ctx context.Context, req rpc.StageCommand) (*exec.Cmd, error) {
 	p := activePolicy.Load()
 	if err := p.CheckEnv(req.Env); err != nil {
 		return nil, err
 	}
-	if image != nil {
-		if err := p.CheckEnv(image.Env); err != nil {
+	if a.image != nil {
+		if err := p.CheckEnv(a.image.Env); err != nil {
 			return nil, err
 		}
 	}
@@ -70,26 +115,20 @@ func guestCommand(ctx context.Context, req rpc.StageCommand, image *rpc.GuestIma
 		req.Env = p.TrustEnv(req.Env, policy.GuestCA)
 	}
 	caches := rpc.GuestCaches(ctx)
-	mode := "image-exec"
-	env := append([]string{}, toolEnv...)
-	if image != nil {
-		env = process.AppendImageEnv([]string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/home/sandbox", "TMPDIR=/tmp"}, image.Env)
-	} else {
-		mode = "workspace-exec"
+	mode, env := "workspace-exec", append([]string{}, toolEnv...)
+	if a.image != nil {
+		mode = "image-exec"
+		env = process.AppendImageEnv([]string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/home/sandbox", "TMPDIR=/tmp"}, a.image.Env)
 	}
-	req.Env = netutil.ProxyEnv(append(env, req.Env...), proxyAddress)
+	req.Env = netutil.ProxyEnv(append(env, req.Env...), a.proxy)
 	for _, c := range caches {
 		m := cachemount.Mount{Tool: c.Tool}
 		req.Env = append(req.Env, m.Variable()+"="+m.Target())
 	}
-	if req.WorkingDir == "" && image != nil {
-		req.WorkingDir = image.WorkingDir
-	}
-	if req.WorkingDir == "" {
-		req.WorkingDir = rpc.Workspace
-		if image != nil {
-			req.WorkingDir = "/"
-		}
+	if a.image != nil {
+		req.WorkingDir = cmp.Or(req.WorkingDir, a.image.WorkingDir, "/")
+	} else {
+		req.WorkingDir = cmp.Or(req.WorkingDir, rpc.Workspace)
 	}
 	raw, err := json.Marshal(req)
 	if err != nil {
@@ -97,7 +136,7 @@ func guestCommand(ctx context.Context, req rpc.StageCommand, image *rpc.GuestIma
 	}
 	cmd := exec.CommandContext(ctx, "/proc/self/exe", mode, string(raw))
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
-	if image != nil && image.Writable {
+	if a.image != nil && a.image.Writable {
 		cmd.Env = append(cmd.Env, "BASALT_IMAGE_WRITABLE=1")
 	}
 	if cacheDisk, installing := ctx.Value(installContext{}).(bool); installing {
@@ -111,11 +150,11 @@ func guestCommand(ctx context.Context, req rpc.StageCommand, image *rpc.GuestIma
 		cmd.Env = append(cmd.Env, "BASALT_HELPER_CACHES="+string(data))
 	}
 	if p != nil {
-		config, err := json.Marshal(p)
+		cfg, err := json.Marshal(p)
 		if err != nil {
 			return nil, err
 		}
-		cmd.Env = append(cmd.Env, "BASALT_HELPER_POLICY="+string(config))
+		cmd.Env = append(cmd.Env, "BASALT_HELPER_POLICY="+string(cfg))
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWNS | unix.CLONE_NEWPID | unix.CLONE_NEWIPC}
 	return cmd, nil
@@ -146,69 +185,58 @@ func newGuestGroup(group string) (*guestGroup, error) {
 }
 
 func (g *guestGroup) close() error {
-	dir, kill := g.dir, g.kill
-	defer os.Remove(dir)
+	defer os.Remove(g.dir)
 	defer g.fd.Close()
-	defer kill.Close()
-	if _, e := kill.WriteString("1"); e != nil {
-		return fmt.Errorf("reap task processes: %w", e)
+	defer g.kill.Close()
+	if _, err := g.kill.WriteString("1"); err != nil {
+		return fmt.Errorf("reap task processes: %w", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		data, e := os.ReadFile(filepath.Join(dir, "cgroup.events"))
-		if e != nil {
-			return e
-		}
-		if strings.Contains(string(data), "populated 0\n") {
-			break
-		}
-		if time.Now().After(deadline) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := waitCgroupEvent(ctx, g.dir, "populated 0\n", 10*time.Millisecond); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
 			return errors.New("guest cgroup did not drain")
 		}
-		time.Sleep(10 * time.Millisecond)
+		return err
 	}
 	return nil
 }
 
-func runTool(ctx context.Context, req rpc.StageCommand, group string, image *rpc.GuestImage, proxyAddress string, stdout, stderr io.Writer) (rpc.Result, error) {
+func (a *guestAgent) runTool(ctx context.Context, req rpc.StageCommand, stdout, stderr io.Writer) (rpc.Result, error) {
 	p := activePolicy.Load()
 	ctx, cancel := process.WithTimeout(ctx, p.Timeout(req.Timeout))
 	defer cancel()
-	cmd, err := guestCommand(ctx, req, image, proxyAddress)
+	cmd, err := a.guestCommand(ctx, req)
 	if err != nil {
 		return rpc.Result{}, err
 	}
-	cg, err := newGuestGroup(group)
+	cg, err := newGuestGroup(a.cg)
 	if err != nil {
 		return rpc.Result{}, err
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = req.Stdin, stdout, stderr
-	cmd.SysProcAttr.UseCgroupFD = true
-	cmd.SysProcAttr.CgroupFD = int(cg.fd.Fd())
+	cmd.SysProcAttr.UseCgroupFD, cmd.SysProcAttr.CgroupFD = true, int(cg.fd.Fd())
 	cmd.Cancel = func() error { _, err := cg.kill.WriteString("1"); return err }
 	result, err := process.RunLimited(ctx, cmd, p.OutputLimit())
 	return rpc.ProcessResult(result), errors.Join(err, cg.close())
 }
 
-func guestProcess(ctx context.Context, mgr *procman.Manager, r rpc.Request, group string, image *rpc.GuestImage, proxy string) (rpc.Result, error) {
+func (a *guestAgent) guestProcess(ctx context.Context, r rpc.Request) (rpc.Result, error) {
+	mgr := a.processes.Load()
 	return rpc.ManagedProcess(mgr, r, func() (rpc.ProcessInfo, error) {
 		p := activePolicy.Load()
 		opts := rpc.StageCommand{Args: r.Args, Env: r.Env, WorkingDir: r.WorkingDir, Timeout: r.Timeout}
-		cmd, err := guestCommand(context.WithoutCancel(ctx), opts, image, proxy)
+		cmd, err := a.guestCommand(context.WithoutCancel(ctx), opts)
 		if err != nil {
 			return rpc.ProcessInfo{}, err
 		}
-		cg, err := newGuestGroup(group)
+		cg, err := newGuestGroup(a.cg)
 		if err != nil {
 			return rpc.ProcessInfo{}, err
 		}
-		cmd.SysProcAttr.UseCgroupFD = true
-		cmd.SysProcAttr.CgroupFD = int(cg.fd.Fd())
+		cmd.SysProcAttr.UseCgroupFD, cmd.SysProcAttr.CgroupFD = true, int(cg.fd.Fd())
 		cmd.Env = append(cmd.Env, "BASALT_PROCESS_INIT=1")
-		info, err := mgr.Start(cmd, r.PTY, r.Rows, r.Cols, p.OutputLimit(), p.Timeout(r.Timeout), func(int) error {
-			return cg.close()
-		})
-		return info, err
+		return mgr.Start(cmd, r.PTY, r.Rows, r.Cols, p.OutputLimit(), p.Timeout(r.Timeout), func(int) error { return cg.close() })
 	})
 }
 
@@ -221,20 +249,19 @@ func workspaceFile(op, path string) error {
 		return err
 	}
 	defer root.Close()
-	if op == rpc.OpTree {
+	switch op {
+	case rpc.OpTree:
 		var req rpc.Request
 		if err := json.NewDecoder(io.LimitReader(os.Stdin, rpc.MaxMessage)).Decode(&req); err != nil {
 			return err
 		}
-		p := &policy.Policy{DenyRead: req.TreeDeny}
-		tree, err := rpc.DirectoryTree(root, req, p.PermitsRead)
+		tree, err := rpc.DirectoryTree(root, req, (&policy.Policy{DenyRead: req.TreeDeny}).PermitsRead)
 		if err != nil {
 			return err
 		}
 		_, err = os.Stdout.Write(tree.Data)
 		return err
-	}
-	if op == rpc.OpWrite {
+	case rpc.OpWrite:
 		data, err := safefs.ReadLimited(os.Stdin, rpc.MaxFile)
 		if err != nil {
 			return err
@@ -280,36 +307,163 @@ func (l hostOnly) Accept() (net.Conn, error) {
 	}
 }
 
+func parseCmdline() (map[string]string, error) {
+	raw, err := os.ReadFile("/proc/cmdline")
+	if err != nil {
+		return nil, err
+	}
+	kv := map[string]string{}
+	for _, f := range strings.Fields(string(raw)) {
+		k, v, _ := strings.Cut(f, "=")
+		kv[k] = v
+	}
+	return kv, nil
+}
+
+func (a *guestAgent) handleRPC(ctx context.Context, req rpc.Request) (rpc.Result, error) {
+	switch req.Op {
+	case rpc.OpInstall, rpc.OpShutdown, rpc.OpProcessReset, rpc.OpWorkspacePrepare, rpc.OpQuiesce, rpc.OpPostRestore:
+		a.Lock()
+		defer a.Unlock()
+	default:
+		a.RLock()
+		defer a.RUnlock()
+	}
+	if req.Op == rpc.OpPostRestore {
+		return rpc.Result{}, a.postRestore(req.Data)
+	}
+	if a.closing {
+		return rpc.Result{}, errors.New("VM stopping")
+	}
+	switch req.Op {
+	case rpc.OpProcessReset:
+		a.processes.Swap(&procman.Manager{}).Close()
+		return rpc.Result{}, nil
+	case rpc.OpShutdown:
+		a.closing = true
+		a.processes.Load().Close()
+		if a.pid1Service {
+			return rpc.Result{TakeReply: handoffShutdown}, nil
+		}
+		if err := syncFS("/"); err != nil {
+			return rpc.Result{}, err
+		}
+		return rpc.Result{AfterSend: func() {
+			if err := requestGuestShutdown(); err != nil {
+				fmt.Fprintln(os.Stderr, "request guest shutdown:", err)
+			}
+		}}, nil
+	case rpc.OpInstall:
+		if !a.install || a.image == nil {
+			return rpc.Result{}, errors.New("package installation is disabled")
+		}
+		if err := rpc.ValidatePackages(req.Args); err != nil {
+			return rpc.Result{}, err
+		}
+		return a.runTool(context.WithValue(ctx, installContext{}, a.hasCache), rpc.StageCommand{Args: req.Args, WorkingDir: "/"}, nil, nil)
+	case rpc.OpSnapshotSupport:
+		if !a.pid1Service {
+			return rpc.Result{}, rpc.ErrUnknownTool
+		}
+		return rpc.Result{Stdout: rpc.OpSnapshotSupport}, nil
+	case rpc.OpQuiesce:
+		if !a.pid1Service {
+			return rpc.Result{}, rpc.ErrUnknownTool
+		}
+		return rpc.Result{}, a.quiesce(ctx)
+	case rpc.OpPolicy:
+		return rpc.Result{}, configurePolicy(req.Data, a.cg)
+	case rpc.OpWorkspacePrepare:
+		if a.processes.Load().Active() {
+			return rpc.Result{}, rpc.ErrActiveProcesses
+		}
+		return prepareProject()
+	case rpc.OpHealth:
+		var caps []byte
+		if a.pid1Service {
+			caps = []byte(rpc.Sealed)
+		}
+		ready := "ready"
+		if a.image != nil {
+			ready = "ready:oci"
+			if a.writable {
+				ready += ":rw"
+			}
+			if a.install {
+				ready += ":install"
+			}
+		}
+		return rpc.Result{Stdout: ready, Data: caps}, nil
+	}
+	if a.writable && req.Op == rpc.OpExec {
+		a.writableExec.Lock()
+		defer a.writableExec.Unlock()
+	}
+	if rpc.IsProcessOp(req.Op) {
+		return a.guestProcess(ctx, req)
+	}
+	validation := req
+	if validation.Op == rpc.OpCacheDigest {
+		validation.Op = rpc.OpRead
+	}
+	if err := validation.ValidateTool(); err != nil {
+		return rpc.Result{}, err
+	}
+	if req.Op == rpc.OpExec {
+		return a.runTool(ctx, rpc.StageCommand{Args: req.Args, Timeout: req.Timeout, Env: req.Env, WorkingDir: req.WorkingDir}, req.Stdout, req.Stderr)
+	}
+	c := userHelperCmd(ctx, "file", req.Op, req.Path)
+	c.Stderr = nil
+	if p := activePolicy.Load(); p != nil && len(p.DenyRead) > 0 {
+		b, err := json.Marshal(p)
+		if err != nil {
+			return rpc.Result{}, err
+		}
+		c.Env = append(append([]string{}, c.Env...), "BASALT_FILE_POLICY="+string(b))
+	}
+	c.Stdin = bytes.NewReader(req.Data)
+	if req.Op == rpc.OpTree {
+		raw, err := json.Marshal(req)
+		if err != nil {
+			return rpc.Result{}, err
+		}
+		c.Stdin = bytes.NewReader(raw)
+	}
+	data, err := c.Output()
+	if e, ok := err.(*exec.ExitError); ok {
+		return rpc.Result{}, fmt.Errorf("workspace: %s", strings.TrimSpace(string(e.Stderr)))
+	}
+	return rpc.Result{Data: data}, err
+}
+
 func serve() error {
-	pid1Service := os.Getenv("BASALT_PID1_SERVICE") == "1"
-	if pid1Service {
+	a := &guestAgent{pid1Service: os.Getenv("BASALT_PID1_SERVICE") == "1"}
+	if a.pid1Service {
 		unix.CloseOnExec(3)
 	}
 	groups, err := os.ReadFile("/proc/self/cgroup")
 	if err != nil {
 		return err
 	}
-	var cg string
 	for line := range strings.SplitSeq(string(groups), "\n") {
 		if v, ok := strings.CutPrefix(line, "0::"); ok {
-			cg = filepath.Join("/sys/fs/cgroup", v)
+			a.cg = filepath.Join("/sys/fs/cgroup", v)
 			break
 		}
 	}
-	if cg == "" {
+	if a.cg == "" {
 		return errors.New("cgroup v2 delegation is required")
 	}
-	// A delegated systemd unit needs an empty parent to enable domain controllers.
-	if cg != "/sys/fs/cgroup" {
-		agent := filepath.Join(cg, "agent")
-		if err := os.MkdirAll(agent, 0755); err != nil {
+	if a.cg != "/sys/fs/cgroup" {
+		agentDir := filepath.Join(a.cg, "agent")
+		if err := os.MkdirAll(agentDir, 0755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(agent, "cgroup.procs"), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(agentDir, "cgroup.procs"), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
 			return err
 		}
 	}
-	if err := setGuestPids(cg, cgroups.DefaultPidsMax); err != nil {
+	if err := setGuestPids(a.cg, cgroups.DefaultPidsMax); err != nil {
 		return err
 	}
 	l, err := vsock.Listen(rpc.AgentPort, nil)
@@ -317,236 +471,76 @@ func serve() error {
 		return err
 	}
 	defer l.Close()
-	kernelArgs, err := os.ReadFile("/proc/cmdline")
+	kv, err := parseCmdline()
 	if err != nil {
 		return err
 	}
-	proxyAddress := ""
-	if slices.Contains(strings.Fields(string(kernelArgs)), "basalt.egress=1") {
+	if kv["basalt.egress"] == "1" {
 		proxy, err := net.Listen("tcp4", "127.0.0.1:3128")
 		if err != nil {
 			return err
 		}
 		defer proxy.Close()
-		proxyAddress = "http://" + proxy.Addr().String()
+		a.proxy = "http://" + proxy.Addr().String()
 		go netutil.Forward(proxy, func() (net.Conn, error) { return vsock.Dial(vsock.Host, rpc.ProxyPort, nil) })
 	}
-	writable := slices.Contains(strings.Fields(string(kernelArgs)), "basalt.writable-root=1")
-	install := writable && slices.Contains(strings.Fields(string(kernelArgs)), "basalt.package-install=1")
-	var image *rpc.GuestImage
-	fields := strings.Fields(string(kernelArgs))
-	cacheDevice := ""
-	for _, arg := range fields {
-		if v, ok := strings.CutPrefix(arg, "basalt.cache="); ok {
-			cacheDevice = v
-		}
-	}
-	if cacheDevice != "" {
-		if cacheDevice != "vdb" && cacheDevice != "vdc" {
-			return errors.New("invalid cache disk assignment")
-		}
-		if err = os.MkdirAll(guestCacheBase, 0700); err != nil {
-			return err
-		}
-		if err = unix.Mount("/dev/"+cacheDevice, guestCacheBase, "ext4", unix.MS_NODEV|unix.MS_NOSUID|unix.MS_NOEXEC, ""); err != nil {
-			return fmt.Errorf("mount dependency cache disk: %w", err)
-		}
-		var bytes, inodes uint64
-		for _, arg := range fields {
-			key, v, _ := strings.Cut(arg, "=")
-			if key != "basalt.cache-bytes" && key != "basalt.cache-inodes" {
-				continue
-			}
-			n, err := strconv.ParseUint(v, 10, 64)
-			if err != nil {
-				return err
-			}
-			if key == "basalt.cache-bytes" {
-				bytes = n
-			} else {
-				inodes = n
-			}
-		}
-		if err := cachemount.CheckCapacity(guestCacheBase, bytes, inodes); err != nil {
-			return err
-		}
-		if err = os.Chmod(guestCacheBase, 0700); err != nil {
+	a.writable = kv["basalt.writable-root"] == "1"
+	a.install = a.writable && kv["basalt.package-install"] == "1"
+	cacheDevice := kv["basalt.cache"]
+	a.hasCache = cacheDevice != ""
+	if a.hasCache {
+		if err := mountCacheDisk(cacheDevice, kv["basalt.cache-bytes"], kv["basalt.cache-inodes"]); err != nil {
 			return err
 		}
 	}
 	if cacheDevice != "vdb" {
-		image, err = mountImage(writable)
+		if a.image, err = mountImage(a.writable); err != nil {
+			return err
+		}
+		if a.image != nil {
+			a.image.Writable = a.writable
+		}
 	}
-	if err != nil {
-		return err
-	}
-	if image != nil {
-		image.Writable = writable
-	}
-	var processes atomic.Pointer[procman.Manager]
-	processes.Store(&procman.Manager{})
-	defer func() { processes.Load().Close() }()
-	var toolsInFlight guestGate
-	var writableExec sync.Mutex
-	server := rpc.NewServer(func(ctx context.Context, req rpc.Request) (rpc.Result, error) {
-		switch req.Op {
-		case rpc.OpInstall, rpc.OpShutdown, rpc.OpProcessReset, rpc.OpWorkspacePrepare, rpc.OpQuiesce, rpc.OpPostRestore:
-			toolsInFlight.Lock()
-			defer toolsInFlight.Unlock()
-		default:
-			toolsInFlight.RLock()
-			defer toolsInFlight.RUnlock()
-		}
-		if req.Op == rpc.OpPostRestore {
-			return rpc.Result{}, toolsInFlight.postRestore(cg, req.Data)
-		}
-		if toolsInFlight.closing {
-			return rpc.Result{}, errors.New("VM stopping")
-		}
-		if req.Op == rpc.OpProcessReset {
-			processes.Swap(&procman.Manager{}).Close()
-			return rpc.Result{}, nil
-		}
-		if req.Op == rpc.OpShutdown {
-			toolsInFlight.closing = true
-			processes.Load().Close()
-		}
-		if req.Op == rpc.OpInstall {
-			if !install || image == nil {
-				return rpc.Result{}, errors.New("package installation is disabled")
-			}
-			if err := rpc.ValidatePackages(req.Args); err != nil {
-				return rpc.Result{}, err
-			}
-			return runTool(context.WithValue(ctx, installContext{}, cacheDevice != ""), rpc.StageCommand{Args: req.Args, WorkingDir: "/"}, cg, image, proxyAddress, nil, nil)
-		}
-		if writable && req.Op == rpc.OpExec {
-			writableExec.Lock()
-			defer writableExec.Unlock()
-		}
-		if rpc.IsProcessOp(req.Op) {
-			return guestProcess(ctx, processes.Load(), req, cg, image, proxyAddress)
-		}
-		switch req.Op {
-		case rpc.OpSnapshotSupport:
-			if !pid1Service {
-				return rpc.Result{}, rpc.ErrUnknownTool
-			}
-			return rpc.Result{Stdout: rpc.OpSnapshotSupport}, nil
-		case rpc.OpQuiesce:
-			if !pid1Service {
-				return rpc.Result{}, rpc.ErrUnknownTool
-			}
-			return rpc.Result{}, toolsInFlight.quiesce(ctx, cg, cacheDevice != "")
-		case rpc.OpPolicy:
-			return rpc.Result{}, configurePolicy(req.Data, cg)
-		case rpc.OpWorkspacePrepare:
-			if processes.Load().Active() {
-				return rpc.Result{}, rpc.ErrActiveProcesses
-			}
-			return prepareProject()
-		case rpc.OpHealth:
-			var caps []byte
-			if pid1Service {
-				caps = []byte(rpc.Sealed)
-			}
-			if image != nil {
-				ready := "ready:oci"
-				if writable {
-					ready += ":rw"
-				}
-				if install {
-					ready += ":install"
-				}
-				return rpc.Result{Stdout: ready, Data: caps}, nil
-			}
-			return rpc.Result{Stdout: "ready", Data: caps}, nil
-		case rpc.OpShutdown:
-			if pid1Service {
-				return rpc.Result{TakeReply: handoffShutdown}, nil
-			}
-			f, err := os.Open("/")
-			if err != nil {
-				return rpc.Result{}, err
-			}
-			defer f.Close()
-			if err = unix.Syncfs(int(f.Fd())); err != nil {
-				return rpc.Result{}, err
-			}
-			return rpc.Result{AfterSend: func() {
-				if err := requestGuestShutdown(); err != nil {
-					fmt.Fprintln(os.Stderr, "request guest shutdown:", err)
-				}
-			}}, nil
-		}
-		validation := req
-		if validation.Op == rpc.OpCacheDigest {
-			validation.Op = rpc.OpRead
-		}
-		if err := validation.ValidateTool(); err != nil {
-			return rpc.Result{}, err
-		}
-		if req.Op == rpc.OpExec {
-			return runTool(ctx, rpc.StageCommand{Args: req.Args, Timeout: req.Timeout, Env: req.Env, WorkingDir: req.WorkingDir}, cg, image, proxyAddress, req.Stdout, req.Stderr)
-		}
-		c := exec.CommandContext(ctx, "/proc/self/exe", "file", req.Op, req.Path)
-		asUser(c)
-		if p := activePolicy.Load(); p != nil && len(p.DenyRead) > 0 {
-			b, err := json.Marshal(p)
-			if err != nil {
-				return rpc.Result{}, err
-			}
-			c.Env = append(append([]string{}, c.Env...), "BASALT_FILE_POLICY="+string(b))
-		}
-		c.Stdin = bytes.NewReader(req.Data)
-		if req.Op == rpc.OpTree {
-			raw, err := json.Marshal(req)
-			if err != nil {
-				return rpc.Result{}, err
-			}
-			c.Stdin = bytes.NewReader(raw)
-		}
-		data, err := c.Output()
-		if e, ok := err.(*exec.ExitError); ok {
-			return rpc.Result{}, fmt.Errorf("workspace: %s", strings.TrimSpace(string(e.Stderr)))
-		}
-		return rpc.Result{Data: data}, err
-	}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Also drain a cancelled vsock call until its guest process has exited.
-		toolsInFlight.Lock()
-		defer toolsInFlight.Unlock()
-		if toolsInFlight.closing {
+	a.processes.Store(&procman.Manager{})
+	defer func() { a.processes.Load().Close() }()
+	server := rpc.NewServer(a.handleRPC, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.Lock()
+		defer a.Unlock()
+		if a.closing {
 			http.Error(w, "VM stopping", 503)
 			return
 		}
-		if processes.Load().Active() {
+		if a.processes.Load().Active() {
 			http.Error(w, rpc.ErrActiveProcesses.Error(), http.StatusConflict)
 			return
 		}
 		projectFiles(w, r)
-	}), stageServer(&toolsInFlight, cg, image, proxyAddress))
-	server.Handler = rpc.WithGuestCacheRoutes(server.Handler, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		toolsInFlight.cacheTransfer(w, r, cg)
-	}))
-	server.Handler = tracecontext.Handler("basalt.guest.preview", guestPreview(server.Handler, &toolsInFlight))
+	}), a.stageServer())
+	server.Handler = rpc.WithGuestCacheRoutes(server.Handler, http.HandlerFunc(a.cacheTransfer))
+	server.Handler = tracecontext.Handler("basalt.guest.preview", a.guestPreview(server.Handler))
 	return server.Serve(hostOnly{l})
 }
 
 func main() {
 	var err error
-	if len(os.Args) == 3 && os.Args[1] == "dependency-cache" {
+	arg := ""
+	if len(os.Args) >= 2 {
+		arg = os.Args[1]
+	}
+	switch {
+	case len(os.Args) == 3 && arg == "dependency-cache":
 		err = cacheHelper(os.Args[2])
-	} else if len(os.Args) == 4 && os.Args[1] == "file" {
+	case len(os.Args) == 4 && arg == "file":
 		err = workspaceFile(os.Args[2], os.Args[3])
-	} else if len(os.Args) == 3 && (os.Args[1] == "image-exec" || os.Args[1] == "workspace-exec") {
-		err = runImageCommand(os.Args[2], os.Args[1] == "image-exec")
-	} else if len(os.Args) >= 2 && (os.Args[1] == "stage-import" || os.Args[1] == "stage-export") {
+	case len(os.Args) == 3 && (arg == "image-exec" || arg == "workspace-exec"):
+		err = runImageCommand(os.Args[2], arg == "image-exec")
+	case arg == "stage-import" || arg == "stage-export":
 		err = stageFile(os.Args[1:])
-	} else if len(os.Args) >= 2 && (os.Args[1] == "project-export" || os.Args[1] == "project-stage") {
+	case arg == "project-export" || arg == "project-stage":
 		err = projectHelper(os.Args[1:])
-	} else if os.Getpid() == 1 {
+	case os.Getpid() == 1:
 		err = guestInit()
-	} else {
+	default:
 		err = serve()
 	}
 	if err != nil {

@@ -1,8 +1,7 @@
-// Command containerd-shim-basalt-v2 exposes the containerd Runtime v2 task
-// service. containerd owns the rootfs mounts, consoles, IO streams and reaper.
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -27,6 +26,7 @@ func (s service) RegisterTTRPC(server *ttrpc.Server) error {
 	api.RegisterTTRPCTaskService(server, s)
 	return nil
 }
+
 func (s service) Create(ctx context.Context, r *api.CreateTaskRequest) (*api.CreateTaskResponse, error) {
 	opts := new(options.Options)
 	if r.Options != nil && len(r.Options.Value) > 0 {
@@ -34,10 +34,7 @@ func (s service) Create(ctx context.Context, r *api.CreateTaskRequest) (*api.Cre
 			return nil, err
 		}
 	}
-	name := opts.BinaryName
-	if name == "" {
-		name = "basalt-oci"
-	}
+	name := cmp.Or(opts.BinaryName, "basalt-oci")
 	if name != "basalt-oci" && name != "basalt-microvm-oci" {
 		return nil, errors.New("unsupported basalt OCI runtime")
 	}
@@ -53,27 +50,27 @@ func (s service) Create(ctx context.Context, r *api.CreateTaskRequest) (*api.Cre
 		return nil, err
 	}
 	opts.Root = "/run/containerd/basalt"
-	r.Options, err = anypb.New(opts)
-	if err != nil {
+	if r.Options, err = anypb.New(opts); err != nil {
 		return nil, err
 	}
 	return s.TTRPCTaskService.Create(ctx, r)
 }
+
 func main() {
-	registry.Register(&plugin.Registration{Type: plugins.TTRPCPlugin, ID: "task", Requires: []plugin.Type{plugins.EventPlugin, plugins.InternalPlugin}, InitFn: func(ic *plugin.InitContext) (any, error) {
-		pub, err := ic.GetByID(plugins.EventPlugin, "publisher")
-		if err != nil {
-			return nil, err
-		}
-		sd, err := ic.GetByID(plugins.InternalPlugin, "shutdown")
-		if err != nil {
-			return nil, err
-		}
-		impl, err := task.NewTaskService(ic.Context, pub.(shim.Publisher), sd.(shutdown.Service))
-		if err != nil {
-			return nil, err
-		}
-		return service{impl}, nil
-	}})
+	registry.Register(&plugin.Registration{
+		Type: plugins.TTRPCPlugin, ID: "task", Requires: []plugin.Type{plugins.EventPlugin, plugins.InternalPlugin},
+		InitFn: func(ic *plugin.InitContext) (any, error) {
+			pub, err := ic.GetByID(plugins.EventPlugin, "publisher")
+			if err != nil {
+				return nil, err
+			}
+			sd, err := ic.GetByID(plugins.InternalPlugin, "shutdown")
+			if err != nil {
+				return nil, err
+			}
+			impl, err := task.NewTaskService(ic.Context, pub.(shim.Publisher), sd.(shutdown.Service))
+			return service{impl}, err
+		},
+	})
 	shim.Run(context.Background(), manager.NewShimManager("io.containerd.basalt.v2"))
 }

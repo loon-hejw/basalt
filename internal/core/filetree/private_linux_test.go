@@ -12,42 +12,22 @@ import (
 func TestPrivateImageSnapshotKeepsOverlayMetadata(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
 	for _, name := range []string{"upper", "upper/etc", "workspace", "home", "tmp", "work"} {
-		if err := os.Mkdir(filepath.Join(src, name), 0755); err != nil {
-			t.Fatal(err)
-		}
+		must(t, os.Mkdir(filepath.Join(src, name), 0755))
 	}
 	a := filepath.Join(src, "upper/etc/value")
-	if err := os.WriteFile(a, []byte("private"), 0640); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Link(a, filepath.Join(src, "upper/etc/twin")); err != nil {
-		t.Fatal(err)
-	}
-	if err := unix.Setxattr(a, "user.build-data", []byte{0, 255}, 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("/etc/value", filepath.Join(src, "upper/link")); err != nil {
-		t.Fatal(err)
-	}
-	if err := unix.Setxattr(filepath.Join(src, "upper/etc"), "user.overlay.opaque", []byte("y"), 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(src, "tmp/transient"), []byte("scratch"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(a, []byte("private"), 0640))
+	must(t, os.Link(a, filepath.Join(src, "upper/etc/twin")))
+	must(t, unix.Setxattr(a, "user.build-data", []byte{0, 255}, 0))
+	must(t, os.Symlink("/etc/value", filepath.Join(src, "upper/link")))
+	must(t, unix.Setxattr(filepath.Join(src, "upper/etc"), "user.overlay.opaque", []byte("y"), 0))
+	must(t, os.WriteFile(filepath.Join(src, "tmp/transient"), []byte("scratch"), 0600))
 	var b bytes.Buffer
-	if err := PackPrivate(&b, src, "private-v1", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := UnpackPrivate(&b, dst, "private-v1"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, PackPrivate(&b, src, "private-v1", ""))
+	_, err := UnpackPrivate(&b, dst, "private-v1")
+	must(t, err)
 	first, err := os.Stat(filepath.Join(dst, "upper/etc/value"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	twin, err := os.Stat(filepath.Join(dst, "upper/etc/twin"))
-	if err != nil || !os.SameFile(first, twin) {
+	must(t, err)
+	if twin, err := os.Stat(filepath.Join(dst, "upper/etc/twin")); err != nil || !os.SameFile(first, twin) {
 		t.Fatal("hardlink", err)
 	}
 	data := make([]byte, 2)

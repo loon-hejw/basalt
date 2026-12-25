@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -11,6 +12,8 @@ import (
 	"github.com/hejw/basalt/internal/core/filetree"
 	taskid "github.com/hejw/basalt/internal/core/id"
 )
+
+var ErrNotFork = errors.New("sandbox has no fork parent")
 
 func unpackTree(r io.Reader, tmp string) (tree, error) {
 	dir, err := os.MkdirTemp(tmp, "tree-")
@@ -23,6 +26,47 @@ func unpackTree(r io.Reader, tmp string) (tree, error) {
 		}
 	}
 	return inspect(dir)
+}
+
+func exportViewToTree(ctx context.Context, view View, tmp string) (tree, string, error) {
+	f, err := os.CreateTemp(tmp, "draft-*.tar.gz")
+	if err != nil {
+		return tree{}, "", err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	rev, err := view.Export(ctx, f)
+	if err != nil {
+		return tree{}, "", err
+	}
+	if _, err = f.Seek(0, 0); err != nil {
+		return tree{}, "", err
+	}
+	t, err := unpackTree(f, tmp)
+	return t, rev, err
+}
+
+func packMerged(tmp string, selected map[string]choice) (*os.File, error) {
+	dir := filepath.Join(tmp, "merged")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return nil, err
+	}
+	if err := materialize(dir, selected); err != nil {
+		return nil, err
+	}
+	archive, err := os.CreateTemp(tmp, "merged-*.tar.gz")
+	if err != nil {
+		return nil, err
+	}
+	if err = filetree.PackLimited(archive, dir, FilesFormat, nil, filetree.DefaultArchiveBytes); err != nil {
+		archive.Close()
+		return nil, err
+	}
+	if _, err = archive.Seek(0, 0); err != nil {
+		archive.Close()
+		return nil, err
+	}
+	return archive, nil
 }
 
 func revisionTree(ctx context.Context, p Revisions, id, tmp string) (tree, error) {
@@ -41,47 +85,32 @@ func revisionTree(ctx context.Context, p Revisions, id, tmp string) (tree, error
 	return t, nil
 }
 
-// Update merges from the session's own immutable base. Retrying after a lost
-// CAS rereads HEAD and reevaluates the same draft, including path conflicts.
 func Update(ctx context.Context, p Revisions, view View, req Change) (*Report, error) {
-	var result *Report
 	tmp, err := os.MkdirTemp("", "basalt-project-")
 	if err != nil {
-		return result, err
+		return nil, err
 	}
 	defer filetree.RemoveTree(tmp)
-	dump, err := os.Create(filepath.Join(tmp, "draft.tar.gz"))
+	draft, baseID, err := exportViewToTree(ctx, view, tmp)
 	if err != nil {
-		return result, err
-	}
-	defer dump.Close()
-	baseID, err := view.Export(ctx, dump)
-	if err != nil {
-		return result, err
-	}
-	if _, err = dump.Seek(0, 0); err != nil {
-		return result, err
-	}
-	draft, err := unpackTree(dump, tmp)
-	if err != nil {
-		return result, err
+		return nil, err
 	}
 	base, err := revisionTree(ctx, p, baseID, tmp)
 	if err != nil {
-		return result, err
+		return nil, err
 	}
-	attempt := mergeAttempt{store: p, view: view, change: req, baseID: baseID, base: base, draft: draft}
+	attempt := mergeAttempt{p, view, req, baseID, base, draft}
 	for {
 		if err = ctx.Err(); err != nil {
-			return result, err
+			return nil, err
 		}
 		head, err := p.Head(ctx)
 		if err != nil {
-			return result, err
+			return nil, err
 		}
 		one, err := os.MkdirTemp(tmp, "merge-")
 		if err != nil {
-			return result, err
+			return nil, err
 		}
 		out, retry, err := attempt.updateAtHead(ctx, head, one)
 		filetree.RemoveTree(one)
@@ -108,8 +137,7 @@ func (a mergeAttempt) updateAtHead(ctx context.Context, head Head, tmp string) (
 	latest := a.base
 	var err error
 	if head.Revision != a.baseID {
-		latest, err = revisionTree(ctx, a.store, head.Revision, tmp)
-		if err != nil {
+		if latest, err = revisionTree(ctx, a.store, head.Revision, tmp); err != nil {
 			return report, false, err
 		}
 	}
@@ -127,27 +155,14 @@ func (a mergeAttempt) updateAtHead(ctx context.Context, head Head, tmp string) (
 	if !publish && sameView(selected, a.draft) && a.baseID == head.Revision && a.baseID != "" {
 		return report, false, nil
 	}
-	dir := filepath.Join(tmp, "merged")
-	if err = os.Mkdir(dir, 0700); err != nil {
-		return report, false, err
-	}
-	if err = materialize(dir, selected); err != nil {
-		return report, false, err
-	}
-	archive, err := os.Create(filepath.Join(tmp, "merged.tar.gz"))
+	archive, err := packMerged(tmp, selected)
 	if err != nil {
 		return report, false, err
 	}
 	defer archive.Close()
-	if err = filetree.PackLimited(archive, dir, FilesFormat, nil, filetree.DefaultArchiveBytes); err != nil {
-		return report, false, err
-	}
 	if publish {
 		id, err := taskid.New()
 		if err != nil {
-			return report, false, err
-		}
-		if _, err = archive.Seek(0, 0); err != nil {
 			return report, false, err
 		}
 		if err = a.store.Upload(ctx, id, archive); err != nil {
@@ -158,8 +173,6 @@ func (a mergeAttempt) updateAtHead(ctx context.Context, head Head, tmp string) (
 			return report, false, err
 		}
 		if !won {
-			// An immutable bucket can disallow deletion. A losing candidate is
-			// unreachable and must not block rebasing the session's draft.
 			if cleanupErr := a.store.DiscardRevision(ctx, id); cleanupErr != nil {
 				log.Printf("retain unpublished workspace revision %s: %v", id, cleanupErr)
 			}
@@ -177,4 +190,44 @@ func (a mergeAttempt) updateAtHead(ctx context.Context, head Head, tmp string) (
 		return report, false, err
 	}
 	return report, false, nil
+}
+
+// MergeFork applies the child's changes since the immutable fork point to the
+// parent's current draft. It consumes and closes forkPoint after indexing the baseline.
+func MergeFork(ctx context.Context, forkPoint io.ReadCloser, child, parent View) (*Report, error) {
+	tmp, err := os.MkdirTemp("", "basalt-fork-merge-")
+	if err != nil {
+		return nil, errors.Join(err, forkPoint.Close())
+	}
+	defer filetree.RemoveTree(tmp)
+	base, err := unpackTree(forkPoint, tmp)
+	if err = errors.Join(err, forkPoint.Close()); err != nil {
+		return nil, err
+	}
+	if err = filetree.RemoveTree(base.dir); err != nil {
+		return nil, err
+	}
+	draft, _, err := exportViewToTree(ctx, child, tmp)
+	if err != nil {
+		return nil, err
+	}
+	current, rev, err := exportViewToTree(ctx, parent, tmp)
+	if err != nil {
+		return nil, err
+	}
+	selected, conflicts := merge(base, draft, current, nil, false)
+	if len(conflicts) != 0 {
+		return &Report{Status: "conflict", Conflicts: conflicts}, nil
+	}
+	if !sameView(selected, current) {
+		out, err := packMerged(tmp, selected)
+		if err != nil {
+			return nil, err
+		}
+		defer out.Close()
+		if err = parent.Install(ctx, out, rev); err != nil {
+			return nil, err
+		}
+	}
+	return &Report{Status: "merged", Revision: rev}, nil
 }

@@ -3,147 +3,165 @@ package runtime
 import (
 	"bytes"
 	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hejw/basalt/internal/core/id"
 )
 
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBuildInitCommand(t *testing.T) {
-	spec := ContainerSpec{
-		Hostname: "box1",
-		Args:     []string{"/bin/sh", "-c", "echo hi"},
+	cmd := buildInitCommand(ContainerSpec{Hostname: "box1", Args: []string{"/bin/echo", "hello"}}, "", nil)
+	if len(cmd.Args) < 4 || cmd.Args[0] != "/proc/self/exe" || cmd.Args[1] != "__init" || !slices.Contains(cmd.Args, "/bin/echo") || !slices.Contains(cmd.Args, "hello") {
+		t.Fatalf("unexpected args: %v", cmd.Args)
 	}
-
-	cmd := buildInitCommand(spec, "", nil)
-
-	// First arg after the binary path must be the __init sentinel.
-	if len(cmd.Args) < 2 {
-		t.Fatalf("expected at least 2 args, got %v", cmd.Args)
+	if cmd.Stdout != os.Stdout || cmd.Stderr != os.Stderr || cmd.Stdin != os.Stdin {
+		t.Errorf("default stdio mismatch")
 	}
-	if cmd.Args[0] != "/proc/self/exe" {
-		t.Errorf("expected re-exec via /proc/self/exe, got %q", cmd.Args[0])
-	}
-	if cmd.Args[1] != "__init" {
-		t.Errorf("expected __init sentinel as first arg, got %q", cmd.Args[1])
-	}
-}
-
-func TestBuildInitCommandPassesUserArgs(t *testing.T) {
-	spec := ContainerSpec{
-		Hostname: "box1",
-		Args:     []string{"/bin/echo", "hello"},
-	}
-
-	cmd := buildInitCommand(spec, "", nil)
-
-	// The user command must be passed through after the sentinel.
-	if !contains(cmd.Args, "/bin/echo") || !contains(cmd.Args, "hello") {
-		t.Errorf("user args not propagated, got %v", cmd.Args)
-	}
-}
-
-func contains(ss []string, target string) bool {
-	for _, s := range ss {
-		if s == target {
-			return true
+	for _, e := range cmd.Env {
+		if strings.HasPrefix(e, "BASALT_ROOTFS=") || e == "BASALT_PRIVILEGED=1" {
+			t.Errorf("unexpected env %q", e)
 		}
 	}
-	return false
+
+	var outBuf, errBuf, logFile bytes.Buffer
+	full := buildInitCommand(ContainerSpec{
+		Hostname: "h", ImageEnv: []string{"PATH=/usr/local/go/bin"}, Env: []string{"FOO=bar"},
+		WorkingDir: "/go", Args: []string{"/bin/true"}, Stdout: &outBuf, Stderr: &errBuf, Privileged: true,
+	}, "/some/rootfs", nil)
+	for _, want := range []string{
+		"BASALT_ROOTFS=/some/rootfs",
+		`BASALT_IMAGE_ENV=["PATH=/usr/local/go/bin"]`,
+		`BASALT_EXPLICIT_ENV=["FOO=bar"]`,
+		"BASALT_WORKDIR=/go",
+		"BASALT_PRIVILEGED=1",
+	} {
+		if !slices.Contains(full.Env, want) {
+			t.Errorf("missing %s in %v", want, full.Env)
+		}
+	}
+	if full.Stdout != &outBuf || full.Stderr != &errBuf {
+		t.Errorf("custom writers mismatch")
+	}
+	full.Stdout = &logFile
+	if full.Stdout != &logFile {
+		t.Errorf("detach override did not win")
+	}
 }
 
-func TestBuildInitCommandSetsRootfsEnv(t *testing.T) {
-	spec := ContainerSpec{Hostname: "box1", Args: []string{"/bin/sh"}}
-
-	withRootfs := buildInitCommand(spec, "/var/lib/basalt/containers/abc/merged", nil)
-	if !envContains(withRootfs.Env, "BASALT_ROOTFS=/var/lib/basalt/containers/abc/merged") {
-		t.Errorf("expected BASALT_ROOTFS in env, got %v", withRootfs.Env)
+func TestInitArgsAndSync(t *testing.T) {
+	got, err := parseInitArgs([]string{"/proc/self/exe", "__init", "/bin/echo", "hello"})
+	must(t, err)
+	if !reflect.DeepEqual(got, []string{"/bin/echo", "hello"}) {
+		t.Errorf("got %v", got)
 	}
-
-	noRootfs := buildInitCommand(spec, "", nil)
-	for _, e := range noRootfs.Env {
-		if strings.HasPrefix(e, "BASALT_ROOTFS=") {
-			t.Errorf("did not expect BASALT_ROOTFS when rootfs empty, got %q", e)
+	if _, err := parseInitArgs([]string{"/proc/self/exe", "__init"}); err == nil {
+		t.Error("expected error when no command is given")
+	}
+	if !IsInitProcess([]string{"/proc/self/exe", "__init", "/bin/sh"}) || IsInitProcess([]string{"basalt", "run", "alpine"}) || IsInitProcess([]string{"basalt"}) {
+		t.Error("IsInitProcess mismatch")
+	}
+	for _, input := range [][]byte{nil, {0}, {syncReady}} {
+		err := waitForParent(bytes.NewReader(input))
+		if (err == nil) != (len(input) == 1 && input[0] == syncReady) {
+			t.Errorf("waitForParent(%v) = %v", input, err)
 		}
 	}
 }
 
-func envContains(env []string, target string) bool {
-	for _, e := range env {
-		if e == target {
-			return true
+func TestDNSAndHosts(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "resolv.conf")
+	must(t, os.WriteFile(p, []byte("# comment\nnameserver 10.0.0.1\nsearch example.com\nnameserver 10.0.0.2\n"), 0644))
+	if ns := parseNameservers(p); !reflect.DeepEqual(ns, []string{"10.0.0.1", "10.0.0.2"}) {
+		t.Errorf("parseNameservers = %v", ns)
+	}
+	if got := parseNameservers(filepath.Join(dir, "nope")); got != nil {
+		t.Errorf("missing file = %v", got)
+	}
+	if !allLoopback([]string{"127.0.0.53", "127.0.0.1"}) || allLoopback([]string{"127.0.0.1", "10.0.0.1"}) || allLoopback(nil) {
+		t.Error("allLoopback mismatch")
+	}
+	merged := t.TempDir()
+	must(t, writeHosts(merged, "172.18.0.2", "myhost"))
+	data, err := os.ReadFile(filepath.Join(merged, "etc", "hosts"))
+	must(t, err)
+	if s := string(data); !strings.Contains(s, "127.0.0.1") || !strings.Contains(s, "172.18.0.2\tmyhost") {
+		t.Errorf("hosts content:\n%s", s)
+	}
+}
+
+func TestMergeEnv(t *testing.T) {
+	got := mergeEnv(
+		[]string{"PATH=/usr/bin", "HOME=/root", "HTTPS_PROXY=http://p:1", "BASALT_ROOTFS=/x", "BASALT_IMAGE_ENV=[]"},
+		[]string{"PATH=/usr/local/go/bin:/usr/bin", "GOLANG=1.22"},
+		[]string{"GOLANG=override", "EXTRA=1"},
+	)
+	for _, kv := range got {
+		if strings.HasPrefix(kv, "BASALT_") {
+			t.Errorf("BASALT_ var leaked: %q", kv)
 		}
 	}
-	return false
-}
-
-func TestBuildInitCommandPassesImageConfig(t *testing.T) {
-	spec := ContainerSpec{
-		Hostname:   "h",
-		ImageEnv:   []string{"PATH=/usr/local/go/bin"},
-		Env:        []string{"FOO=bar"},
-		WorkingDir: "/go",
-	}
-	cmd := buildInitCommand(spec, "/some/rootfs", nil)
-	if !envContains(cmd.Env, `BASALT_IMAGE_ENV=["PATH=/usr/local/go/bin"]`) {
-		t.Errorf("missing BASALT_IMAGE_ENV; env=%v", cmd.Env)
-	}
-	if !envContains(cmd.Env, `BASALT_EXPLICIT_ENV=["FOO=bar"]`) {
-		t.Errorf("missing BASALT_EXPLICIT_ENV; env=%v", cmd.Env)
-	}
-	if !envContains(cmd.Env, "BASALT_WORKDIR=/go") {
-		t.Errorf("missing BASALT_WORKDIR; env=%v", cmd.Env)
+	for _, want := range []string{"PATH=/usr/local/go/bin:/usr/bin", "GOLANG=override", "HTTPS_PROXY=http://p:1", "HOME=/root", "EXTRA=1"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("missing %q in %v", want, got)
+		}
 	}
 }
 
-func TestBuildInitCommand_DefaultWriters(t *testing.T) {
-	cmd := buildInitCommand(ContainerSpec{Args: []string{"/bin/true"}}, "", nil)
-	if cmd.Stdout != os.Stdout {
-		t.Errorf("default Stdout = %v, want os.Stdout", cmd.Stdout)
+func TestLogsAndIDs(t *testing.T) {
+	if got := logPath("/var/lib/basalt", "abc"); got != "/var/lib/basalt/containers/abc/output.log" {
+		t.Errorf("logPath = %q", got)
 	}
-	if cmd.Stderr != os.Stderr {
-		t.Errorf("default Stderr = %v, want os.Stderr", cmd.Stderr)
+	root := t.TempDir()
+	if data, err := ReadLogs(root, "abc"); err != nil || len(data) != 0 {
+		t.Fatalf("missing log: %q %v", data, err)
 	}
-	if cmd.Stdin != os.Stdin {
-		t.Errorf("default Stdin = %v, want os.Stdin", cmd.Stdin)
+	dir := filepath.Join(root, "containers", "abc")
+	must(t, os.MkdirAll(dir, 0755))
+	must(t, os.WriteFile(filepath.Join(dir, "output.log"), []byte("hello\nworld\n"), 0644))
+	if data, err := ReadLogs(root, "abc"); err != nil || string(data) != "hello\nworld\n" {
+		t.Fatalf("ReadLogs: %q %v", data, err)
 	}
-}
-
-func TestBuildInitCommand_CustomWriters(t *testing.T) {
-	var outBuf, errBuf bytes.Buffer
-	cmd := buildInitCommand(ContainerSpec{
-		Args:   []string{"/bin/true"},
-		Stdout: &outBuf,
-		Stderr: &errBuf,
-	}, "", nil)
-	if cmd.Stdout != &outBuf {
-		t.Errorf("Stdout = %v, want &outBuf", cmd.Stdout)
-	}
-	if cmd.Stderr != &errBuf {
-		t.Errorf("Stderr = %v, want &errBuf", cmd.Stderr)
+	id1, err := newContainerID()
+	must(t, err)
+	id2, err := newContainerID()
+	must(t, err)
+	if !id.Valid(id1) || id1 == id2 {
+		t.Errorf("invalid or colliding IDs: %q %q", id1, id2)
 	}
 }
 
-// Pins the ordering invariant the detach path relies on: a later reassignment
-// (as Run does for background containers) wins over the spec writer.
-func TestBuildInitCommand_DetachOverrideWins(t *testing.T) {
-	var specOut bytes.Buffer
-	cmd := buildInitCommand(ContainerSpec{
-		Args:   []string{"/bin/true"},
-		Stdout: &specOut,
-	}, "", nil)
-	var logFile bytes.Buffer
-	cmd.Stdout = &logFile // mimic Run's detach override after buildInitCommand
-	if cmd.Stdout != &logFile {
-		t.Errorf("override Stdout = %v, want &logFile", cmd.Stdout)
+func TestRootfsInitHelpers(t *testing.T) {
+	if !cgroup2Mounted("proc /proc proc rw 0 0\ncgroup2 /sys/fs/cgroup cgroup2 rw,nosuid 0 0\n") ||
+		cgroup2Mounted("proc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n") ||
+		cgroup2Mounted("tmpfs /sys/fs/cgroup tmpfs rw 0 0\n") {
+		t.Error("cgroup2Mounted mismatch")
 	}
-}
-
-func TestBuildInitCommand_PrivilegedEnv(t *testing.T) {
-	priv := buildInitCommand(ContainerSpec{Args: []string{"/bin/true"}, Privileged: true}, "", nil)
-	if !envContains(priv.Env, "BASALT_PRIVILEGED=1") {
-		t.Errorf("privileged: env missing BASALT_PRIVILEGED=1: %v", priv.Env)
+	want := map[string][2]uint32{
+		"/dev/null": {1, 3}, "/dev/zero": {1, 5}, "/dev/full": {1, 7},
+		"/dev/random": {1, 8}, "/dev/urandom": {1, 9}, "/dev/tty": {5, 0},
 	}
-	plain := buildInitCommand(ContainerSpec{Args: []string{"/bin/true"}}, "", nil)
-	if envContains(plain.Env, "BASALT_PRIVILEGED=1") {
-		t.Errorf("non-privileged: env unexpectedly has BASALT_PRIVILEGED=1")
+	if len(standardDevNodes) != len(want) {
+		t.Fatalf("got %d nodes, want %d", len(standardDevNodes), len(want))
+	}
+	for _, d := range standardDevNodes {
+		if w, ok := want[d.Path]; !ok || w[0] != d.Major || w[1] != d.Minor {
+			t.Errorf("node %s = (%d,%d) unexpected", d.Path, d.Major, d.Minor)
+		}
+	}
+	for _, k := range []string{"/dev/fd", "/dev/stdin", "/dev/stdout", "/dev/stderr"} {
+		if _, ok := devSymlinks[k]; !ok {
+			t.Errorf("missing symlink %s", k)
+		}
 	}
 }

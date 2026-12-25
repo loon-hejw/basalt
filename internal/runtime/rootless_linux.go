@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,6 +42,7 @@ func outerRoot(path string) (int, int) {
 	}
 	return host, count
 }
+
 func rootlessService() bool {
 	if os.Getenv(rootlessMarker) != "1" || os.Geteuid() != 0 {
 		return false
@@ -50,6 +50,7 @@ func rootlessService() bool {
 	host, _ := outerRoot("/proc/self/uid_map")
 	return host > 0
 }
+
 func rootlessIDs() serviceIDs {
 	_, u := outerRoot("/proc/self/uid_map")
 	_, g := outerRoot("/proc/self/gid_map")
@@ -58,29 +59,18 @@ func rootlessIDs() serviceIDs {
 	}
 	return serviceIDs{}
 }
+
 func subrange(file, uid, name string) string {
-	f, e := os.Open(file)
-	if e != nil {
-		return ""
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		p := strings.Split(sc.Text(), ":")
-		if len(p) != 3 || (p[0] != uid && p[0] != name) {
-			continue
+	var out string
+	_ = scanSubIDs(file, func(owner string) bool { return owner == uid || owner == name }, func(start, count uint64) error {
+		if out == "" && start > 0 && count >= userns.ImageCount && start+count <= 1<<32 {
+			out = fmt.Sprintf("1:%d:%d", start, userns.ImageCount)
 		}
-		start, e := strconv.ParseUint(p[1], 10, 32)
-		count, e2 := strconv.ParseUint(p[2], 10, 32)
-		if e == nil && e2 == nil && start > 0 && count >= userns.ImageCount && start+count <= 1<<32 {
-			return fmt.Sprintf("1:%d:%d", start, userns.ImageCount)
-		}
-	}
-	return ""
+		return nil
+	})
+	return out
 }
 
-// EnterRootless re-execs the classic CLI in a private mount and user namespace.
-// State and cgroup names are tied to the invoking account across invocations.
 func EnterRootless(root, op string, parsed []string) error {
 	if err := storage.PrivateStateRoot(root); err != nil {
 		return err
@@ -90,7 +80,7 @@ func EnterRootless(root, op string, parsed []string) error {
 		return err
 	}
 	env := append(os.Environ(), rootlessMarker+"=1", "BASALT_ROOT="+root)
-	if cg := os.Getenv("BASALT_CGROUP_ROOT"); cg == "" {
+	if os.Getenv("BASALT_CGROUP_ROOT") == "" {
 		uid := strconv.Itoa(os.Getuid())
 		base := "/sys/fs/cgroup/user.slice/user-" + uid + ".slice/user@" + uid + ".service"
 		if info, e := os.Stat(base); e != nil || !info.IsDir() {
@@ -99,9 +89,9 @@ func EnterRootless(root, op string, parsed []string) error {
 		env = append(env, "BASALT_CGROUP_ROOT="+filepath.Join(base, "basalt"))
 	}
 	opts := []string{"--user", "--map-root-user", "--mount", "--propagation", "private"}
-	usr, e := user.Current()
-	if e != nil {
-		return e
+	usr, err := user.Current()
+	if err != nil {
+		return err
 	}
 	u, g := subrange("/etc/subuid", usr.Uid, usr.Username), subrange("/etc/subgid", usr.Uid, usr.Username)
 	_, um := exec.LookPath("newuidmap")
@@ -110,9 +100,6 @@ func EnterRootless(root, op string, parsed []string) error {
 		opts = append(opts, "--map-users="+u, "--map-groups="+g)
 	}
 	program := "unshare"
-	// Ubuntu's packaged Podman userns launcher has a distribution AppArmor
-	// profile. Only the namespace setup runs there; basalt owns the service.
-	// Always handle exec first so exec enters the running container's userns.
 	if op == "exec" && len(parsed) > 0 {
 		c, e := state.NewStore(root).Load(parsed[0])
 		if e != nil {
@@ -124,34 +111,25 @@ func EnterRootless(root, op string, parsed []string) error {
 		if c.Status != state.StatusRunning {
 			return errors.New("container is not running")
 		}
-		program = "nsenter"
-		opts = []string{"--user=" + fmt.Sprintf("/proc/%d/ns/user", c.PID), "--setuid=0", "--setgid=0", "--"}
+		program, opts = "nsenter", []string{"--user=" + fmt.Sprintf("/proc/%d/ns/user", c.PID), "--setuid=0", "--setgid=0", "--"}
 	} else {
 		restricted, _ := os.ReadFile("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
-		_, podman := exec.LookPath("podman")
-		if strings.TrimSpace(string(restricted)) == "1" && podman == nil {
-			program = "podman"
-			opts = []string{"unshare", "unshare", "--mount", "--propagation", "private"}
+		if _, podman := exec.LookPath("podman"); strings.TrimSpace(string(restricted)) == "1" && podman == nil {
+			program, opts = "podman", []string{"unshare", "unshare", "--mount", "--propagation", "private"}
 		}
 	}
 	binary, err := exec.LookPath(program)
 	if err != nil {
 		return err
 	}
-	argv := append([]string{binary}, opts...)
-	argv = append(argv, exe)
-	argv = append(argv, os.Args[1:]...)
+	argv := append(append([]string{binary}, opts...), append([]string{exe}, os.Args[1:]...)...)
 	if op == "run" || op == "exec" {
-		// A login scope cannot move processes below user@UID.service. A user
-		// scope puts this launcher and its children under the delegated ancestor.
-		self, _ := os.ReadFile("/proc/self/cgroup")
-		if !strings.Contains(string(self), "/user@"+usr.Uid+".service/") && os.Getenv("BASALT_CGROUP_ROOT") == "" {
+		if self, _ := os.ReadFile("/proc/self/cgroup"); !strings.Contains(string(self), "/user@"+usr.Uid+".service/") && os.Getenv("BASALT_CGROUP_ROOT") == "" {
 			sc, e := exec.LookPath("systemd-run")
 			if e != nil {
 				return e
 			}
-			argv = append([]string{sc, "--user", "--scope", "--quiet", "--"}, argv...)
-			binary = sc
+			binary, argv = sc, append([]string{sc, "--user", "--scope", "--quiet", "--"}, argv...)
 		}
 	}
 	return syscall.Exec(binary, argv, env)
@@ -173,16 +151,15 @@ func rootlessNetwork(root string, req network.Request) (*network.Result, error) 
 	}
 	if _, err := exec.LookPath("slirp4netns"); err != nil {
 		args := []string{"--config-net", "--dns-forward", "169.254.1.1", "-u", "none", "-T", "none", "-U", "none", "--netns", ns}
-		var ports []string
-		for _, p := range req.Ports {
-			ports = append(ports, fmt.Sprintf("%d:%d", p.Host, p.Container))
-		}
 		tcp := "none"
-		if len(ports) > 0 {
+		if len(req.Ports) > 0 {
+			ports := make([]string, len(req.Ports))
+			for i, p := range req.Ports {
+				ports[i] = fmt.Sprintf("%d:%d", p.Host, p.Container)
+			}
 			tcp = strings.Join(ports, ",")
 		}
-		args = append(args, "-t", tcp)
-		if msg, err := exec.Command("pasta", args...).CombinedOutput(); err != nil {
+		if msg, err := exec.Command("pasta", append(args, "-t", tcp)...).CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("rootless pasta: %w: %s", err, msg)
 		}
 		return &network.Result{DNS: "169.254.1.1", Ports: req.Ports}, nil
@@ -202,8 +179,7 @@ func rootlessNetwork(root string, req network.Request) (*network.Result, error) 
 	socket := filepath.Join(storage.ContainerDir(root, req.ContainerID), "slirp.sock")
 	_ = os.Remove(socket)
 	cmd := exec.Command("slirp4netns", "--configure", "--disable-host-loopback", "--ready-fd=4", "--exit-fd=3", "--api-socket", socket, "--netns-type=path", ns, "tap0")
-	cmd.ExtraFiles = []*os.File{exit, wr}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.ExtraFiles, cmd.SysProcAttr = []*os.File{exit, wr}, &syscall.SysProcAttr{Setsid: true}
 	if err = cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -231,12 +207,11 @@ func rootlessNetwork(root string, req network.Request) (*network.Result, error) 
 			e = json.NewDecoder(conn).Decode(&reply)
 		}
 		conn.Close()
-		if e != nil {
+		if e != nil || reply["return"] == nil {
 			_ = cmd.Process.Kill()
-			return nil, e
-		}
-		if reply["return"] == nil {
-			_ = cmd.Process.Kill()
+			if e != nil {
+				return nil, e
+			}
 			return nil, fmt.Errorf("slirp4netns rejected port %d", p.Host)
 		}
 	}

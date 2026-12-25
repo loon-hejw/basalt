@@ -15,8 +15,6 @@ import (
 	"github.com/hejw/basalt/internal/core/storage"
 )
 
-// ImageManifest is basalt's own per-image record (not an OCI manifest).
-// Layers are diffIDs ordered bottom (base) to top.
 type ImageManifest struct {
 	RawConfig      json.RawMessage `json:"oci_config,omitempty"`
 	ManifestDigest string          `json:"manifest_digest,omitempty"`
@@ -64,8 +62,7 @@ func (s *Store) Lookup(r Reference) (ImageManifest, error) {
 	path := s.ImageManifestPath(r.Repository, r.key())
 	err := storage.ReadJSON(path, &m)
 	if err == nil {
-		found, e := m.reference()
-		if e != nil || found != r {
+		if found, e := m.reference(); e != nil || found != r {
 			return m, fmt.Errorf("manifest reference mismatch at %s", path)
 		}
 		return m, nil
@@ -73,15 +70,12 @@ func (s *Store) Lookup(r Reference) (ImageManifest, error) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return m, err
 	}
-	// Older versions split registry ports and digests at the last colon.
 	if r.Digest != "" || strings.Contains(r.Repository, ":") {
 		found := false
 		err = s.walkImages(func(_ string, other ImageManifest) error {
-			ref, e := other.reference()
-			if e == nil && ref == r {
+			if ref, e := other.reference(); e == nil && ref == r {
 				m = other
-				m.Name, m.Tag, m.Digest = r.Repository, r.Tag, r.Digest
-				found = true
+				m.Name, m.Tag, m.Digest, found = r.Repository, r.Tag, r.Digest, true
 			}
 			return nil
 		})
@@ -93,16 +87,12 @@ func (s *Store) Lookup(r Reference) (ImageManifest, error) {
 }
 
 func (s *Store) walkImages(visit func(string, ImageManifest) error) error {
-	root := filepath.Join(s.Root, "images")
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	return filepath.WalkDir(filepath.Join(s.Root, "images"), func(path string, d fs.DirEntry, err error) error {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		if err != nil {
+		if err != nil || d.IsDir() || d.Name() != "manifest.json" {
 			return err
-		}
-		if d.IsDir() || d.Name() != "manifest.json" {
-			return nil
 		}
 		var m ImageManifest
 		if err := storage.ReadJSON(path, &m); err != nil {
@@ -165,23 +155,18 @@ func (s *Store) RemoveReference(r Reference) error {
 		if err := os.Remove(path); err != nil {
 			return err
 		}
-		_ = os.Remove(filepath.Dir(path)) // A nested repository may still use this directory.
+		_ = os.Remove(filepath.Dir(path))
 	}
 	return nil
 }
 
-// PruneLayers deletes content-addressed layer directories under
-// layers/sha256 that are not referenced by any image manifest. It returns the
-// diffID hexes removed and the total bytes reclaimed. A missing layers dir is
-// not an error.
 func (s *Store) PruneLayers() (removed []string, freed int64, err error) {
 	lock, err := s.LockLayers(false)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer lock.Close()
-	inUse := map[string]bool{}
-	views := map[string]bool{}
+	inUse, views := map[string]bool{}, map[string]bool{}
 	err = s.walkImages(func(_ string, m ImageManifest) error {
 		key, err := viewKey(m)
 		if err != nil {
@@ -196,7 +181,6 @@ func (s *Store) PruneLayers() (removed []string, freed int64, err error) {
 	if err != nil {
 		return nil, 0, err
 	}
-
 	pinned, err := s.pinnedRoots(inUse)
 	if err != nil {
 		return nil, 0, err
@@ -210,16 +194,14 @@ func (s *Store) PruneLayers() (removed []string, freed int64, err error) {
 		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") || inUse[e.Name()] {
 			continue
 		}
-		dir := filepath.Join(layersDir, e.Name())
-		size, derr := removeImageEntry(dir)
+		size, derr := removeImageEntry(filepath.Join(layersDir, e.Name()))
 		if derr != nil {
 			return removed, freed, derr
 		}
 		if e := os.Remove(s.memberPath(e.Name())); e != nil && !errors.Is(e, os.ErrNotExist) {
 			return removed, freed, e
 		}
-		removed = append(removed, e.Name())
-		freed += size
+		removed, freed = append(removed, e.Name()), freed+size
 	}
 	nativeDir := filepath.Join(s.Root, "layers", "overlay-v1")
 	native, err := os.ReadDir(nativeDir)
@@ -227,7 +209,7 @@ func (s *Store) PruneLayers() (removed []string, freed int64, err error) {
 		return removed, freed, err
 	}
 	for _, e := range native {
-		if !e.IsDir() || !digestPattern.MatchString("sha256:"+e.Name()) || inUse[e.Name()] {
+		if !e.IsDir() || !filetree.DigestValid(e.Name()) || inUse[e.Name()] {
 			continue
 		}
 		n, err := removeImageEntry(filepath.Join(nativeDir, e.Name()))
@@ -245,8 +227,7 @@ func (s *Store) PruneLayers() (removed []string, freed int64, err error) {
 			live = pinned
 		}
 		items, n, e := s.pruneCache(dir, live)
-		removed = append(removed, items...)
-		freed += n
+		removed, freed = append(removed, items...), freed+n
 		if e != nil {
 			return removed, freed, e
 		}
@@ -254,37 +235,30 @@ func (s *Store) PruneLayers() (removed []string, freed int64, err error) {
 	return removed, freed, nil
 }
 
-// layerHex strips a leading "sha256:" (or any "alg:") prefix from a diffID.
 func layerHex(diffID string) string {
-	if i := strings.Index(diffID, ":"); i >= 0 {
-		return diffID[i+1:]
+	if _, hex, ok := strings.Cut(diffID, ":"); ok {
+		return hex
 	}
 	return diffID
 }
 
-// The caller holds the exclusive layers lock and has verified the entry is unused.
 func removeImageEntry(dir string) (int64, error) {
 	var total int64
-	// The native layer and portable payload can share data, as can entries
-	// within a layer. Count an inode when this removal unlinks its last name.
 	links := map[[2]uint64]uint64{}
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			// Old layers and rootfs views may contain directories with mode 0000.
 			return os.Chmod(path, 0700)
 		}
-		info, ierr := d.Info()
-		if ierr != nil {
-			return ierr
+		info, err := d.Info()
+		if err != nil {
+			return err
 		}
-		st := info.Sys().(*syscall.Stat_t)
-		if st.Nlink > 1 {
+		if st := info.Sys().(*syscall.Stat_t); st.Nlink > 1 {
 			key := [2]uint64{uint64(st.Dev), uint64(st.Ino)}
-			links[key]++
-			if links[key] < uint64(st.Nlink) {
+			if links[key]++; links[key] < uint64(st.Nlink) {
 				return nil
 			}
 		}

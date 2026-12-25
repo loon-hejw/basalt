@@ -3,6 +3,7 @@ package image
 import (
 	"archive/tar"
 	"bufio"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -25,10 +26,13 @@ import (
 	oci "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
-const maxImageMetadata = 16 << 20
+const (
+	maxImageMetadata = 16 << 20
+	layoutVersion    = `{"imageLayoutVersion":"1.0.0"}`
+)
 
 func blobName(d digest.Digest) (string, error) {
-	if !digestPattern.MatchString(string(d)) {
+	if !validDigest(string(d)) {
 		return "", fmt.Errorf("invalid OCI digest %q", d)
 	}
 	return "blobs/sha256/" + d.Encoded(), nil
@@ -54,7 +58,7 @@ func archiveFiles(ctx context.Context, in io.Reader, dir string) error {
 			return err
 		}
 		h, err := tr.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if err != nil {
@@ -64,45 +68,35 @@ func archiveFiles(ctx context.Context, in io.Reader, dir string) error {
 		if !filepath.IsLocal(name) {
 			return fmt.Errorf("invalid OCI archive member %q", h.Name)
 		}
-		if h.Typeflag == tar.TypeDir {
-			continue
-		}
-		if name != "index.json" && name != "oci-layout" && !strings.HasPrefix(name, "blobs/sha256/") {
+		if h.Typeflag == tar.TypeDir || (name != "index.json" && name != "oci-layout" && !strings.HasPrefix(name, "blobs/sha256/")) {
 			continue
 		}
 		if h.Typeflag != tar.TypeReg {
 			return fmt.Errorf("expected regular OCI member %q", name)
 		}
-		var expected string
-		if strings.HasPrefix(name, "blobs/") {
-			expected = strings.TrimPrefix(name, "blobs/sha256/")
-			if !digestPattern.MatchString("sha256:" + expected) {
+		expected, isBlob := strings.CutPrefix(name, "blobs/sha256/")
+		if isBlob {
+			if !validDigest("sha256:" + expected) {
 				return fmt.Errorf("invalid blob path %q", name)
 			}
 		} else if h.Size > maxImageMetadata {
 			return errors.New("OCI metadata exceeds size limit")
 		}
-		target := filepath.Join(dir, name)
-		f, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if errors.Is(err, os.ErrExist) && expected != "" {
-			hash := sha256.New()
+		f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		hash := sha256.New()
+		if errors.Is(err, os.ErrExist) && isBlob {
 			if _, err = io.Copy(hash, tr); err != nil {
 				return err
 			}
-			if hex.EncodeToString(hash.Sum(nil)) != expected {
-				return fmt.Errorf("OCI blob digest mismatch: %s", name)
+		} else if err != nil {
+			return err
+		} else {
+			_, err = io.Copy(io.MultiWriter(f, hash), tr)
+			if err = errors.Join(err, f.Close()); err != nil {
+				return err
 			}
-			continue
 		}
-		if err != nil {
-			return err
-		}
-		hash := sha256.New()
-		_, err = io.Copy(io.MultiWriter(f, hash), tr)
-		if err = errors.Join(err, f.Close()); err != nil {
-			return err
-		}
-		if expected != "" && hex.EncodeToString(hash.Sum(nil)) != expected {
+		if isBlob && hex.EncodeToString(hash.Sum(nil)) != expected {
 			return fmt.Errorf("OCI blob digest mismatch: %s", name)
 		}
 	}
@@ -117,8 +111,7 @@ func descriptorFile(dir string, d oci.Descriptor) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, err := f.Stat()
-	if err != nil || st.Size() != d.Size {
+	if st, err := f.Stat(); err != nil || st.Size() != d.Size {
 		f.Close()
 		return nil, fmt.Errorf("OCI descriptor size mismatch for %s", d.Digest)
 	}
@@ -140,6 +133,8 @@ func descriptorJSON(dir string, d oci.Descriptor, out any) error {
 	}
 	return json.Unmarshal(data, out)
 }
+
+var errPlatformNotFound = errors.New("platform unavailable in OCI archive")
 
 func chooseImage(dir string, entries []oci.Descriptor, platform, ref string, depth int) (oci.Descriptor, error) {
 	var selected oci.Descriptor
@@ -170,10 +165,10 @@ func chooseImage(dir string, entries []oci.Descriptor, platform, ref string, dep
 			d = nested
 		case oci.MediaTypeImageManifest, "application/vnd.docker.distribution.manifest.v2+json":
 			var m oci.Manifest
+			var img oci.Image
 			if err := descriptorJSON(dir, d, &m); err != nil {
 				return selected, err
 			}
-			var img oci.Image
 			if err := descriptorJSON(dir, m.Config, &img); err != nil {
 				return selected, err
 			}
@@ -197,9 +192,6 @@ func chooseImage(dir string, entries []oci.Descriptor, platform, ref string, dep
 	return candidates[0], nil
 }
 
-var errPlatformNotFound = errors.New("platform unavailable in OCI archive")
-
-// LoadArchive verifies each content-addressed blob before it publishes a tag.
 func (s *Store) LoadArchive(ctx context.Context, in io.Reader, ref, platform string) (ImageManifest, error) {
 	var record ImageManifest
 	dir, err := os.MkdirTemp("", "basalt-oci-load-")
@@ -211,31 +203,23 @@ func (s *Store) LoadArchive(ctx context.Context, in io.Reader, ref, platform str
 		return record, err
 	}
 	var layout oci.ImageLayout
-	b, err := os.ReadFile(filepath.Join(dir, "oci-layout"))
-	if err != nil {
+	if b, err := os.ReadFile(filepath.Join(dir, "oci-layout")); err != nil {
 		return record, err
-	}
-	if err = json.Unmarshal(b, &layout); err != nil || layout.Version != oci.ImageLayoutVersion {
+	} else if err = json.Unmarshal(b, &layout); err != nil || layout.Version != oci.ImageLayoutVersion {
 		return record, errors.New("unsupported OCI image layout")
 	}
-	b, err = os.ReadFile(filepath.Join(dir, "index.json"))
-	if err != nil {
-		return record, err
-	}
 	var idx oci.Index
-	if err = json.Unmarshal(b, &idx); err != nil || idx.SchemaVersion != 2 {
+	if b, err := os.ReadFile(filepath.Join(dir, "index.json")); err != nil {
+		return record, err
+	} else if err = json.Unmarshal(b, &idx); err != nil || idx.SchemaVersion != 2 {
 		return record, errors.New("invalid OCI image index")
 	}
-	if platform == "" {
-		platform = "linux/" + runtime.GOARCH
-	}
+	platform = cmp.Or(platform, "linux/"+runtime.GOARCH)
 	desc, err := chooseImage(dir, idx.Manifests, platform, ref, 0)
 	if err != nil {
 		return record, err
 	}
-	if ref == "" {
-		ref = desc.Annotations[oci.AnnotationRefName]
-	}
+	ref = cmp.Or(ref, desc.Annotations[oci.AnnotationRefName])
 	if ref == "" {
 		return record, errors.New("unlabelled OCI archive requires a destination name and tag")
 	}
@@ -244,14 +228,14 @@ func (s *Store) LoadArchive(ctx context.Context, in io.Reader, ref, platform str
 		return record, fmt.Errorf("invalid destination tag %q", ref)
 	}
 	var manifest oci.Manifest
+	var raw json.RawMessage
+	var cfg oci.Image
 	if err := descriptorJSON(dir, desc, &manifest); err != nil {
 		return record, err
 	}
-	var raw json.RawMessage
 	if err := descriptorJSON(dir, manifest.Config, &raw); err != nil {
 		return record, err
 	}
-	var cfg oci.Image
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return record, err
 	}
@@ -268,7 +252,7 @@ func (s *Store) LoadArchive(ctx context.Context, in io.Reader, ref, platform str
 			return record, err
 		}
 		id := cfg.RootFS.DiffIDs[i].String()
-		if !digestPattern.MatchString(id) {
+		if !validDigest(id) {
 			return record, errors.New("invalid OCI diffID")
 		}
 		if err = s.loadArchiveLayer(dir, d, id); err != nil {
@@ -317,7 +301,6 @@ func (s *Store) writeLayer(ctx context.Context, id string, out io.Writer) error 
 		return err
 	}
 	names := slices.Sorted(maps.Keys(members))
-	// Hard-link targets must have appeared when a streaming importer sees the link.
 	slices.SortStableFunc(names, func(a, b string) int {
 		la, lb := members[a].Type == tar.TypeLink, members[b].Type == tar.TypeLink
 		if la == lb {
@@ -329,39 +312,20 @@ func (s *Store) writeLayer(ctx context.Context, id string, out io.Writer) error 
 		return -1
 	})
 	tw := tar.NewWriter(out)
+	root := s.LayerPath(id)
 	for _, name := range names {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		m := members[name]
-		var pax map[string]string
-		if len(m.Xattrs) > 0 {
-			pax = make(map[string]string, len(m.Xattrs))
-			for k, v := range m.Xattrs {
-				pax["SCHILY.xattr."+k] = v
-			}
-		}
-		h := &tar.Header{Name: name, Typeflag: m.Type, Mode: m.Mode, Uid: m.UID, Gid: m.GID, ModTime: m.ModTime, Linkname: m.Link, Size: m.Size, Devmajor: m.DevMajor, Devminor: m.DevMinor, PAXRecords: pax, Format: tar.FormatPAX}
-		if err := tw.WriteHeader(h); err != nil {
+		m.layerRoot, m.Source = root, filepath.Join(root, name)
+		if err := m.WriteTar(tw, name, nil); err != nil {
 			return err
-		}
-		if m.Type == tar.TypeReg || m.Type == tar.TypeRegA {
-			m.layerRoot = s.LayerPath(id)
-			m.Source = filepath.Join(m.layerRoot, name)
-			f, err := m.OpenRegular()
-			if err != nil {
-				return err
-			}
-			_, err = io.CopyN(tw, f, m.Size)
-			if err = errors.Join(err, f.Close()); err != nil {
-				return err
-			}
 		}
 	}
 	return tw.Close()
 }
 
-// SaveArchive preserves layer boundaries and rebuilds descriptors for the exported tar streams.
 func (s *Store) SaveArchive(ctx context.Context, ref string, out io.Writer) error {
 	key, err := ParseReference(ref)
 	if err != nil {
@@ -376,8 +340,7 @@ func (s *Store) SaveArchive(ctx context.Context, ref string, out io.Writer) erro
 	if err != nil {
 		return err
 	}
-	tw := tar.NewWriter(out)
-	written := map[string]bool{}
+	tw, written := tar.NewWriter(out), map[string]bool{}
 	write := func(name string, n int64, r io.Reader) error {
 		if written[name] {
 			return nil
@@ -404,8 +367,7 @@ func (s *Store) SaveArchive(ctx context.Context, ref string, out io.Writer) erro
 		if err != nil {
 			return err
 		}
-		manifest.Layers = append(manifest.Layers, d)
-		root.DiffIDs = append(root.DiffIDs, d.Digest)
+		manifest.Layers, root.DiffIDs = append(manifest.Layers, d), append(root.DiffIDs, d.Digest)
 	}
 	var config map[string]json.RawMessage
 	if len(m.RawConfig) > 0 {
@@ -424,24 +386,21 @@ func (s *Store) SaveArchive(ctx context.Context, ref string, out io.Writer) erro
 	}
 	config["rootfs"], _ = json.Marshal(root)
 	data, err := json.Marshal(config)
-	if err != nil {
-		return err
+	if err == nil {
+		manifest.Config, err = blob(oci.MediaTypeImageConfig, data)
 	}
-	manifest.Config, err = blob(oci.MediaTypeImageConfig, data)
-	if err != nil {
-		return err
+	if err == nil {
+		data, err = json.Marshal(manifest)
 	}
-	data, err = json.Marshal(manifest)
-	if err != nil {
-		return err
+	var desc oci.Descriptor
+	if err == nil {
+		desc, err = blob(oci.MediaTypeImageManifest, data)
 	}
-	desc, err := blob(oci.MediaTypeImageManifest, data)
 	if err != nil {
 		return err
 	}
 	desc.Annotations = map[string]string{oci.AnnotationRefName: ref}
-	idx := oci.Index{Versioned: specs.Versioned{SchemaVersion: 2}, MediaType: oci.MediaTypeImageIndex, Manifests: []oci.Descriptor{desc}}
-	data, err = json.Marshal(idx)
+	data, err = json.Marshal(oci.Index{Versioned: specs.Versioned{SchemaVersion: 2}, MediaType: oci.MediaTypeImageIndex, Manifests: []oci.Descriptor{desc}})
 	if err != nil {
 		return err
 	}
@@ -450,8 +409,6 @@ func (s *Store) SaveArchive(ctx context.Context, ref string, out io.Writer) erro
 	}
 	return tw.Close()
 }
-
-const layoutVersion = `{"imageLayoutVersion":"1.0.0"}`
 
 func (s *Store) exportLayer(ctx context.Context, id string, write func(string, int64, io.Reader) error) (oci.Descriptor, error) {
 	var d oci.Descriptor
@@ -466,10 +423,10 @@ func (s *Store) exportLayer(ctx context.Context, id string, write func(string, i
 		return d, err
 	}
 	n, err := f.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return d, err
+	if err == nil {
+		_, err = f.Seek(0, 0)
 	}
-	if _, err := f.Seek(0, 0); err != nil {
+	if err != nil {
 		return d, err
 	}
 	d = oci.Descriptor{MediaType: oci.MediaTypeImageLayer, Digest: digest.NewDigest(digest.SHA256, hash), Size: n}

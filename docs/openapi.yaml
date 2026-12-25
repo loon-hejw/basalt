@@ -7,6 +7,95 @@ security:
   - bearer: []
   - identityGateway: []
 paths:
+  /v1/checkpoints/{id}/publish:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+    post:
+      operationId: publishCheckpoint
+      summary: Publish a local checkpoint as a cluster-addressable chunked artifact
+      x-permission: manage
+      responses:
+        '200': {description: Published checkpoint metadata}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/checkpoints/{id}/clone:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+    post:
+      operationId: cloneCheckpoint
+      summary: Clone 1..10000 independent sandboxes across compatible workers from a published checkpoint
+      x-permission: manage
+      responses:
+        '201': {description: Rollout batch created}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/rollouts/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      operationId: getRollout
+      summary: Inspect a rollout batch and its child sandbox IDs
+      x-permission: read
+      responses:
+        '200': {description: Rollout batch status}
+        default: {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: deleteRollout
+      summary: Batch-destroy all sandboxes in a rollout batch
+      x-permission: manage
+      responses:
+        '204': {description: Destroyed}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/rollouts/{id}/exec:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+    post:
+      operationId: execRollout
+      summary: Execute commands concurrently across sandboxes in a rollout batch
+      x-permission: execute
+      responses:
+        '200': {description: Aggregated execution results}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/browser-profiles:
+    get:
+      operationId: listBrowserProfiles
+      summary: List persistent browser profiles owned by the authenticated principal
+      x-permission: read
+      responses:
+        '200':
+          description: List of browser profiles
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  profiles:
+                    type: array
+                    items: {type: object}
+        default: {$ref: "#/components/responses/Error"}
+  /v1/browser-profiles/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+    delete:
+      operationId: deleteBrowserProfile
+      summary: Delete an unlocked browser profile
+      x-permission: manage
+      responses:
+        '204': {description: Deleted}
+        default: {$ref: "#/components/responses/Error"}
   /v1/sandboxes:
     post:
       operationId: createSandbox

@@ -1,7 +1,6 @@
 package rpc
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -12,18 +11,18 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 
 	"github.com/hejw/basalt/internal/core/filetree"
 	"github.com/hejw/basalt/internal/core/safefs"
 )
 
-const StagePath = "/pipeline-stage"
-const StageFormat = "basalt-stage-v1"
-
-const stdinContentType = "application/vnd.basalt.stage-stdin"
-const StageLimitHeader = "X-Basalt-Stage-Bytes"
+const (
+	StagePath        = "/pipeline-stage"
+	StageFormat      = "basalt-stage-v1"
+	stdinContentType = "application/vnd.basalt.stage-stdin"
+	StageLimitHeader = "X-Basalt-Stage-Bytes"
+)
 
 type StageCommand struct {
 	Stdin       io.Reader `json:"-"`
@@ -44,8 +43,6 @@ func (s StageCommand) Validate() error {
 	return safefs.WorkspaceTarget(s.WorkspaceAt)
 }
 
-// ReadStageCommand consumes only the bounded command metadata. Framed requests
-// leave stdin on the request body so the controller and worker can stream it.
 func ReadStageCommand(w http.ResponseWriter, r *http.Request) (StageCommand, error) {
 	var cmd StageCommand
 	var metadata io.Reader = http.MaxBytesReader(w, r.Body, MaxMessage)
@@ -59,8 +56,7 @@ func ReadStageCommand(w http.ResponseWriter, r *http.Request) (StageCommand, err
 		if _, err := io.ReadFull(r.Body, data); err != nil {
 			return cmd, errors.New("incomplete stage metadata")
 		}
-		metadata = bytes.NewReader(data)
-		cmd.Stdin = r.Body
+		metadata, cmd.Stdin = bytes.NewReader(data), r.Body
 	}
 	dec := json.NewDecoder(metadata)
 	dec.DisallowUnknownFields()
@@ -102,11 +98,10 @@ type frame struct {
 }
 
 type output struct {
-	mu     sync.Mutex
-	w      http.ResponseWriter
-	cancel context.CancelFunc
-	sent   bool
-	closed bool
+	mu           sync.Mutex
+	w            http.ResponseWriter
+	cancel       context.CancelFunc
+	sent, closed bool
 }
 
 func (o *output) send(f frame) error {
@@ -119,8 +114,7 @@ func (o *output) sendLocked(f frame) error {
 	if o.closed {
 		return io.ErrClosedPipe
 	}
-	o.closed = f.Channel == "result" || f.Channel == "exit"
-	o.sent = true
+	o.closed, o.sent = f.Channel == "result" || f.Channel == "exit", true
 	err := json.NewEncoder(o.w).Encode(f)
 	if err == nil {
 		err = http.NewResponseController(o.w).Flush()
@@ -143,8 +137,7 @@ func (c channel) Write(p []byte) (int, error) {
 		if err := c.o.send(frame{Channel: c.name, Data: p[:k]}); err != nil {
 			return n, err
 		}
-		p = p[k:]
-		n += k
+		p, n = p[k:], n+k
 	}
 	return n, nil
 }
@@ -191,12 +184,10 @@ func (s StageHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// StageClient transports build context and artifacts independently of the bounded MCP result.
 type StageClient struct {
-	HTTP    *http.Client
-	URL     string
-	Headers http.Header
-	// Delta negotiates content-addressed transfer on the remote Pipeline link.
+	HTTP     *http.Client
+	URL      string
+	Headers  http.Header
 	Delta    bool
 	MaxBytes int64
 }
@@ -206,16 +197,7 @@ func (c *Client) Stage() StageClient {
 }
 
 func (c StageClient) request(ctx context.Context, method string, data io.Reader) (*http.Response, error) {
-	resp, err := c.send(ctx, method, data)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-		return nil, fmt.Errorf("stage %s: %s: %s", method, resp.Status, strings.TrimSpace(string(b)))
-	}
-	return resp, nil
+	return doHTTP(ctx, c.HTTP, method, c.URL, cloneHeader(c.Headers), data, "stage "+method, 8192)
 }
 
 func (c StageClient) send(ctx context.Context, method string, data io.Reader) (*http.Response, error) {
@@ -240,8 +222,7 @@ func (c StageClient) Run(ctx context.Context, cmd StageCommand, workspace string
 	var transfer *stageTransfer
 	if workspace != "" && c.Delta {
 		var err error
-		transfer, err = c.offerDelta(ctx, workspace)
-		if err != nil {
+		if transfer, err = c.offerDelta(ctx, workspace); err != nil {
 			return -1, err
 		}
 		if transfer != nil {
@@ -249,19 +230,16 @@ func (c StageClient) Run(ctx context.Context, cmd StageCommand, workspace string
 		}
 	}
 	if workspace != "" && transfer == nil {
-		r, w := io.Pipe()
-		done := make(chan error, 1)
-		go func() {
-			err := filetree.PackLimited(w, workspace, StageFormat, nil, c.MaxBytes)
-			w.CloseWithError(err)
-			done <- err
-		}()
-		resp, err := c.request(ctx, http.MethodPut, r)
-		r.CloseWithError(err)
-		if resp != nil {
-			resp.Body.Close()
-		}
-		if err = errors.Join(err, <-done); err != nil {
+		if err := pipeStream(
+			func(w io.Writer) error { return filetree.PackLimited(w, workspace, StageFormat, nil, c.MaxBytes) },
+			func(r io.Reader) error {
+				resp, err := c.request(ctx, http.MethodPut, r)
+				if resp != nil {
+					resp.Body.Close()
+				}
+				return err
+			},
+		); err != nil {
 			return -1, err
 		}
 	}
@@ -270,10 +248,7 @@ func (c StageClient) Run(ctx context.Context, cmd StageCommand, workspace string
 		return -1, err
 	}
 	post := c
-	post.Headers = c.Headers.Clone()
-	if post.Headers == nil {
-		post.Headers = make(http.Header)
-	}
+	post.Headers = cloneHeader(c.Headers)
 	attachGuestCaches(ctx, post.Headers)
 	post.Headers.Set("Content-Type", contentType)
 	resp, err := post.request(ctx, http.MethodPost, body)
@@ -281,62 +256,40 @@ func (c StageClient) Run(ctx context.Context, cmd StageCommand, workspace string
 		return -1, fmt.Errorf("stage outcome unknown; execution was not replayed: %w", err)
 	}
 	defer resp.Body.Close()
-	// A stage may emit unbounded total output, but each record must fit this fixed buffer.
-	lines := bufio.NewScanner(resp.Body)
-	lines.Buffer(make([]byte, 32<<10), MaxMessage)
-	for lines.Scan() {
-		var f frame
-		if err = json.Unmarshal(lines.Bytes(), &f); err != nil {
-			return -1, err
+	exitCode := -1
+	err = readFrameStream(resp.Body, stdout, stderr, func(f frame) (bool, error) {
+		if f.Channel != "exit" {
+			return true, errors.New("invalid stage output channel")
 		}
-		var dst io.Writer
-		switch f.Channel {
-		case "stdout":
-			dst = stdout
-		case "stderr":
-			dst = stderr
-		case "exit":
-			if f.Error != "" {
-				return -1, errors.New(f.Error)
-			}
-			if workspace != "" {
-				if transfer != nil {
-					handled, err := transfer.download(ctx, workspace)
-					if handled || err != nil {
-						return f.Code, err
-					}
-				}
-				artifacts, e := c.request(ctx, http.MethodGet, nil)
-				if e != nil {
-					return f.Code, e
-				}
-				defer artifacts.Body.Close()
-				if e = ReplaceStageLimited(workspace, artifacts.Body, c.MaxBytes); e != nil {
-					return f.Code, e
-				}
-			}
-			return f.Code, nil
-		default:
-			return -1, errors.New("invalid stage output channel")
+		if f.Error != "" {
+			return true, errors.New(f.Error)
 		}
-		if dst != nil {
-			if _, err = dst.Write(f.Data); err != nil {
-				return -1, err
+		exitCode = f.Code
+		if workspace == "" {
+			return true, nil
+		}
+		if transfer != nil {
+			if handled, err := transfer.download(ctx, workspace); handled || err != nil {
+				return true, err
 			}
 		}
-	}
-	if err := lines.Err(); err != nil {
-		return -1, fmt.Errorf("stage outcome unknown; execution was not replayed: %w", err)
-	}
-	return -1, errors.New("stage outcome unknown after disconnect; execution was not replayed")
+		artifacts, err := c.request(ctx, http.MethodGet, nil)
+		if err != nil {
+			return true, err
+		}
+		defer artifacts.Body.Close()
+		return true, ReplaceStageLimited(workspace, artifacts.Body, c.MaxBytes)
+	}, func(err error) error {
+		if err != nil {
+			return fmt.Errorf("stage outcome unknown; execution was not replayed: %w", err)
+		}
+		return errors.New("stage outcome unknown after disconnect; execution was not replayed")
+	})
+	return exitCode, err
 }
 
-// Forward streams a validated stage request and response without buffering a workspace or log.
 func (c StageClient) Forward(w http.ResponseWriter, r *http.Request) {
-	c.Headers = c.Headers.Clone()
-	if c.Headers == nil {
-		c.Headers = make(http.Header)
-	}
+	c.Headers = cloneHeader(c.Headers)
 	for _, k := range []string{"Content-Type", StageLimitHeader, StageSyncHeader, StageScopeHeader} {
 		if v := r.Header.Get(k); v != "" {
 			c.Headers.Set(k, v)
@@ -351,8 +304,7 @@ func (c StageClient) Forward(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var contentType string
-		body, contentType, err = cmd.RequestBody()
-		if err != nil {
+		if body, contentType, err = cmd.RequestBody(); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -383,10 +335,8 @@ func (c StageClient) Forward(w http.ResponseWriter, r *http.Request) {
 			if _, err = w.Write(buf[:n]); err != nil {
 				return
 			}
-			if r.Method == http.MethodPost {
-				if err = http.NewResponseController(w).Flush(); err != nil {
-					return
-				}
+			if r.Method == http.MethodPost && http.NewResponseController(w).Flush() != nil {
+				return
 			}
 		}
 		if e == io.EOF {

@@ -14,9 +14,6 @@ import (
 	"time"
 )
 
-// Manifest describes a complete Stage tree. Only the file contents travel
-// separately; directories, permissions, times, links and deletions are supplied
-// by the manifest on every exchange.
 type Manifest []ManifestEntry
 
 type ManifestEntry struct {
@@ -41,8 +38,6 @@ func DigestValid(d string) bool {
 	return true
 }
 
-// HashRegular computes the content identity used by workspace merges and
-// by incremental Stage transfers over the same workspace-relative paths.
 func HashRegular(root *os.Root, name string) (digest [sha256.Size]byte, size int64, err error) {
 	f, err := root.Open(name)
 	if err != nil {
@@ -74,8 +69,7 @@ func ScanManifest(root *os.Root) (Manifest, error) {
 			e.Kind = "dir"
 		case d.Type()&fs.ModeSymlink != 0:
 			e.Kind = "link"
-			e.Target, err = root.Readlink(name)
-			if err != nil {
+			if e.Target, err = root.Readlink(name); err != nil {
 				return err
 			}
 			if !localLink(name, e.Target) {
@@ -101,9 +95,7 @@ func (m Manifest) Validate(limit int64) error {
 	if len(m) > MaxArchiveEntries {
 		return ErrArchiveLimit
 	}
-	kinds := map[string]string{".": "dir"}
-	sizes := map[string]int64{}
-	left := limit
+	kinds, sizes, left := map[string]string{".": "dir"}, map[string]int64{}, limit
 	for _, e := range m {
 		if len(e.Path) > 4095 {
 			return ErrArchiveLimit
@@ -142,7 +134,6 @@ func (m Manifest) Validate(limit int64) error {
 	return nil
 }
 
-// Files chooses one workspace path for each distinct content digest.
 func (m Manifest) Files() map[string]ManifestEntry {
 	out := make(map[string]ManifestEntry)
 	for _, e := range m {
@@ -166,15 +157,12 @@ func copyBlob(dst io.Writer, src io.Reader, e ManifestEntry) error {
 		return err
 	}
 	var last [1]byte
-	extra, end := io.ReadFull(src, last[:])
-	if extra != 0 || end != io.EOF || n != e.Size || hex.EncodeToString(h.Sum(nil)) != e.Digest {
+	if extra, end := io.ReadFull(src, last[:]); extra != 0 || end != io.EOF || n != e.Size || hex.EncodeToString(h.Sum(nil)) != e.Digest {
 		return fmt.Errorf("workspace content changed or corrupt: %s", e.Path)
 	}
 	return nil
 }
 
-// InstallManifest builds a new physical workspace and publishes it in one
-// directory exchange. It never links writable output to a content-store inode.
 func InstallManifest(work string, m Manifest, limit int64, open OpenBlob) error {
 	if err := m.Validate(limit); err != nil {
 		return err
@@ -201,16 +189,13 @@ func InstallManifest(work string, m Manifest, limit int64, open OpenBlob) error 
 				return err
 			}
 			var f *os.File
-			f, err = root.OpenFile(e.Path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-			if err == nil {
-				err = copyBlob(f, src, e)
-				if err == nil {
+			if f, err = root.OpenFile(e.Path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600); err == nil {
+				if err = copyBlob(f, src, e); err == nil {
 					err = f.Chmod(e.Mode)
 				}
 				err = errors.Join(err, f.Close())
 			}
-			err = errors.Join(err, src.Close())
-			if err == nil {
+			if err = errors.Join(err, src.Close()); err == nil {
 				err = root.Chtimes(e.Path, e.ModTime, e.ModTime)
 			}
 		}
@@ -220,10 +205,7 @@ func InstallManifest(work string, m Manifest, limit int64, open OpenBlob) error 
 	}
 	for _, e := range slices.Backward(m) {
 		if e.Kind == "dir" {
-			if err = root.Chtimes(e.Path, e.ModTime, e.ModTime); err != nil {
-				return err
-			}
-			if err = root.Chmod(e.Path, e.Mode); err != nil {
+			if err = errors.Join(root.Chtimes(e.Path, e.ModTime, e.ModTime), root.Chmod(e.Path, e.Mode)); err != nil {
 				return err
 			}
 		}
@@ -234,31 +216,27 @@ func InstallManifest(work string, m Manifest, limit int64, open OpenBlob) error 
 type BlobStore string
 
 func (s BlobStore) Has(e ManifestEntry) (bool, error) {
-	st, err := os.Stat(filepath.Join(string(s), e.Digest))
+	p := filepath.Join(string(s), e.Digest)
+	st, err := os.Stat(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	if err != nil {
+	if err != nil || !st.Mode().IsRegular() || st.Size() != e.Size {
 		return false, err
 	}
-	if !st.Mode().IsRegular() || st.Size() != e.Size {
-		return false, nil
-	}
 	now := time.Now()
-	return true, os.Chtimes(filepath.Join(string(s), e.Digest), now, now)
+	return true, os.Chtimes(p, now, now)
 }
 
 func (s BlobStore) Open(e ManifestEntry) (io.ReadCloser, error) {
-	path := filepath.Join(string(s), e.Digest)
+	p := filepath.Join(string(s), e.Digest)
 	now := time.Now()
-	if err := os.Chtimes(path, now, now); err != nil {
+	if err := os.Chtimes(p, now, now); err != nil {
 		return nil, err
 	}
-	return os.Open(path)
+	return os.Open(p)
 }
 
-// Put verifies all bytes before publishing. A reader across concurrent stage
-// imports observes a complete blob from either successful writer.
 func (s BlobStore) Put(e ManifestEntry, src io.Reader) error {
 	if !DigestValid(e.Digest) {
 		return errors.New("invalid blob name")
@@ -271,8 +249,7 @@ func (s BlobStore) Put(e ManifestEntry, src io.Reader) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	err = copyBlob(f, src, e)
-	if err = errors.Join(err, f.Close()); err != nil {
+	if err = errors.Join(copyBlob(f, src, e), f.Close()); err != nil {
 		return err
 	}
 	return os.Rename(f.Name(), filepath.Join(string(s), e.Digest))

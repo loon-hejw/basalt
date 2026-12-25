@@ -22,7 +22,6 @@ import (
 )
 
 func Materialize(ctx context.Context, store *image.Store, m image.ImageManifest, bootVersion string, mountPoints ...string) (string, error) {
-	// The caller holds the store layers lock through copying the resulting drive.
 	view, err := store.View(ctx, m)
 	if err != nil {
 		return "", err
@@ -54,13 +53,7 @@ func Materialize(ctx context.Context, store *image.Store, m image.ImageManifest,
 	if err = errors.Join(err, <-finished); err != nil {
 		return "", err
 	}
-	if err = f.Chmod(0444); err == nil {
-		err = f.Sync()
-	}
-	if err != nil {
-		return "", err
-	}
-	if err = f.Close(); err != nil {
+	if err = errors.Join(f.Chmod(0444), f.Sync(), f.Close()); err != nil {
 		return "", err
 	}
 	return path, os.Rename(f.Name(), path)
@@ -68,7 +61,7 @@ func Materialize(ctx context.Context, store *image.Store, m image.ImageManifest,
 
 func writeTar(ctx context.Context, out io.Writer, v *image.View, mountPoints ...string) error {
 	tw := tar.NewWriter(out)
-	cfg := rpc.GuestImage{Env: v.Manifest.Env, WorkingDir: v.Manifest.WorkingDir, Args: append(append([]string{}, v.Manifest.Entrypoint...), v.Manifest.Cmd...)}
+	cfg := rpc.GuestImage{Env: v.Manifest.Env, WorkingDir: v.Manifest.WorkingDir, Args: append(slices.Clone(v.Manifest.Entrypoint), v.Manifest.Cmd...)}
 	data, err := json.Marshal(cfg)
 	if err != nil {
 		return err
@@ -82,7 +75,6 @@ func writeTar(ctx context.Context, out io.Writer, v *image.View, mountPoints ...
 	if err = tw.WriteHeader(&tar.Header{Name: "rootfs", Typeflag: tar.TypeDir, Mode: 0755}); err != nil {
 		return err
 	}
-	// The trusted guest mounts only at physical directories. OCI files stay below rootfs/.
 	dirs := []string{"workspace", "dev", "proc", "home", "home/sandbox", "tmp"}
 	for _, target := range mountPoints {
 		if !filepath.IsAbs(target) || filepath.Clean(target) != target || target == "/" {
@@ -113,32 +105,8 @@ func writeTar(ctx context.Context, out io.Writer, v *image.View, mountPoints ...
 		if !exists {
 			e = image.Member{Type: tar.TypeDir, Mode: 0755}
 		}
-		h := &tar.Header{Name: "rootfs/" + name, Typeflag: e.Type, Mode: e.Mode, Uid: e.UID, Gid: e.GID, ModTime: e.ModTime, Linkname: e.Link, Format: tar.FormatPAX}
-		if e.Type == tar.TypeReg {
-			if prev, ok := links[e.Source]; ok {
-				h.Typeflag = tar.TypeLink
-				h.Linkname = prev
-			} else {
-				h.Size = e.Size
-				h.Linkname = ""
-				links[e.Source] = h.Name
-			}
-		}
-		if strings.IndexByte(h.Name, 0) >= 0 {
-			return errors.New("invalid image member name")
-		}
-		if err = tw.WriteHeader(h); err != nil {
+		if err = e.WriteTar(tw, "rootfs/"+name, links); err != nil {
 			return err
-		}
-		if h.Typeflag == tar.TypeReg {
-			f, err := e.OpenRegular()
-			if err != nil {
-				return err
-			}
-			_, e := io.CopyN(tw, f, h.Size)
-			if err = errors.Join(e, f.Close()); err != nil {
-				return err
-			}
 		}
 	}
 	return tw.Close()

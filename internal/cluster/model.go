@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -44,37 +45,34 @@ func (p Principal) cachePermission(spec Spec) error {
 }
 
 type Spec struct {
-	WritableRoot        bool                 `json:"writable_root,omitempty"`
-	AllowPackageInstall bool                 `json:"allow_package_install,omitempty"`
-	DiskQuota           bool                 `json:"hard_disk_quota,omitempty"`
-	CacheMounts         []cachemount.Mount   `json:"cache_mounts,omitempty"`
-	CacheProject        string               `json:"cache_project,omitempty"`
-	ImageVolumes        []driver.ImageVolume `json:"image_volumes,omitempty"`
-	Policy              *policy.Policy       `json:"policy,omitempty"`
-	PolicyDigest        string               `json:"policy_digest,omitempty"`
-	WorkingDir          string               `json:"working_dir,omitempty"`
-	Driver              string               `json:"driver,omitempty"`
-	Image               string               `json:"image,omitempty"`
-	Network             driver.NetworkPolicy `json:"network,omitempty"`
-	Kind                string               `json:"kind"`
-	Storage             string               `json:"storage"`
-	Arch                string               `json:"arch,omitempty"`
-	Workspace           string               `json:"workspace_id,omitempty"`
-	CPUs                float64              `json:"cpus"`
-	Memory              int                  `json:"memory_mib"`
-	Disk                int                  `json:"disk_gib"`
-	GPUs                int                  `json:"gpus,omitempty"`
-	CDIDevices          []string             `json:"cdi_devices,omitempty"`
-	Args                []string             `json:"args,omitempty"`
-	Timeout             int                  `json:"timeout_seconds,omitempty"`
+	WritableRoot         bool                      `json:"writable_root,omitempty"`
+	AllowPackageInstall  bool                      `json:"allow_package_install,omitempty"`
+	DiskQuota            bool                      `json:"hard_disk_quota,omitempty"`
+	CacheMounts          []cachemount.Mount        `json:"cache_mounts,omitempty"`
+	CacheProject         string                    `json:"cache_project,omitempty"`
+	ImageVolumes         []driver.ImageVolume      `json:"image_volumes,omitempty"`
+	BrowserProfile       *driver.BrowserProfileRef `json:"browser_profile,omitempty"`
+	IdleHibernateSeconds int                       `json:"idle_hibernate_seconds,omitempty"`
+	Policy               *policy.Policy            `json:"policy,omitempty"`
+	PolicyDigest         string                    `json:"policy_digest,omitempty"`
+	WorkingDir           string                    `json:"working_dir,omitempty"`
+	Driver               string                    `json:"driver,omitempty"`
+	Image                string                    `json:"image,omitempty"`
+	Network              driver.NetworkPolicy      `json:"network,omitempty"`
+	Kind                 string                    `json:"kind"`
+	Storage              string                    `json:"storage"`
+	Arch                 string                    `json:"arch,omitempty"`
+	Workspace            string                    `json:"workspace_id,omitempty"`
+	CPUs                 float64                   `json:"cpus"`
+	Memory               int                       `json:"memory_mib"`
+	Disk                 int                       `json:"disk_gib"`
+	GPUs                 int                       `json:"gpus,omitempty"`
+	CDIDevices           []string                  `json:"cdi_devices,omitempty"`
+	Args                 []string                  `json:"args,omitempty"`
+	Timeout              int                       `json:"timeout_seconds,omitempty"`
 }
 
-func (s Spec) backend() string {
-	if s.Driver == "" {
-		return driver.MicroVM
-	}
-	return s.Driver
-}
+func (s Spec) backend() string { return cmp.Or(s.Driver, driver.MicroVM) }
 
 func (t Task) workload() driver.Spec {
 	mode := driver.ModeSession
@@ -85,46 +83,55 @@ func (t Task) workload() driver.Spec {
 	if t.Spec.Workspace != "" {
 		ref = &workspace.Ref{Tenant: t.Tenant, Owner: t.Owner, Name: t.Spec.Workspace}
 	}
-	return driver.Spec{HardDiskQuota: t.Spec.DiskQuota, WritableRoot: t.Spec.WritableRoot, AllowPackageInstall: t.Spec.AllowPackageInstall, ForkParent: t.ForkParent, CacheMounts: t.Spec.CacheMounts, CacheProject: t.Spec.CacheProject, ImageVolumes: t.Spec.ImageVolumes, CDIDevices: t.Spec.CDIDevices, Policy: t.Spec.Policy, PolicyDigest: t.Spec.PolicyDigest, ID: t.ID, Driver: t.Spec.backend(), Tenant: t.Tenant, Owner: t.Owner, Mode: mode, Workspace: ref,
-		WorkingDir: t.Spec.WorkingDir, Storage: t.Spec.Storage, Network: t.Spec.Network, Image: t.Spec.Image, Args: t.Spec.Args, TimeoutSec: t.Spec.Timeout,
-		CPUs: t.Spec.CPUs, MemoryMiB: t.Spec.Memory, DiskGiB: t.Spec.Disk}
+	return driver.Spec{
+		HardDiskQuota: t.Spec.DiskQuota, WritableRoot: t.Spec.WritableRoot, AllowPackageInstall: t.Spec.AllowPackageInstall,
+		ForkParent: t.ForkParent, CacheMounts: t.Spec.CacheMounts, CacheProject: t.Spec.CacheProject,
+		ImageVolumes: t.Spec.ImageVolumes, BrowserProfile: t.Spec.BrowserProfile, CDIDevices: t.Spec.CDIDevices,
+		Policy: t.Spec.Policy, PolicyDigest: t.Spec.PolicyDigest, ID: t.ID, Driver: t.Spec.backend(),
+		Tenant: t.Tenant, Owner: t.Owner, Mode: mode, Workspace: ref, WorkingDir: t.Spec.WorkingDir,
+		Storage: t.Spec.Storage, Network: t.Spec.Network, Image: t.Spec.Image, Args: t.Spec.Args,
+		TimeoutSec: t.Spec.Timeout, CPUs: t.Spec.CPUs, MemoryMiB: t.Spec.Memory, DiskGiB: t.Spec.Disk,
+	}
+}
+
+type checkRule struct {
+	bad bool
+	msg string
+}
+
+func firstErr(checks ...checkRule) error {
+	for _, c := range checks {
+		if c.bad {
+			return errors.New(c.msg)
+		}
+	}
+	return nil
 }
 
 func (s *Spec) normalize(p Principal) error {
-	project := s.CacheProject
-	if project == "" {
-		project = s.Workspace
-	}
-	if err := cachemount.Validate(project, s.CacheMounts); err != nil {
+	if err := cachemount.Validate(cmp.Or(s.CacheProject, s.Workspace), s.CacheMounts); err != nil {
 		return err
 	}
 	switch s.backend() {
 	case driver.MicroVM:
 		s.Driver = driver.MicroVM
-	case driver.Native, driver.Container:
-		if s.Storage == "" {
-			s.Storage = "local"
-		}
+	case driver.Native, driver.Container, driver.DesktopVM, driver.Android:
+		s.Storage = cmp.Or(s.Storage, "local")
 	default:
 		return errors.New("unknown isolation driver")
 	}
-	if s.Image != "" && (s.Driver == driver.Native || len(s.Image) > 1024 || strings.ContainsAny(s.Image, " \t\n\x00")) {
-		return errors.New("invalid or unsupported OCI image")
-	}
-	if err := driver.ValidateImageVolumes(s.ImageVolumes); err != nil {
+	if err := errors.Join(driver.ValidateBrowserProfile(s.BrowserProfile), driver.ValidateImageVolumes(s.ImageVolumes)); err != nil {
 		return err
 	}
-	if len(s.ImageVolumes) > 0 && s.backend() == driver.Native {
-		return errors.New("native driver does not support OCI image_volumes")
-	}
-	if s.backend() == driver.Native && s.DiskQuota {
-		return errors.New("native cannot enforce hard_disk_quota")
-	}
-	if s.GPUs < 0 || s.GPUs > 8 {
-		return errors.New("gpus must be between 0 and 8")
-	}
-	if (s.GPUs > 0 || len(s.CDIDevices) > 0) && s.backend() != driver.Container {
-		return errors.New("CDI GPU attachment is currently supported only on the container driver")
+	if err := firstErr(
+		checkRule{s.IdleHibernateSeconds != 0 && (s.IdleHibernateSeconds < 10 || s.IdleHibernateSeconds > 86400), "idle_hibernate_seconds must be 0 or between 10 and 86400"},
+		checkRule{s.Image != "" && (s.Driver == driver.Native || len(s.Image) > 1024 || strings.ContainsAny(s.Image, " \t\n\x00")), "invalid or unsupported OCI image"},
+		checkRule{len(s.ImageVolumes) > 0 && s.backend() == driver.Native, "native driver does not support OCI image_volumes"},
+		checkRule{s.backend() == driver.Native && s.DiskQuota, "native cannot enforce hard_disk_quota"},
+		checkRule{s.GPUs < 0 || s.GPUs > 8, "gpus must be between 0 and 8"},
+		checkRule{(s.GPUs > 0 || len(s.CDIDevices) > 0) && s.backend() != driver.Container, "CDI GPU attachment is currently supported only on the container driver"},
+	); err != nil {
+		return err
 	}
 	for _, dev := range s.CDIDevices {
 		if !cdi.ValidDeviceID(dev) {
@@ -143,8 +150,6 @@ func (s *Spec) normalize(p Principal) error {
 	}
 	s.PolicyDigest = ""
 	if s.Policy != nil {
-		// Legacy clients send a stage budget even when they did not request
-		// a filesystem quota. Admit that budget within the operator ceiling.
 		if s.backend() == driver.Container && !s.DiskQuota && s.Policy.DiskGiB > 0 && s.Disk > s.Policy.DiskGiB {
 			s.Disk = s.Policy.DiskGiB
 		}
@@ -155,27 +160,10 @@ func (s *Spec) normalize(p Principal) error {
 		if err := driver.ApplyPolicy(&d); err != nil {
 			return err
 		}
-		s.Policy = d.Policy
-		s.CPUs, s.Memory, s.Disk, s.Timeout, s.Network, s.PolicyDigest = d.CPUs, d.MemoryMiB, d.DiskGiB, d.TimeoutSec, d.Network, d.PolicyDigest
+		s.Policy, s.CPUs, s.Memory, s.Disk, s.Timeout, s.Network, s.PolicyDigest = d.Policy, d.CPUs, d.MemoryMiB, d.DiskGiB, d.TimeoutSec, d.Network, d.PolicyDigest
 	}
-	if s.Network == "" {
-		s.Network = driver.NetNone
-	}
-	if s.Network != driver.NetNone && s.Network != driver.NetEgress {
-		return errors.New("unsupported sandbox network")
-	}
-	if s.Kind == "" {
-		s.Kind = "session"
-	}
-	if s.CPUs == 0 {
-		s.CPUs = 2
-	}
-	if s.Memory == 0 {
-		s.Memory = 2048
-	}
-	// Old Pipeline clients send an implicit transfer budget on stages. New
-	// sessions and jobs always require a worker with filesystem enforcement.
-	s.DiskQuota = s.backend() == driver.Container && (s.Kind != "stage" || s.DiskQuota || s.Policy != nil && s.Policy.DiskGiB > 0)
+	s.Network, s.Kind, s.CPUs, s.Memory, s.Disk = cmp.Or(s.Network, driver.NetNone), cmp.Or(s.Kind, "session"), cmp.Or(s.CPUs, 2), cmp.Or(s.Memory, 2048), cmp.Or(s.Disk, 8)
+	s.DiskQuota = s.backend() == driver.Container && (s.Kind != "stage" || s.DiskQuota || (s.Policy != nil && s.Policy.DiskGiB > 0))
 	if s.DiskQuota {
 		for _, mt := range s.CacheMounts {
 			if mt.Mode != "readonly" {
@@ -183,34 +171,22 @@ func (s *Spec) normalize(p Principal) error {
 			}
 		}
 	}
-	if s.Disk == 0 {
-		s.Disk = 8
-	}
-	if s.Storage == "" || len(s.Storage) > 128 || strings.ContainsRune(s.Storage, 0) {
-		return errors.New("a storage profile is required")
-	}
-	if math.IsNaN(s.CPUs) || math.IsInf(s.CPUs, 0) || s.CPUs < 0.01 || s.CPUs > 32 {
-		return errors.New("CPU quota must be between 0.01 and 32")
-	}
-	if s.Driver != driver.Container && s.CPUs != math.Trunc(s.CPUs) {
-		return errors.New("this driver requires an integral CPU count")
-	}
-	if s.Memory < 256 || s.Memory > 131072 || s.Disk < 1 || s.Disk > 1024 {
-		return errors.New("invalid memory or disk allowance")
-	}
-	if s.Arch != "" && s.Arch != "amd64" && s.Arch != "arm64" {
-		return errors.New("invalid architecture")
-	}
-	if s.Kind == "stage" && s.Workspace != "" {
-		return errors.New("stages cannot bind a project workspace")
+	if err := firstErr(
+		checkRule{s.Network != driver.NetNone && s.Network != driver.NetEgress, "unsupported sandbox network"},
+		checkRule{s.Storage == "" || len(s.Storage) > 128 || strings.ContainsRune(s.Storage, 0), "a storage profile is required"},
+		checkRule{math.IsNaN(s.CPUs) || math.IsInf(s.CPUs, 0) || s.CPUs < 0.01 || s.CPUs > 32, "CPU quota must be between 0.01 and 32"},
+		checkRule{s.Driver != driver.Container && s.CPUs != math.Trunc(s.CPUs), "this driver requires an integral CPU count"},
+		checkRule{s.Memory < 256 || s.Memory > 131072 || s.Disk < 1 || s.Disk > 1024, "invalid memory or disk allowance"},
+		checkRule{s.Arch != "" && s.Arch != "amd64" && s.Arch != "arm64", "invalid architecture"},
+		checkRule{s.Kind == "stage" && s.Workspace != "", "stages cannot bind a project workspace"},
+		checkRule{s.WorkingDir != "" && s.Kind != "stage", "invalid stage working directory"},
+	); err != nil {
+		return err
 	}
 	if s.Workspace != "" {
 		if _, err := (workspace.Ref{Tenant: p.Tenant, Owner: p.Owner, Name: s.Workspace}).Bind(0); err != nil {
 			return err
 		}
-	}
-	if s.WorkingDir != "" && (s.Kind != "stage") {
-		return errors.New("invalid stage working directory")
 	}
 	if err := safefs.WorkspaceTarget(s.WorkingDir); err != nil {
 		return err
@@ -228,10 +204,10 @@ func (s *Spec) normalize(p Principal) error {
 			return errors.New("only jobs accept a command and timeout")
 		}
 		s.Args = nil
+		return nil
 	default:
 		return errors.New("kind must be session, job or stage")
 	}
-	return nil
 }
 
 type Task struct {
@@ -304,10 +280,7 @@ type Report struct {
 }
 
 func (r Report) valid() bool {
-	if r.CPUs < 0 || r.Memory < 0 || r.GPUs < 0 || r.StartSlots < 1 || r.Arch != "arm64" && r.Arch != "amd64" {
-		return false
-	}
-	if r.Protocol != workerProtocol || len(r.Drivers) == 0 {
+	if r.CPUs < 0 || r.Memory < 0 || r.GPUs < 0 || r.StartSlots < 1 || (r.Arch != "arm64" && r.Arch != "amd64") || r.Protocol != workerProtocol || len(r.Drivers) == 0 {
 		return false
 	}
 	for _, name := range r.Drivers {
@@ -315,13 +288,10 @@ func (r Report) valid() bool {
 		if !ok || o.Arch != r.Arch || o.Template == "" {
 			return false
 		}
-		switch name {
-		case driver.MicroVM:
-			if r.Kernel == "" || r.Template == "" {
-				return false
-			}
-		case driver.Container, driver.Native:
-		default:
+		if name == driver.MicroVM && (r.Kernel == "" || r.Template == "") {
+			return false
+		}
+		if name != driver.MicroVM && name != driver.Container && name != driver.Native {
 			return false
 		}
 	}
@@ -342,14 +312,11 @@ type taskError struct {
 	message string
 }
 
-func (e *taskError) Error() string { return e.message }
-
+func (e *taskError) Error() string                     { return e.message }
 func taskProblem(kind errorKind, message string) error { return &taskError{kind, message} }
-
 func conflict(state string) error {
 	return taskProblem(unavailable, fmt.Sprintf("operation unavailable in state %s", state))
 }
-
 func validWorker(id string) bool {
 	return filepath.IsLocal(id) && id != "." && !strings.ContainsAny(id, "/*:") && id != controllerName
 }

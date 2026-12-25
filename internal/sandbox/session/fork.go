@@ -15,6 +15,7 @@ import (
 	"slices"
 
 	"github.com/hejw/basalt/internal/core/filetree"
+	"github.com/hejw/basalt/internal/core/safefs"
 	"github.com/hejw/basalt/internal/core/taskstate"
 	"github.com/hejw/basalt/internal/driver"
 	"github.com/hejw/basalt/internal/workspace"
@@ -49,9 +50,8 @@ func (b *Backend) Fork(ctx context.Context, parent string, children []string) er
 	if err := m.checkIdleProcesses(ctx, src); err != nil {
 		return err
 	}
-	var pin io.Closer
 	if b.PinFork != nil && src.Workload != nil && src.Workload.ImageRoot != "" {
-		pin, err = b.PinFork(children)
+		pin, err := b.PinFork(children)
 		if err != nil {
 			return err
 		}
@@ -70,13 +70,13 @@ func (b *Backend) Fork(ctx context.Context, parent string, children []string) er
 		}
 		return true, nil
 	}, func(stage string) error {
-		err := m.stageFork(ctx, stage, src, children)
-		if err != nil {
+		if err := m.stageFork(ctx, stage, src, children); err != nil {
 			for _, child := range children {
 				err = errors.Join(err, removeTaskDirectory(filepath.Join(stage, child)))
 			}
+			return err
 		}
-		return err
+		return nil
 	})
 }
 
@@ -91,21 +91,20 @@ func (m *Manager) stageFork(ctx context.Context, stage string, src Task, childre
 		return err
 	}
 	source := m.dataPath(src.ID)
+	private := src.Workload != nil && src.Workload.Spec.WritableRoot
+	tree, work := "workspace", "workspace"
+	if src.Workspace != nil {
+		tree, work = "view", "view/workspace"
+	}
 	for _, id := range children {
-		to := filepath.Join(stage, id)
-		if err = os.Mkdir(to, 0700); err != nil {
+		metadata := filepath.Join(stage, id)
+		if err = os.Mkdir(metadata, 0700); err != nil {
 			return err
 		}
-		metadata := to
-		to, err = createData(metadata, src.Workload)
+		to, err := createData(metadata, src.Workload)
 		if err != nil {
 			return err
 		}
-		tree := "workspace"
-		if src.Workspace != nil {
-			tree = "view"
-		}
-		private := src.Workload != nil && src.Workload.Spec.WritableRoot
 		if private {
 			if err = filetree.ClonePrivate(source, to); err != nil {
 				return err
@@ -121,12 +120,11 @@ func (m *Manager) stageFork(ctx context.Context, stage string, src Task, childre
 					return err
 				}
 			}
+			if err = os.Mkdir(filepath.Join(to, "tmp"), 0700); err != nil {
+				return err
+			}
 		}
 		if runtime.GOOS == "darwin" || src.Workload != nil && src.Workload.Isolation == "landlock" {
-			work := "workspace"
-			if src.Workspace != nil {
-				work = "view/workspace"
-			}
 			old, err := filepath.EvalSymlinks(filepath.Join(source, work))
 			if err != nil {
 				return err
@@ -143,15 +141,9 @@ func (m *Manager) stageFork(ctx context.Context, stage string, src Task, childre
 				return err
 			}
 		}
-		if !private {
-			if err = os.Mkdir(filepath.Join(to, "tmp"), 0700); err != nil {
-				return err
-			}
-		}
 		if err = os.WriteFile(filepath.Join(metadata, "lock"), nil, 0600); err != nil {
 			return err
 		}
-		// This immutable archive belongs to the operator, outside writable trees.
 		if err = os.Link(base, filepath.Join(metadata, "fork-base.tar.gz")); err != nil {
 			return err
 		}
@@ -169,17 +161,14 @@ func (m *Manager) stageFork(ctx context.Context, stage string, src Task, childre
 	return nil
 }
 
-// On backends with physical workspace paths, virtualenv entry points encode the absolute interpreter path in
-// their shebang (or in a shell trampoline for paths containing spaces).
+// On backends with physical workspace paths, virtualenv entry points encode the absolute interpreter path.
 func relocateVenv(work, old, target string) error {
 	dir := work
 	for _, component := range []string{".venv", "bin"} {
 		dir = filepath.Join(dir, component)
-		info, err := os.Lstat(dir)
-		if errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+		if info, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
 			return nil
-		}
-		if err != nil {
+		} else if err != nil {
 			return err
 		}
 	}
@@ -196,8 +185,7 @@ func relocateVenv(work, old, target string) error {
 		if err != nil {
 			return err
 		}
-		err = rewriteLauncher(f, p, old+"/.venv", target+"/.venv")
-		if err = errors.Join(err, f.Close()); err != nil {
+		if err = errors.Join(rewriteLauncher(f, p, old+"/.venv", target+"/.venv"), f.Close()); err != nil {
 			return err
 		}
 	}
@@ -222,8 +210,7 @@ func (b *Backend) Merge(ctx context.Context, child string) (*workspace.Report, e
 		}
 		defer lease.Close()
 	}
-	t, err = m.load(child)
-	if err != nil {
+	if t, err = m.load(child); err != nil {
 		return nil, err
 	}
 	parent, err := m.Running(t.ForkParent)
@@ -272,11 +259,8 @@ func (m *Manager) WithForkView(ctx context.Context, id string, use func(workspac
 
 func rewriteLauncher(f *os.File, name, old, target string) error {
 	prefix, err := io.ReadAll(io.LimitReader(f, 8192))
-	if err != nil {
+	if err != nil || bytes.IndexByte(prefix, 0) >= 0 || !bytes.Contains(prefix, []byte(old)) {
 		return err
-	}
-	if bytes.IndexByte(prefix, 0) >= 0 || !bytes.Contains(prefix, []byte(old)) {
-		return nil
 	}
 	st, err := f.Stat()
 	if err != nil {
@@ -285,16 +269,14 @@ func rewriteLauncher(f *os.File, name, old, target string) error {
 	if st.Size() > 1<<20 {
 		return fmt.Errorf("venv launcher %s exceeds 1 MiB", filepath.Base(name))
 	}
-	mode := st.Mode().Perm()
 	if _, err = f.Seek(0, 0); err != nil {
 		return err
 	}
-	b, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	b, err := safefs.ReadLimited(f, 1<<20)
 	if err != nil {
 		return err
 	}
-	count := bytes.Count(b, []byte(old))
-	if len(b) > 1<<20 || int64(len(b))+int64(count)*int64(len(target)-len(old)) > 1<<20 {
+	if int64(len(b))+int64(bytes.Count(b, []byte(old)))*int64(len(target)-len(old)) > 1<<20 {
 		return errors.New("venv launcher exceeds 1 MiB")
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(name), ".launcher-")
@@ -304,7 +286,7 @@ func rewriteLauncher(f *os.File, name, old, target string) error {
 	defer os.Remove(tmp.Name())
 	_, err = tmp.Write(bytes.ReplaceAll(b, []byte(old), []byte(target)))
 	if err == nil {
-		err = tmp.Chmod(mode)
+		err = tmp.Chmod(st.Mode().Perm())
 	}
 	if err = errors.Join(err, tmp.Close()); err != nil {
 		return err

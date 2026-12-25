@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/hejw/basalt/internal/cgroups"
 	taskid "github.com/hejw/basalt/internal/core/id"
 	"github.com/hejw/basalt/internal/core/netutil"
+	"github.com/hejw/basalt/internal/core/process"
 	"github.com/hejw/basalt/internal/core/storage"
 	"github.com/hejw/basalt/internal/image"
 	"github.com/hejw/basalt/internal/network"
@@ -24,20 +26,31 @@ import (
 	"github.com/hejw/basalt/internal/volume"
 )
 
-// Set the namespace flags at construction so every init command is isolated.
-// When hostNet is true (--network host), CLONE_NEWNET is omitted while UTS,
-// PID, mount, and IPC namespaces remain isolated.
+func forwardSignals(fn func(os.Signal), sigs ...os.Signal) func() {
+	ch := make(chan os.Signal, 4)
+	signal.Notify(ch, sigs...)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case s := <-ch:
+				fn(s)
+			case <-done:
+				return
+			}
+		}
+	}()
+	return func() { signal.Stop(ch); close(done) }
+}
+
 func setInitNamespaces(cmd *exec.Cmd, hostNet bool) {
 	flags := uintptr(syscall.CLONE_NEWUTS | syscall.CLONE_NEWPID | syscall.CLONE_NEWNS | syscall.CLONE_NEWIPC)
 	if !hostNet {
 		flags |= syscall.CLONE_NEWNET
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags: flags,
-	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: flags}
 }
 
-// Run starts a container in the default store.
 func Run(spec ContainerSpec) (string, error) { return RunAt(state.DefaultStore(), spec) }
 
 type startupOps struct {
@@ -62,16 +75,14 @@ func RunAt(st *state.Store, spec ContainerSpec) (string, error) {
 		}
 	}
 	if rootlessService() {
-		if spec.Privileged {
+		switch {
+		case spec.Privileged:
 			return "", errors.New("rootless services cannot be privileged")
-		}
-		if spec.NetworkMode == network.ModeHost {
+		case spec.NetworkMode == network.ModeHost:
 			return "", errors.New("rootless services cannot use host networking")
-		}
-		if isMacvlan {
+		case isMacvlan:
 			return "", errors.New("rootless services cannot use macvlan networking")
-		}
-		if len(spec.Capabilities) > 0 {
+		case len(spec.Capabilities) > 0:
 			return "", errors.New("rootless services cannot add Linux capabilities")
 		}
 	}
@@ -101,10 +112,7 @@ func RunAt(st *state.Store, spec ContainerSpec) (string, error) {
 		network:  network.Setup,
 		teardown: network.Teardown,
 		save:     st.Save,
-		release: func(w *os.File) error {
-			_, err := w.Write([]byte{syncReady})
-			return err
-		},
+		release:  func(w *os.File) error { _, err := w.Write([]byte{syncReady}); return err },
 	}
 	if rootlessService() {
 		ops.network = rootlessNetwork
@@ -135,8 +143,7 @@ func (s *startup) rollback() error {
 		_ = s.child.Wait()
 	}
 	if s.network != nil {
-		err = s.ops.teardown(s.store.Root, c.ID, s.network.HostVeth, s.network.IP, c.Ports)
-		if err == nil {
+		if err = s.ops.teardown(s.store.Root, c.ID, s.network.HostVeth, s.network.IP, c.Ports); err == nil {
 			c.IP, c.HostVeth, c.Ports = "", "", nil
 		}
 	}
@@ -150,9 +157,7 @@ func (s *startup) rollback() error {
 		return err
 	}
 	if s.restarting {
-		c.PID = 0
-		c.Rootfs = ""
-		c.CgroupID = ""
+		c.PID, c.Rootfs, c.CgroupID = 0, "", ""
 		return s.store.Save(c)
 	}
 	return s.store.Remove(c.ID)
@@ -168,27 +173,23 @@ func (s *startup) prepare(spec *ContainerSpec, w io.Writer) error {
 		if c.ServiceUID != 0 && (c.ServiceUID != ids.UID || c.ServiceGID != ids.GID) {
 			return errors.New("subordinate ID reservation differs from the existing container")
 		}
-		c.ServiceUID, c.ServiceGID = ids.UID, ids.GID
-		spec.serviceUID, spec.serviceGID = ids.UID, ids.GID
+		c.ServiceUID, c.ServiceGID, spec.serviceUID, spec.serviceGID = ids.UID, ids.GID, ids.UID, ids.GID
 	}
 	if spec.Image != "" {
 		rootfs, m, cleanup, err := prepareRootfs(image.NewStore(s.store.Root), spec.Image, c.ID, spec.serviceUID, spec.serviceGID)
 		if err != nil {
 			return err
 		}
-		c.Rootfs, s.unmount = rootfs, cleanup
-		spec.ImageEnv = m.Env
+		c.Rootfs, s.unmount, spec.ImageEnv = rootfs, cleanup, m.Env
 		if err = spec.Policy.CheckEnv(spec.ImageEnv); err != nil {
 			return err
 		}
 		if spec.Policy != nil && spec.NetworkMode == network.ModeEgress {
 			spec.Env = spec.Policy.TrustEnv(netutil.ProxyEnv(spec.Env, serviceProxyURL), serviceCAFile)
 		}
-		if spec.WorkingDir == "" {
-			spec.WorkingDir = m.WorkingDir
-		}
+		spec.WorkingDir = cmp.Or(spec.WorkingDir, m.WorkingDir)
 		if len(spec.Args) == 0 {
-			spec.Args = append(append([]string{}, m.Entrypoint...), m.Cmd...)
+			spec.Args = append(slices.Clone(m.Entrypoint), m.Cmd...)
 		}
 		if spec.NetworkMode == network.ModeHost || network.IsMacvlanMode(spec.NetworkMode) {
 			if err = writeHostResolvConf(rootfs); err != nil {
@@ -203,8 +204,7 @@ func (s *startup) prepare(spec *ContainerSpec, w io.Writer) error {
 	if len(spec.Args) == 0 {
 		return fmt.Errorf("no command to run: image %q has no entrypoint or cmd; specify a command", spec.Image)
 	}
-	c.ImageEnv, c.Env, c.WorkingDir = spec.ImageEnv, spec.Env, spec.WorkingDir
-	c.Cmd = spec.Args
+	c.ImageEnv, c.Env, c.WorkingDir, c.Cmd = spec.ImageEnv, spec.Env, spec.WorkingDir, spec.Args
 	if spec.Memory == "" && spec.CPU == "" && !spec.restricted {
 		return nil
 	}
@@ -212,34 +212,21 @@ func (s *startup) prepare(spec *ContainerSpec, w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	s.group = group
-	c.CgroupID = c.ID
+	s.group, c.CgroupID = group, c.ID
+	maxPids := 0
 	if spec.restricted {
-		maxPids := cgroups.DefaultPidsMax
+		maxPids = cgroups.DefaultPidsMax
 		if spec.Policy != nil && spec.Policy.PidsMax > 0 {
 			maxPids = spec.Policy.PidsMax
 		}
-		if err := group.SetPids(maxPids); err != nil {
-			return err
-		}
 	}
-	if spec.Memory != "" {
-		if err = group.SetMemory(spec.Memory); err != nil {
-			return err
-		}
-	}
-	if spec.CPU != "" {
-		return group.SetCPU(spec.CPU)
-	}
-	return nil
+	return group.ApplyLimits(maxPids, spec.Memory, spec.CPU)
 }
 
 func startContainer(st *state.Store, spec ContainerSpec, ops startupOps) (string, error) {
-	id := spec.ID
-	var err error
+	id, err := spec.ID, error(nil)
 	if id == "" {
-		id, err = newContainerID()
-		if err != nil {
+		if id, err = newContainerID(); err != nil {
 			return "", err
 		}
 	} else if !taskid.Valid(id) {
@@ -282,10 +269,7 @@ func startContainer(st *state.Store, spec ContainerSpec, ops startupOps) (string
 		}
 		restarting = true
 	}
-	c := &state.Container{Rootless: rootlessService(), ServiceUID: previousIDs.UID, ServiceGID: previousIDs.GID, Restricted: spec.restricted, HostUserNS: spec.hostUserNS, NetworkMode: spec.NetworkMode, Capabilities: slices.Clone(spec.Capabilities), ID: id, Name: spec.Name, Image: spec.Image, Ports: spec.Ports, Mounts: spec.Mounts, CreatedAt: time.Now().UTC()}
-	if c.Name == "" {
-		c.Name = id
-	}
+	c := &state.Container{Rootless: rootlessService(), ServiceUID: previousIDs.UID, ServiceGID: previousIDs.GID, Restricted: spec.restricted, HostUserNS: spec.hostUserNS, NetworkMode: spec.NetworkMode, Capabilities: slices.Clone(spec.Capabilities), ID: id, Name: cmp.Or(spec.Name, id), Image: spec.Image, Ports: spec.Ports, Mounts: spec.Mounts, CreatedAt: time.Now().UTC()}
 	s := startup{restarting: restarting, store: st, container: c, ops: ops}
 	warnings := spec.Stderr
 	if warnings == nil {
@@ -306,30 +290,15 @@ func startContainer(st *state.Store, spec ContainerSpec, ops startupOps) (string
 		return id, nil
 	}
 	if spec.restricted {
-		sigs := make(chan os.Signal, 2)
-		signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-		done := make(chan struct{})
-		defer func() { signal.Stop(sigs); close(done) }()
-		go func() {
-			for {
-				select {
-				case sig := <-sigs:
-					_ = s.child.Process.Signal(sig)
-				case <-done:
-					return
-				}
-			}
-		}()
+		stop := forwardSignals(func(sig os.Signal) { _ = s.child.Process.Signal(sig) }, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+		defer stop()
 	}
 	waitErr := s.child.Wait()
 	code := 0
 	if waitErr != nil {
 		code = 1
 		if s.child.ProcessState != nil {
-			code = s.child.ProcessState.ExitCode()
-			if ws, ok := s.child.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-				code = 128 + int(ws.Signal())
-			}
+			code, _ = process.ExitCode(s.child.ProcessState)
 		}
 	}
 	c.Status, c.ExitCode = state.StatusExited, &code
@@ -340,10 +309,7 @@ func startContainer(st *state.Store, spec ContainerSpec, ops startupOps) (string
 }
 
 func (s *startup) configureNetwork(spec ContainerSpec, w io.Writer) error {
-	mode := spec.NetworkMode
-	if mode == "" {
-		mode = network.ModeBridge
-	}
+	mode := cmp.Or(spec.NetworkMode, network.ModeBridge)
 	if mode == network.ModeEgress {
 		mode = network.ModeNone
 	}
@@ -361,16 +327,15 @@ func (s *startup) configureNetwork(spec ContainerSpec, w io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("setup network: %w", err)
 	}
-	if c.Rootfs != "" && mode == network.ModeHost {
-		hostIP := ""
-		if spec.Hostname != "" && spec.Hostname != "localhost" {
-			hostIP = "127.0.0.1"
+	if c.Rootfs != "" && mode != network.ModeNone {
+		ip := c.IP
+		if mode == network.ModeHost {
+			ip = ""
+			if spec.Hostname != "" && spec.Hostname != "localhost" {
+				ip = "127.0.0.1"
+			}
 		}
-		if err = writeHosts(c.Rootfs, hostIP, spec.Hostname); err != nil {
-			fmt.Fprintf(w, "basalt: warning: write hosts: %v\n", err)
-		}
-	} else if c.Rootfs != "" && mode != network.ModeNone {
-		if err = writeHosts(c.Rootfs, c.IP, spec.Hostname); err != nil {
+		if err = writeHosts(c.Rootfs, ip, spec.Hostname); err != nil {
 			fmt.Fprintf(w, "basalt: warning: write hosts: %v\n", err)
 		}
 	}
@@ -386,8 +351,7 @@ func (s *startup) launch(spec ContainerSpec, warnings io.Writer) error {
 	defer writer.Close()
 	var ready *os.File
 	if spec.restricted {
-		ready, spec.ready, err = os.Pipe()
-		if err != nil {
+		if ready, spec.ready, err = os.Pipe(); err != nil {
 			reader.Close()
 			return err
 		}
@@ -397,14 +361,13 @@ func (s *startup) launch(spec ContainerSpec, warnings io.Writer) error {
 	volumes := volume.NewStore(s.store.Root)
 	var guard *os.File
 	var backing serviceIDs
-	spec.Mounts = append([]volume.Mount(nil), spec.Mounts...)
+	spec.Mounts = slices.Clone(spec.Mounts)
 	for i, m := range spec.Mounts {
 		if !m.Named {
 			continue
 		}
 		if guard == nil {
-			guard, err = volumes.Lock()
-			if err != nil {
+			if guard, err = volumes.Lock(); err != nil {
 				reader.Close()
 				return err
 			}
@@ -412,8 +375,7 @@ func (s *startup) launch(spec ContainerSpec, warnings io.Writer) error {
 			if rootlessService() {
 				backing = rootlessIDs()
 			} else if spec.restricted && !spec.hostUserNS {
-				backing, err = reserveIDs(volumeReservation)
-				if err == nil {
+				if backing, err = reserveIDs(volumeReservation); err == nil {
 					spec.volumeNS, err = volumeUserNS(serviceIDs{spec.serviceUID, spec.serviceGID}, backing)
 				}
 				if err != nil {
@@ -423,14 +385,13 @@ func (s *startup) launch(spec ContainerSpec, warnings io.Writer) error {
 				defer spec.volumeNS.Close()
 			}
 		}
-		spec.Mounts[i].Source, err = volumes.Attach(m.Source, spec.restricted && !spec.hostUserNS, backing.UID, backing.GID, rootlessService())
-		if err != nil {
+		if spec.Mounts[i].Source, err = volumes.Attach(m.Source, spec.restricted && !spec.hostUserNS, backing.UID, backing.GID, rootlessService()); err != nil {
 			reader.Close()
 			return err
 		}
 	}
 	cmd := s.ops.command(spec, c.Rootfs, reader)
-	if spec.restricted {
+	if spec.restricted || spec.Detach {
 		cmd.SysProcAttr.Setsid = true
 	}
 	if spec.Detach {
@@ -441,7 +402,6 @@ func (s *startup) launch(spec ContainerSpec, warnings io.Writer) error {
 		}
 		defer log.Close()
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, log, log
-		cmd.SysProcAttr.Setsid = true
 	}
 	err = cmd.Start()
 	if spec.ready != nil {
@@ -451,8 +411,7 @@ func (s *startup) launch(spec ContainerSpec, warnings io.Writer) error {
 	if err != nil {
 		return err
 	}
-	s.child = cmd
-	c.PID = cmd.Process.Pid
+	s.child, c.PID = cmd, cmd.Process.Pid
 	if s.group != nil {
 		if err = s.group.AddProcess(c.PID); err != nil {
 			return err
@@ -463,8 +422,7 @@ func (s *startup) launch(spec ContainerSpec, warnings io.Writer) error {
 	}
 	var trust []byte
 	if spec.Policy != nil && spec.NetworkMode == network.ModeEgress {
-		trust, err = startServiceEgress(spec, c.PID)
-		if err != nil {
+		if trust, err = startServiceEgress(spec, c.PID); err != nil {
 			return err
 		}
 	}

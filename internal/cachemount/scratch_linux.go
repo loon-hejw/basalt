@@ -15,20 +15,16 @@ import (
 )
 
 func CheckScratch() error {
-	if os.Geteuid() == 0 {
-		for _, tool := range []string{"mke2fs", "mount"} {
-			if _, err := exec.LookPath(tool); err != nil {
-				return err
-			}
+	tools := []string{"mke2fs", "mount"}
+	if os.Geteuid() != 0 {
+		if err := unix.Access("/dev/fuse", unix.R_OK|unix.W_OK); err != nil {
+			return fmt.Errorf("rootless dependency cache requires /dev/fuse: %w", err)
 		}
-		return nil
+		tools = []string{"mke2fs", "fuse2fs", "fusermount3"}
 	}
-	if err := unix.Access("/dev/fuse", unix.R_OK|unix.W_OK); err != nil {
-		return fmt.Errorf("rootless dependency cache requires /dev/fuse: %w", err)
-	}
-	for _, tool := range []string{"mke2fs", "fuse2fs", "fusermount3"} {
+	for _, tool := range tools {
 		if _, err := exec.LookPath(tool); err != nil {
-			return fmt.Errorf("rootless dependency cache: %w", err)
+			return err
 		}
 	}
 	return nil
@@ -66,12 +62,9 @@ func mountScratch(ctx context.Context, dir, target string, plan DiskPlan) (func(
 	return func() error { return recoverScratch(dir) }, nil
 }
 
-// Ext4Args sizes the block groups so their inode bitmaps cover every planned entry.
 func (plan DiskPlan) Ext4Args(image string, uid, gid int) []string {
-	const blockSize = 4096
-	const bitmapBits = blockSize * 8
-	groups := (plan.Inodes + bitmapBits - 1) / bitmapBits
-	blocksPerGroup := int64(bitmapBits)
+	const blockSize, bitmapBits = 4096, 4096 * 8
+	groups, blocksPerGroup := (plan.Inodes+bitmapBits-1)/bitmapBits, int64(bitmapBits)
 	for blocksPerGroup > 256 && plan.ImageBytes/blockSize < groups*blocksPerGroup {
 		blocksPerGroup /= 2
 	}
@@ -80,7 +73,6 @@ func (plan DiskPlan) Ext4Args(image string, uid, gid int) []string {
 		"-E", fmt.Sprintf("root_owner=%d:%d", uid, gid), image}
 }
 
-// CheckCapacity verifies the usable filesystem after formatting and mounting.
 func CheckCapacity(path string, bytes, inodes uint64) error {
 	var fs unix.Statfs_t
 	if err := unix.Statfs(path, &fs); err != nil {
@@ -107,14 +99,11 @@ func recoverScratch(dir string) error {
 		return err
 	}
 	if err := unix.Stat(target, &tree); !errors.Is(err, unix.ENOTCONN) {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || (err == nil && tree.Dev == parent.Dev) {
 			return nil
 		}
 		if err != nil {
 			return err
-		}
-		if tree.Dev == parent.Dev {
-			return nil
 		}
 	}
 	if os.Geteuid() != 0 {

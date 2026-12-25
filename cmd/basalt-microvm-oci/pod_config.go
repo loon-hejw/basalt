@@ -1,6 +1,3 @@
-// Command basalt-microvm-oci implements an OCI Runtime v1.1/v1.2 CLI
-// backed by Firecracker KVM MicroVMs for Kubernetes RuntimeClass
-// "basalt-microvm" via containerd-shim-basalt-v2.
 package main
 
 import (
@@ -75,29 +72,22 @@ type ContainerRecord struct {
 	CreatedAt   time.Time         `json:"created_at"`
 }
 
-// ParseAnnotations classifies the CRI container role and validates basalt.io/* annotations.
 func ParseAnnotations(id string, annotations map[string]string) (PodMeta, error) {
 	if !validContainerID.MatchString(id) {
 		return PodMeta{}, fmt.Errorf("invalid OCI container ID %q", id)
 	}
 	meta := PodMeta{Role: RoleSandbox, SandboxID: id}
-	if t := annotations[criContainerTypeAnnotation]; t != "" {
-		switch t {
-		case "sandbox":
-			meta.Role = RoleSandbox
-			meta.SandboxID = id
-		case "container":
-			meta.Role = RoleContainer
-			sid := annotations[criSandboxIDAnnotation]
-			if !validContainerID.MatchString(sid) {
-				return PodMeta{}, errors.New("CRI container requires a valid io.kubernetes.cri.sandbox-id")
-			}
-			meta.SandboxID = sid
-		default:
-			return PodMeta{}, fmt.Errorf("unsupported CRI container-type %q", t)
+	switch t := annotations[criContainerTypeAnnotation]; t {
+	case "", "sandbox":
+	case "container":
+		meta.Role, meta.SandboxID = RoleContainer, annotations[criSandboxIDAnnotation]
+		if !validContainerID.MatchString(meta.SandboxID) {
+			return PodMeta{}, errors.New("CRI container requires a valid io.kubernetes.cri.sandbox-id")
 		}
+	default:
+		return PodMeta{}, fmt.Errorf("unsupported CRI container-type %q", t)
 	}
-	if raw, ok := annotations[policyAnnotation]; ok && strings.TrimSpace(raw) != "" {
+	if raw := strings.TrimSpace(annotations[policyAnnotation]); raw != "" {
 		var p policy.Policy
 		if err := json.Unmarshal([]byte(raw), &p); err != nil {
 			return PodMeta{}, fmt.Errorf("invalid %s annotation: %w", policyAnnotation, err)
@@ -107,7 +97,7 @@ func ParseAnnotations(id string, annotations map[string]string) (PodMeta, error)
 		}
 		meta.Policy = &p
 	}
-	if raw, ok := annotations[previewPortsAnnotation]; ok && strings.TrimSpace(raw) != "" {
+	if raw := strings.TrimSpace(annotations[previewPortsAnnotation]); raw != "" {
 		var ports []int
 		if err := json.Unmarshal([]byte(raw), &ports); err != nil {
 			return PodMeta{}, fmt.Errorf("invalid %s annotation: %w", previewPortsAnnotation, err)
@@ -122,7 +112,6 @@ func ParseAnnotations(id string, annotations map[string]string) (PodMeta, error)
 	return meta, nil
 }
 
-// ExtractBlockDevices validates CSI volumeMode=Block devices declared in an OCI bundle.
 func ExtractBlockDevices(b *ocispec.Bundle) ([]string, error) {
 	if b == nil || b.Linux == nil {
 		return nil, nil
@@ -141,76 +130,52 @@ func ExtractBlockDevices(b *ocispec.Bundle) ([]string, error) {
 }
 
 func (c ContainerRecord) OCIState() OCIState {
-	return OCIState{
-		Version:     "1.1.0",
-		ID:          c.ID,
-		Status:      c.Status,
-		PID:         c.PID,
-		Bundle:      c.Bundle,
-		Annotations: c.Annotations,
-	}
+	return OCIState{Version: "1.1.0", ID: c.ID, Status: c.Status, PID: c.PID, Bundle: c.Bundle, Annotations: c.Annotations}
 }
 
-type PodStore struct {
-	Root string
-}
+type PodStore struct{ Root string }
 
-func (s PodStore) podPath(id string) string       { return filepath.Join(s.Root, "pods", id+".json") }
-func (s PodStore) containerPath(id string) string { return filepath.Join(s.Root, "containers", id+".json") }
-
-func (s PodStore) SavePod(p PodRecord) error {
-	if !validContainerID.MatchString(p.ID) {
-		return errors.New("invalid pod ID")
-	}
-	return storage.WriteJSON(s.podPath(p.ID), p, 0700, 0600)
-}
-
-func (s PodStore) LoadPod(id string) (PodRecord, error) {
-	var p PodRecord
+func recordPath(root, dir, id string) (string, error) {
 	if !validContainerID.MatchString(id) {
-		return p, errors.New("invalid pod ID")
+		return "", fmt.Errorf("invalid %s ID", strings.TrimSuffix(dir, "s"))
 	}
-	err := storage.ReadJSON(s.podPath(id), &p)
-	return p, err
+	return filepath.Join(root, dir, id+".json"), nil
 }
 
-func (s PodStore) DeletePod(id string) error {
-	if !validContainerID.MatchString(id) {
-		return errors.New("invalid pod ID")
+func saveRecord[T any](root, dir, id string, v T) error {
+	p, err := recordPath(root, dir, id)
+	if err != nil {
+		return err
 	}
-	err := os.Remove(s.podPath(id))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
+	return storage.WriteJSON(p, v, 0700, 0600)
 }
 
-func (s PodStore) SaveContainer(c ContainerRecord) error {
-	if !validContainerID.MatchString(c.ID) {
-		return errors.New("invalid container ID")
+func loadRecord[T any](root, dir, id string) (T, error) {
+	var v T
+	p, err := recordPath(root, dir, id)
+	if err != nil {
+		return v, err
 	}
-	return storage.WriteJSON(s.containerPath(c.ID), c, 0700, 0600)
+	return v, storage.ReadJSON(p, &v)
 }
 
-func (s PodStore) LoadContainer(id string) (ContainerRecord, error) {
-	var c ContainerRecord
-	if !validContainerID.MatchString(id) {
-		return c, errors.New("invalid container ID")
+func deleteRecord(root, dir, id string) error {
+	p, err := recordPath(root, dir, id)
+	if err != nil {
+		return err
 	}
-	err := storage.ReadJSON(s.containerPath(id), &c)
-	return c, err
+	if err := os.Remove(p); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
-func (s PodStore) DeleteContainer(id string) error {
-	if !validContainerID.MatchString(id) {
-		return errors.New("invalid container ID")
-	}
-	err := os.Remove(s.containerPath(id))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
-}
+func (s PodStore) SavePod(p PodRecord) error                    { return saveRecord(s.Root, "pods", p.ID, p) }
+func (s PodStore) LoadPod(id string) (PodRecord, error)         { return loadRecord[PodRecord](s.Root, "pods", id) }
+func (s PodStore) DeletePod(id string) error                    { return deleteRecord(s.Root, "pods", id) }
+func (s PodStore) SaveContainer(c ContainerRecord) error        { return saveRecord(s.Root, "containers", c.ID, c) }
+func (s PodStore) LoadContainer(id string) (ContainerRecord, error) { return loadRecord[ContainerRecord](s.Root, "containers", id) }
+func (s PodStore) DeleteContainer(id string) error              { return deleteRecord(s.Root, "containers", id) }
 
 func (s PodStore) ListContainers() ([]ContainerRecord, error) {
 	entries, err := os.ReadDir(filepath.Join(s.Root, "containers"))
@@ -222,12 +187,11 @@ func (s PodStore) ListContainers() ([]ContainerRecord, error) {
 	}
 	out := make([]ContainerRecord, 0, len(entries))
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		var c ContainerRecord
-		if err := storage.ReadJSON(filepath.Join(s.Root, "containers", e.Name()), &c); err == nil {
-			out = append(out, c)
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+			var c ContainerRecord
+			if storage.ReadJSON(filepath.Join(s.Root, "containers", e.Name()), &c) == nil {
+				out = append(out, c)
+			}
 		}
 	}
 	return out, nil

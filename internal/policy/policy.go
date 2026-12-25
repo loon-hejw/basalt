@@ -2,12 +2,14 @@
 package policy
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"net/netip"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -15,6 +17,8 @@ import (
 
 	"golang.org/x/net/idna"
 )
+
+const GuestCA = "/run/basalt-trust/ca.pem"
 
 type HTTPRule struct {
 	Host          string   `json:"host" yaml:"host"`
@@ -24,26 +28,31 @@ type HTTPRule struct {
 }
 
 type Policy struct {
-	Version           int        `json:"version" yaml:"version"`
-	Network           string     `json:"network,omitempty" yaml:"network,omitempty"`
-	AllowDomains      []string   `json:"allow_domains" yaml:"allow_domains"`
-	HTTPRules         []HTTPRule `json:"http_rules,omitempty" yaml:"http_rules,omitempty"`
-	AllowPreviewPorts []int      `json:"allow_preview_ports,omitempty" yaml:"allow_preview_ports,omitempty"`
-	DenyRead          []string `json:"deny_read,omitempty" yaml:"deny_read,omitempty"`
-	CPUs              float64  `json:"cpus,omitempty" yaml:"cpus,omitempty"`
-	MemoryMiB         int      `json:"memory_mib,omitempty" yaml:"memory_mib,omitempty"`
-	PidsMax           int      `json:"pids_max,omitempty" yaml:"pids_max,omitempty"`
-	DiskGiB           int      `json:"disk_gib,omitempty" yaml:"disk_gib,omitempty"`
-	TimeoutSeconds    int      `json:"timeout_seconds,omitempty" yaml:"timeout_seconds,omitempty"`
-	MaxOutputBytes    int      `json:"max_output_bytes,omitempty" yaml:"max_output_bytes,omitempty"`
-	Secrets           []string `json:"secrets,omitempty" yaml:"secrets,omitempty"`
-	AllowLandlock     bool     `json:"allow_landlock,omitempty" yaml:"allow_landlock,omitempty"`
+	Version            int        `json:"version" yaml:"version"`
+	Network            string     `json:"network,omitempty" yaml:"network,omitempty"`
+	AllowDomains       []string   `json:"allow_domains" yaml:"allow_domains"`
+	HTTPRules          []HTTPRule `json:"http_rules,omitempty" yaml:"http_rules,omitempty"`
+	AllowPreviewPorts  []int      `json:"allow_preview_ports,omitempty" yaml:"allow_preview_ports,omitempty"`
+	DenyRead           []string   `json:"deny_read,omitempty" yaml:"deny_read,omitempty"`
+	CPUs               float64    `json:"cpus,omitempty" yaml:"cpus,omitempty"`
+	MemoryMiB          int        `json:"memory_mib,omitempty" yaml:"memory_mib,omitempty"`
+	PidsMax            int        `json:"pids_max,omitempty" yaml:"pids_max,omitempty"`
+	DiskGiB            int        `json:"disk_gib,omitempty" yaml:"disk_gib,omitempty"`
+	TimeoutSeconds     int        `json:"timeout_seconds,omitempty" yaml:"timeout_seconds,omitempty"`
+	MaxOutputBytes     int        `json:"max_output_bytes,omitempty" yaml:"max_output_bytes,omitempty"`
+	Secrets            []string   `json:"secrets,omitempty" yaml:"secrets,omitempty"`
+	EgressProxyProfile string     `json:"egress_proxy_profile,omitempty" yaml:"egress_proxy_profile,omitempty"`
+	AllowLandlock      bool       `json:"allow_landlock,omitempty" yaml:"allow_landlock,omitempty"`
 }
 
-var envName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
-var label = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-
-var alphabeticTLD = regexp.MustCompile(`^[a-z]{2,63}$`)
+var (
+	envName             = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+	proxyProfileName    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	label               = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	alphabeticTLD       = regexp.MustCompile(`^[a-z]{2,63}$`)
+	allowedHTTPMethods  = []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+	allowedCapabilities = []string{"CAP_KILL", "CAP_NET_ADMIN", "CAP_NET_BIND_SERVICE", "CAP_NET_RAW", "CAP_SETGID", "CAP_SETUID"}
+)
 
 func Domain(name string) (string, error) {
 	name = strings.ToLower(strings.TrimSuffix(name, "."))
@@ -53,7 +62,7 @@ func Domain(name string) (string, error) {
 	if _, err := netip.ParseAddr(name); err == nil {
 		return "", errors.New("expected DNS name, got IP address")
 	}
-	for _, s := range strings.Split(name, ".") {
+	for s := range strings.SplitSeq(name, ".") {
 		if !label.MatchString(s) {
 			return "", fmt.Errorf("invalid DNS name %q", name)
 		}
@@ -112,16 +121,15 @@ func (p *Policy) Normalize() error {
 			return fmt.Errorf("invalid secret reference %q", v)
 		}
 	}
-	if p.Network == "" && (p.AllowDomains != nil || len(p.Secrets) > 0 || len(p.HTTPRules) > 0) {
+	if p.EgressProxyProfile != "" && !proxyProfileName.MatchString(p.EgressProxyProfile) {
+		return fmt.Errorf("invalid egress_proxy_profile %q", p.EgressProxyProfile)
+	}
+	if p.Network == "" && (p.AllowDomains != nil || len(p.Secrets) > 0 || len(p.HTTPRules) > 0 || p.EgressProxyProfile != "") {
 		p.Network = "egress"
 	}
-	if len(p.Secrets) > 0 && (p.Network != "egress" || len(p.AllowDomains) == 0) {
-		return errors.New("secret references require egress with explicit allow_domains")
+	if (p.EgressProxyProfile != "" || len(p.Secrets) > 0 || len(p.HTTPRules) > 0) && (p.Network != "egress" || len(p.AllowDomains) == 0) {
+		return errors.New("egress_proxy_profile, secret references and http_rules require egress with explicit allow_domains")
 	}
-	if len(p.HTTPRules) > 0 && (p.Network != "egress" || len(p.AllowDomains) == 0) {
-		return errors.New("http_rules require egress with explicit allow_domains")
-	}
-	allowedMethods := []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 	for i := range p.HTTPRules {
 		rule := &p.HTTPRules[i]
 		host, err := Domain(rule.Host)
@@ -133,8 +141,7 @@ func (p *Policy) Normalize() error {
 			return fmt.Errorf("http_rules[%d]: host %q must be in allow_domains", i, host)
 		}
 		for j, m := range rule.Methods {
-			m = strings.ToUpper(strings.TrimSpace(m))
-			if !slices.Contains(allowedMethods, m) {
+			if m = strings.ToUpper(strings.TrimSpace(m)); !slices.Contains(allowedHTTPMethods, m) {
 				return fmt.Errorf("http_rules[%d]: unsupported HTTP method %q", i, m)
 			}
 			rule.Methods[j] = m
@@ -157,16 +164,14 @@ func (p *Policy) Normalize() error {
 	return nil
 }
 
-// ValidateMasks checks the Linux path-mask contract before admitting or resuming a sandbox.
 func (p *Policy) ValidateMasks(writableRoot bool, workspaceAt string, caches []string) error {
 	if p == nil {
 		return nil
 	}
-	roots := []string{"/workspace", "/home/sandbox", "/tmp", "/dev/shm"}
+	roots := append([]string{"/workspace", "/home/sandbox", "/tmp", "/dev/shm"}, caches...)
 	if workspaceAt != "" && workspaceAt != "/" {
 		roots = append(roots, workspaceAt)
 	}
-	roots = append(roots, caches...)
 	if writableRoot {
 		roots = append(roots, "/")
 	}
@@ -194,10 +199,15 @@ func (p *Policy) Clone() *Policy {
 		return nil
 	}
 	out := *p
-	out.AllowDomains = slices.Clone(p.AllowDomains)
-	out.AllowPreviewPorts = slices.Clone(p.AllowPreviewPorts)
-	out.Secrets = slices.Clone(p.Secrets)
-	out.DenyRead = slices.Clone(p.DenyRead)
+	out.AllowDomains, out.AllowPreviewPorts = slices.Clone(p.AllowDomains), slices.Clone(p.AllowPreviewPorts)
+	out.Secrets, out.DenyRead = slices.Clone(p.Secrets), slices.Clone(p.DenyRead)
+	if len(p.HTTPRules) > 0 {
+		out.HTTPRules = make([]HTTPRule, len(p.HTTPRules))
+		for i, r := range p.HTTPRules {
+			r.Methods, r.PathPrefixes, r.RedactHeaders = slices.Clone(r.Methods), slices.Clone(r.PathPrefixes), slices.Clone(r.RedactHeaders)
+			out.HTTPRules[i] = r
+		}
+	}
 	return &out
 }
 
@@ -222,9 +232,7 @@ func (p *Policy) PermitsRead(name string) bool {
 	return true
 }
 
-// Port 3128 serves the credential-aware egress proxy inside a workload.
 func ValidPreviewPort(port int) bool { return port > 0 && port <= 65535 && port != 3128 }
-
 func (p *Policy) PermitsPreview(port int) bool {
 	return p != nil && ValidPreviewPort(port) && slices.Contains(p.AllowPreviewPorts, port)
 }
@@ -234,8 +242,7 @@ func (p *Policy) CheckEnv(env []string) error {
 		return nil
 	}
 	for _, v := range env {
-		key, _, _ := strings.Cut(v, "=")
-		if slices.Contains(p.Secrets, key) {
+		if key, _, _ := strings.Cut(v, "="); slices.Contains(p.Secrets, key) {
 			return fmt.Errorf("environment variable %s is reserved for a credential reference", key)
 		}
 	}
@@ -269,7 +276,6 @@ func capValue[T int | float64](a, b T) T {
 	return min(a, b)
 }
 
-// Restrict adds mandatory operator limits. Credentials are only granted by the host catalog.
 func Restrict(request, ceiling *Policy) (*Policy, error) {
 	request = request.Clone()
 	if ceiling == nil {
@@ -280,23 +286,17 @@ func Restrict(request, ceiling *Policy) (*Policy, error) {
 		return nil, err
 	}
 	if request == nil {
-		copy := *ceiling
-		copy.Secrets = nil
-		copy.AllowPreviewPorts = nil
-		copy.AllowLandlock = false
-		return &copy, copy.Normalize()
+		cp := *ceiling
+		cp.Secrets, cp.AllowPreviewPorts, cp.AllowLandlock = nil, nil, false
+		return &cp, cp.Normalize()
 	}
 	p := *request
 	if err := p.Normalize(); err != nil {
 		return nil, err
 	}
-	p.CPUs = capValue(p.CPUs, ceiling.CPUs)
-	p.MemoryMiB = capValue(p.MemoryMiB, ceiling.MemoryMiB)
-	p.PidsMax = capValue(p.PidsMax, ceiling.PidsMax)
+	p.CPUs, p.MemoryMiB, p.PidsMax = capValue(p.CPUs, ceiling.CPUs), capValue(p.MemoryMiB, ceiling.MemoryMiB), capValue(p.PidsMax, ceiling.PidsMax)
+	p.DiskGiB, p.TimeoutSeconds, p.MaxOutputBytes = capValue(p.DiskGiB, ceiling.DiskGiB), capValue(p.TimeoutSeconds, ceiling.TimeoutSeconds), capValue(p.MaxOutputBytes, ceiling.MaxOutputBytes)
 	p.AllowPreviewPorts = slices.DeleteFunc(p.AllowPreviewPorts, func(port int) bool { return !ceiling.PermitsPreview(port) })
-	p.DiskGiB = capValue(p.DiskGiB, ceiling.DiskGiB)
-	p.TimeoutSeconds = capValue(p.TimeoutSeconds, ceiling.TimeoutSeconds)
-	p.MaxOutputBytes = capValue(p.MaxOutputBytes, ceiling.MaxOutputBytes)
 	p.DenyRead = append(slices.Clone(p.DenyRead), ceiling.DenyRead...)
 	p.AllowLandlock = p.AllowLandlock && ceiling.AllowLandlock
 	if ceiling.Network == "none" || p.Network == "" {
@@ -314,5 +314,69 @@ func Restrict(request, ceiling *Policy) (*Policy, error) {
 			return nil, fmt.Errorf("credential %q is outside operator policy", s)
 		}
 	}
+	if ceiling.EgressProxyProfile != "" {
+		if p.EgressProxyProfile == "" {
+			p.EgressProxyProfile = ceiling.EgressProxyProfile
+		} else if p.EgressProxyProfile != ceiling.EgressProxyProfile {
+			return nil, fmt.Errorf("egress_proxy_profile %q is outside operator policy", p.EgressProxyProfile)
+		}
+	}
 	return &p, p.Normalize()
+}
+
+func NormalizeCapabilities(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var out []string
+	for _, entry := range raw {
+		if strings.TrimSpace(entry) == "" {
+			return nil, errors.New("invalid empty Linux capability")
+		}
+		for part := range strings.SplitSeq(entry, ",") {
+			token := strings.ToUpper(strings.TrimSpace(part))
+			if token == "" {
+				return nil, errors.New("invalid empty Linux capability")
+			}
+			if !strings.HasPrefix(token, "CAP_") {
+				token = "CAP_" + token
+			}
+			if !slices.Contains(allowedCapabilities, token) {
+				return nil, fmt.Errorf("unsupported Linux capability %q (allowed: %s)", token, strings.Join(allowedCapabilities, ", "))
+			}
+			out = append(out, token)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
+}
+
+func WriteTrustBundle(dest string, certificate []byte) error {
+	data, err := TrustBundle(certificate)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dest, data, 0444)
+}
+
+func TrustBundle(certificate []byte) ([]byte, error) {
+	for _, name := range []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt"} {
+		if system, err := os.ReadFile(name); err == nil && len(system) > 0 {
+			return append(append(bytes.TrimSpace(system), '\n'), certificate...), nil
+		}
+	}
+	return nil, fmt.Errorf("cannot locate the system CA bundle")
+}
+
+func (p *Policy) TrustEnv(env []string, caFile string) []string {
+	if p == nil || len(p.Secrets) == 0 {
+		return env
+	}
+	for _, key := range []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "REQUESTS_CA_BUNDLE", "PIP_CERT", "NODE_EXTRA_CA_CERTS", "npm_config_cafile"} {
+		env = append(env, key+"="+caFile)
+	}
+	for _, name := range p.Secrets {
+		env = append(env, name+"=BASALT_SECRET_"+name)
+	}
+	return env
 }

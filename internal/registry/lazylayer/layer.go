@@ -11,17 +11,30 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/containerd/stargz-snapshotter/estargz"
+	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/hejw/basalt/internal/image"
+	"github.com/hejw/basalt/internal/registry"
 	"github.com/opencontainers/go-digest"
 	"golang.org/x/sync/singleflight"
 )
 
+var tocEntryKinds = map[string]byte{
+	"dir": tar.TypeDir, "reg": tar.TypeReg, "symlink": tar.TypeSymlink,
+	"hardlink": tar.TypeLink, "char": tar.TypeChar, "block": tar.TypeBlock, "fifo": tar.TypeFifo,
+}
+
 type Counts struct{ Requests, Bytes atomic.Int64 }
+
 type rangeReader struct {
 	mu     sync.RWMutex
 	ctx    context.Context
@@ -54,7 +67,7 @@ func (r *rangeReader) ReadAt(p []byte, off int64) (int, error) {
 		return 0, io.EOF
 	}
 	want := min(int64(len(p)), r.size-off)
-	req, err := http.NewRequestWithContext(r.currentCtx(), "GET", r.url, nil)
+	req, err := http.NewRequestWithContext(r.currentCtx(), http.MethodGet, r.url, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -94,8 +107,6 @@ func (l *Layer) Close() error {
 	return nil
 }
 
-// An absent TOC annotation selects the normal full-pull provider at the caller.
-// A present, invalid annotation or an unverified chunk is an error.
 func Open(ctx context.Context, hc *http.Client, url string, size int64, toc, cache string) (*Layer, error) {
 	d, err := digest.Parse(toc)
 	if err != nil || d.Algorithm() != digest.SHA256 || size < 1 {
@@ -111,17 +122,14 @@ func Open(ctx context.Context, hc *http.Client, url string, size int64, toc, cac
 		return nil, err
 	}
 	src := &rangeReader{ctx: ctx, client: hc, url: url, size: size, counts: &l.Counts}
-	l.reader, err = estargz.Open(io.NewSectionReader(src, 0, size))
-	if err != nil {
+	if l.reader, err = estargz.Open(io.NewSectionReader(src, 0, size)); err != nil {
 		cancel()
 		return nil, err
 	}
-	l.verifier, err = l.reader.VerifyTOC(d)
-	if err != nil {
+	if l.verifier, err = l.reader.VerifyTOC(d); err != nil {
 		cancel()
 		return nil, err
 	}
-	// Detach subsequent lazy chunk reads from Open's potentially short-lived context.
 	src.setCtx(layerCtx)
 	return l, nil
 }
@@ -144,7 +152,7 @@ func (l *Layer) Entries() (map[string]image.Member, error) {
 			if name == estargz.TOCTarName || name == estargz.PrefetchLandmark || name == estargz.NoPrefetchLandmark {
 				return true
 			}
-			kind, ok := map[string]byte{"dir": tar.TypeDir, "reg": tar.TypeReg, "symlink": tar.TypeSymlink, "hardlink": tar.TypeLink, "char": tar.TypeChar, "block": tar.TypeBlock, "fifo": tar.TypeFifo}[e.Type]
+			kind, ok := tocEntryKinds[e.Type]
 			if !ok {
 				err = fmt.Errorf("unknown eStargz member %q", e.Type)
 				return false
@@ -177,7 +185,48 @@ func (l *Layer) Open(name string) (image.LayerFile, error) {
 	}
 	return &verifiedFile{l, name, r}, nil
 }
+
 func (f *verifiedFile) Close() error { return nil }
+
+func (f *verifiedFile) fetchChunk(entry *estargz.TOCEntry, key, cached string) error {
+	_, err, _ := f.layer.fetch.Do(key, func() (any, error) {
+		v, err := f.layer.verifier.Verifier(entry)
+		if err != nil {
+			return nil, err
+		}
+		if existing, e := os.Open(cached); e == nil {
+			defer existing.Close()
+			if n, err := io.Copy(v, io.LimitReader(existing, entry.ChunkSize+1)); err != nil {
+				return nil, err
+			} else if n != entry.ChunkSize || !v.Verified() {
+				return nil, errors.New("cached eStargz chunk SHA-256 mismatch")
+			}
+			f.layer.verified.Store(key, true)
+			return nil, nil
+		} else if !errors.Is(e, os.ErrNotExist) {
+			return nil, e
+		}
+		tmp, err := os.CreateTemp(f.layer.cache, ".chunk-")
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(tmp.Name())
+		n, err := io.CopyN(io.MultiWriter(tmp, v), io.NewSectionReader(f.reader, entry.ChunkOffset, entry.ChunkSize), entry.ChunkSize)
+		if err = errors.Join(err, tmp.Close()); err != nil {
+			return nil, err
+		}
+		if n != entry.ChunkSize || !v.Verified() {
+			return nil, errors.New("eStargz chunk SHA-256 mismatch")
+		}
+		if err := os.Rename(tmp.Name(), cached); err != nil {
+			return nil, err
+		}
+		f.layer.verified.Store(key, true)
+		return nil, nil
+	})
+	return err
+}
+
 func (f *verifiedFile) ReadAt(dst []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, errors.New("negative file offset")
@@ -202,50 +251,12 @@ func (f *verifiedFile) ReadAt(dst []byte, off int64) (int, error) {
 			}
 		}
 		if chunk == nil {
-			_, err, _ := f.layer.fetch.Do(key, func() (any, error) {
-				v, err := f.layer.verifier.Verifier(entry)
-				if err != nil {
-					return nil, err
-				}
-				if existing, e := os.Open(cached); e == nil {
-					defer existing.Close()
-					n, err := io.Copy(v, io.LimitReader(existing, entry.ChunkSize+1))
-					if err != nil {
-						return nil, err
-					}
-					if n != entry.ChunkSize || !v.Verified() {
-						return nil, errors.New("cached eStargz chunk SHA-256 mismatch")
-					}
-					f.layer.verified.Store(key, true)
-					return nil, nil
-				} else if !errors.Is(e, os.ErrNotExist) {
-					return nil, e
-				}
-				tmp, err := os.CreateTemp(f.layer.cache, ".chunk-")
-				if err != nil {
-					return nil, err
-				}
-				defer os.Remove(tmp.Name())
-				n, err := io.CopyN(io.MultiWriter(tmp, v), io.NewSectionReader(f.reader, entry.ChunkOffset, entry.ChunkSize), entry.ChunkSize)
-				if err = errors.Join(err, tmp.Close()); err != nil {
-					return nil, err
-				}
-				if n != entry.ChunkSize || !v.Verified() {
-					return nil, errors.New("eStargz chunk SHA-256 mismatch")
-				}
-				if err := os.Rename(tmp.Name(), cached); err != nil {
-					return nil, err
-				}
-				f.layer.verified.Store(key, true)
-				return nil, nil
-			})
-			if err != nil {
+			if err := f.fetchChunk(entry, key, cached); err != nil {
 				return total, err
 			}
-			var openErr error
-			chunk, openErr = os.Open(cached)
-			if openErr != nil {
-				return total, openErr
+			var err error
+			if chunk, err = os.Open(cached); err != nil {
+				return total, err
 			}
 		}
 		in := off - entry.ChunkOffset
@@ -255,12 +266,67 @@ func (f *verifiedFile) ReadAt(dst []byte, off int64) (int, error) {
 		}
 		n, err := chunk.ReadAt(dst[:min(int64(len(dst)), entry.ChunkSize-in)], in)
 		chunk.Close()
-		total += n
-		off += int64(n)
-		dst = dst[n:]
+		total, off, dst = total+n, off+int64(n), dst[n:]
 		if err != nil {
 			return total, err
 		}
 	}
 	return total, nil
+}
+
+// Resolve selects verified ranges for annotated layers; unannotated layers fall back to content-addressed local storage.
+func Resolve(ctx context.Context, ref name.Reference, auth authn.Authenticator, base http.RoundTripper, cache string, lazy bool) ([]image.LayerProvider, *v1.ConfigFile, int, error) {
+	if base == nil {
+		base = remote.DefaultTransport
+	}
+	img, err := remote.Image(ref, remote.WithContext(ctx), remote.WithAuth(auth), remote.WithTransport(base), remote.WithPlatform(v1.Platform{OS: "linux", Architecture: runtime.GOARCH}))
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	manifest, err := img.Manifest()
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	cfg, err := img.ConfigFile()
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if len(manifest.Layers) != len(cfg.RootFS.DiffIDs) {
+		return nil, nil, 0, errors.New("manifest/config layer count differs")
+	}
+	repo := ref.Context()
+	rt, err := transport.NewWithContext(ctx, repo.Registry, auth, base, []string{repo.Scope(transport.PullScope)})
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	hc, store := &http.Client{Transport: rt}, image.NewStore(cache)
+	lock, err := store.LockLayers(true)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer lock.Close()
+	providers, ranged := make([]image.LayerProvider, 0, len(manifest.Layers)), 0
+	for i, d := range manifest.Layers {
+		if toc := d.Annotations["containerd.io/snapshot/stargz/toc.digest"]; lazy && toc != "" {
+			u := fmt.Sprintf("%s://%s/v2/%s/blobs/%s", repo.Scheme(), repo.RegistryStr(), repo.RepositoryStr(), d.Digest)
+			p, err := Open(ctx, hc, u, d.Size, toc, filepath.Join(cache, "chunks"))
+			if err != nil {
+				return nil, nil, 0, err
+			}
+			providers, ranged = append(providers, p), ranged+1
+			continue
+		}
+		diff := cfg.RootFS.DiffIDs[i].String()
+		if !store.HasMetadata(diff) {
+			l, err := img.LayerByDigest(d.Digest)
+			if err != nil {
+				return nil, nil, 0, err
+			}
+			if err := registry.IndexUncompressedLayer(store, l, diff); err != nil {
+				return nil, nil, 0, err
+			}
+		}
+		providers = append(providers, store.Layer(diff))
+	}
+	return providers, cfg, ranged, nil
 }

@@ -12,193 +12,129 @@ import (
 	"testing"
 )
 
-// writeTestTar builds a small uncompressed tar at path with a dir, a file, and
-// a symlink, mimicking a minimal rootfs.
-func writeTestTar(t *testing.T, path string) {
+func must(t *testing.T, err error) {
 	t.Helper()
-	f, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+}
 
-	tw := tar.NewWriter(f)
-	defer tw.Close()
+type tarEntry struct {
+	name, value string
+	kind        byte
+	mode        int64
+	uid, gid    int
+}
 
-	// directory: bin/
-	if err := tw.WriteHeader(&tar.Header{Name: "bin/", Typeflag: tar.TypeDir, Mode: 0755}); err != nil {
-		t.Fatal(err)
+func buildTar(t *testing.T, entries ...tarEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, e := range entries {
+		mode := e.mode
+		if mode == 0 && e.kind != tar.TypeReg {
+			mode = 0755
+		}
+		h := tar.Header{Name: e.name, Typeflag: e.kind, Mode: mode, Uid: e.uid, Gid: e.gid}
+		switch e.kind {
+		case tar.TypeReg, 0:
+			h.Size = int64(len(e.value))
+		case tar.TypeSymlink, tar.TypeLink:
+			h.Linkname = e.value
+		}
+		must(t, tw.WriteHeader(&h))
+		if h.Size > 0 {
+			_, err := tw.Write([]byte(e.value))
+			must(t, err)
+		}
 	}
-	// file: bin/hello
-	content := []byte("hi\n")
-	if err := tw.WriteHeader(&tar.Header{Name: "bin/hello", Typeflag: tar.TypeReg, Mode: 0644, Size: int64(len(content))}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tw.Write(content); err != nil {
-		t.Fatal(err)
-	}
-	// symlink: bin/link -> hello
-	if err := tw.WriteHeader(&tar.Header{Name: "bin/link", Typeflag: tar.TypeSymlink, Linkname: "hello", Mode: 0777}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, tw.Close())
+	return buf.Bytes()
+}
+
+func writeTarFile(t *testing.T, path string, entries ...tarEntry) {
+	t.Helper()
+	must(t, os.WriteFile(path, buildTar(t, entries...), 0600))
+}
+
+func storeTestLayer(t *testing.T, s *Store, entries ...tarEntry) string {
+	t.Helper()
+	id, err := s.StoreLayer(bytes.NewReader(buildTar(t, entries...)))
+	must(t, err)
+	return id
+}
+
+var sampleRootfs = []tarEntry{
+	{"bin/", "", tar.TypeDir, 0755, 0, 0},
+	{"bin/hello", "hi\n", tar.TypeReg, 0644, 0, 0},
+	{"bin/link", "hello", tar.TypeSymlink, 0777, 0, 0},
 }
 
 func TestImport(t *testing.T) {
 	tmp := t.TempDir()
 	tarPath := filepath.Join(tmp, "rootfs.tar")
-	writeTestTar(t, tarPath)
-
+	writeTarFile(t, tarPath, sampleRootfs...)
 	s := NewStore(filepath.Join(tmp, "store"))
-	if err := s.Import(tarPath, "test", "v1"); err != nil {
-		t.Fatalf("Import failed: %v", err)
-	}
+	must(t, s.Import(tarPath, "test", "v1"))
 
 	m, err := s.ReadImageManifest("test", "v1")
-	if err != nil {
-		t.Fatalf("read manifest: %v", err)
-	}
-	if len(m.Layers) != 1 {
-		t.Fatalf("expected 1 layer, got %d", len(m.Layers))
+	must(t, err)
+	if len(m.Layers) != 1 || m.Name != "test" || m.Tag != "v1" || m.PulledAt.IsZero() {
+		t.Fatalf("manifest = %+v", m)
 	}
 	layerDir := s.LayerPath(m.Layers[0])
-
-	got, err := os.ReadFile(filepath.Join(layerDir, "bin", "hello"))
-	if err != nil {
-		t.Fatalf("read extracted file: %v", err)
+	if got, err := os.ReadFile(filepath.Join(layerDir, "bin", "hello")); err != nil || string(got) != "hi\n" {
+		t.Errorf("extracted content = %q (%v)", got, err)
 	}
-	if string(got) != "hi\n" {
-		t.Errorf("extracted content = %q, want %q", got, "hi\n")
-	}
-	link := filepath.Join(layerDir, "bin", "link")
-	if target, err := os.Readlink(link); err != nil || target != "hello" {
-		t.Errorf("symlink target = %q (err %v), want %q", target, err, "hello")
-	}
-	if m.Name != "test" || m.Tag != "v1" || m.PulledAt.IsZero() {
-		t.Errorf("manifest = %+v", m)
+	if target, err := os.Readlink(filepath.Join(layerDir, "bin", "link")); err != nil || target != "hello" {
+		t.Errorf("symlink target = %q (%v)", target, err)
 	}
 }
 
-func TestImportRejectsPathTraversal(t *testing.T) {
-	tmp := t.TempDir()
-	tarPath := filepath.Join(tmp, "evil.tar")
-	f, err := os.Create(tarPath)
-	if err != nil {
-		t.Fatal(err)
+func TestImportRejectsTraversal(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "outside")
+	must(t, os.MkdirAll(outside, 0755))
+	cases := []struct {
+		name      string
+		entries   []tarEntry
+		checkPath string
+	}{
+		{"path-traversal", []tarEntry{{"../escape", "", tar.TypeReg, 0644, 0, 0}}, ""},
+		{"symlink-root", []tarEntry{{"evil", "/", tar.TypeSymlink, 0777, 0, 0}, {"evil/x", "", tar.TypeReg, 0644, 0, 0}}, "/x"},
+		{"symlink-writable", []tarEntry{{"evil", outside, tar.TypeSymlink, 0777, 0, 0}, {"evil/x", "", tar.TypeReg, 0644, 0, 0}}, filepath.Join(outside, "x")},
 	}
-	tw := tar.NewWriter(f)
-	// Malicious entry trying to escape the layer dir.
-	_ = tw.WriteHeader(&tar.Header{Name: "../escape", Typeflag: tar.TypeReg, Mode: 0644, Size: 0})
-	tw.Close()
-	f.Close()
-
-	s := NewStore(filepath.Join(tmp, "store"))
-	if err := s.Import(tarPath, "evil", "v1"); err == nil {
-		t.Error("expected Import to reject path traversal, got nil error")
-	}
-}
-
-func TestImportRejectsSymlinkTraversal(t *testing.T) {
-	tmp := t.TempDir()
-	tarPath := filepath.Join(tmp, "evil.tar")
-	f, err := os.Create(tarPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tw := tar.NewWriter(f)
-	// 1) a symlink "evil" -> "/" (lexically legal: target is not validated)
-	if err := tw.WriteHeader(&tar.Header{Name: "evil", Typeflag: tar.TypeSymlink, Linkname: "/", Mode: 0777}); err != nil {
-		t.Fatal(err)
-	}
-	// 2) a regular file "evil/x" — would write through the symlink to /x
-	if err := tw.WriteHeader(&tar.Header{Name: "evil/x", Typeflag: tar.TypeReg, Mode: 0644, Size: 0}); err != nil {
-		t.Fatal(err)
-	}
-	tw.Close()
-	f.Close()
-
-	s := NewStore(filepath.Join(tmp, "store"))
-	if err := s.Import(tarPath, "evil", "v1"); err == nil {
-		t.Error("expected Import to reject symlink traversal, got nil error")
-	}
-	if _, err := os.Lstat("/x"); err == nil {
-		t.Fatal("symlink traversal escaped: /x was created")
-	}
-}
-
-// TestImportRejectsSymlinkTraversalWritableTarget targets a writable directory
-// outside dest. Unlike the "/"-targeted case (which the OS blocks via file
-// permissions when not root), this proves the guard itself stops the escape:
-// without ensureNoSymlinkInParents the file would be written into outside/x.
-func TestImportRejectsSymlinkTraversalWritableTarget(t *testing.T) {
-	tmp := t.TempDir()
-	outside := filepath.Join(tmp, "outside")
-	if err := os.MkdirAll(outside, 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	tarPath := filepath.Join(tmp, "evil.tar")
-	f, err := os.Create(tarPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tw := tar.NewWriter(f)
-	// symlink "evil" -> the writable outside dir (linkname not validated).
-	if err := tw.WriteHeader(&tar.Header{Name: "evil", Typeflag: tar.TypeSymlink, Linkname: outside, Mode: 0777}); err != nil {
-		t.Fatal(err)
-	}
-	// regular file "evil/x" — would be written through the symlink to outside/x.
-	if err := tw.WriteHeader(&tar.Header{Name: "evil/x", Typeflag: tar.TypeReg, Mode: 0644, Size: 0}); err != nil {
-		t.Fatal(err)
-	}
-	tw.Close()
-	f.Close()
-
-	s := NewStore(filepath.Join(tmp, "store"))
-	if err := s.Import(tarPath, "evil", "v1"); err == nil {
-		t.Error("expected Import to reject symlink traversal, got nil error")
-	}
-	if _, err := os.Lstat(filepath.Join(outside, "x")); err == nil {
-		t.Fatal("symlink traversal escaped: outside/x was created")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			tarPath := filepath.Join(tmp, "evil.tar")
+			writeTarFile(t, tarPath, tc.entries...)
+			if NewStore(filepath.Join(tmp, "store")).Import(tarPath, "evil", "v1") == nil {
+				t.Fatal("expected Import to reject traversal")
+			}
+			if tc.checkPath != "" {
+				if _, err := os.Lstat(tc.checkPath); err == nil {
+					t.Fatalf("traversal escaped: %s created", tc.checkPath)
+				}
+			}
+		})
 	}
 }
 
 func TestExtractRequiresRegularDestination(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "original")
-	if err := os.WriteFile(file, []byte("original"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("original", filepath.Join(dir, "alias")); err != nil {
-		t.Fatal(err)
-	}
-	var data bytes.Buffer
-	archive := tar.NewWriter(&data)
-	if err := archive.WriteHeader(&tar.Header{Name: "alias", Mode: 0600, Size: 1}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := archive.Write([]byte("x")); err != nil {
-		t.Fatal(err)
-	}
-	if err := archive.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := ExtractTar(&data, dir); err == nil {
+	must(t, os.WriteFile(file, []byte("original"), 0600))
+	must(t, os.Symlink("original", filepath.Join(dir, "alias")))
+	if ExtractTar(bytes.NewReader(buildTar(t, tarEntry{"alias", "x", tar.TypeReg, 0600, 0, 0})), dir) == nil {
 		t.Fatal("accepted a symlink as regular output")
 	}
-	got, err := os.ReadFile(file)
-	if err != nil || string(got) != "original" {
+	if got, err := os.ReadFile(file); err != nil || string(got) != "original" {
 		t.Fatalf("original file %q: %v", got, err)
 	}
 }
 
-func TestLayerUncompressedByteLimit(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "rootfs.tar")
-	writeTestTar(t, path)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data = append(data, make([]byte, 512)...) // Padding after the tar end marker is part of the DiffID.
+func TestLayerLimits(t *testing.T) {
+	data := append(buildTar(t, sampleRootfs...), make([]byte, 512)...)
 	store := NewStore(t.TempDir())
 	t.Setenv("BASALT_IMAGE_LAYER_MAX_BYTES", strconv.Itoa(len(data)))
 	want := fmt.Sprintf("sha256:%x", sha256.Sum256(data))
@@ -212,70 +148,38 @@ func TestLayerUncompressedByteLimit(t *testing.T) {
 	if err := ExtractTar(bytes.NewReader(data), t.TempDir()); err == nil || !strings.Contains(err.Error(), "uncompressed bytes") {
 		t.Fatalf("partial header at byte limit: %v", err)
 	}
-}
 
-func TestLayerEntryLimits(t *testing.T) {
+	t.Setenv("BASALT_IMAGE_LAYER_MAX_BYTES", "")
 	t.Setenv("BASALT_IMAGE_LAYER_MAX_ENTRIES", "2")
 	for _, tc := range []struct {
 		name    string
-		headers []tar.Header
+		entries []tarEntry
 		wantErr string
 	}{
-		{"shared parent", []tar.Header{{Name: "dir/a"}, {Name: "dir/", Typeflag: tar.TypeDir}}, ""},
-		{"implicit directories", []tar.Header{{Name: "dir/sub/a"}}, "filesystem paths"},
-		{"duplicate members", []tar.Header{{Name: "a"}, {Name: "a"}, {Name: "a"}}, "tar entries"},
-		{"skipped members", []tar.Header{{Name: "unused/sub/fifo", Typeflag: tar.TypeFifo}, {Name: "a"}, {Name: "b"}}, "tar entries"},
+		{"shared parent", []tarEntry{{"dir/a", "", tar.TypeReg, 0700, 0, 0}, {"dir/", "", tar.TypeDir, 0700, 0, 0}}, ""},
+		{"implicit directories", []tarEntry{{"dir/sub/a", "", tar.TypeReg, 0700, 0, 0}}, "filesystem paths"},
+		{"duplicate members", []tarEntry{{"a", "", tar.TypeReg, 0700, 0, 0}, {"a", "", tar.TypeReg, 0700, 0, 0}, {"a", "", tar.TypeReg, 0700, 0, 0}}, "tar entries"},
+		{"skipped members", []tarEntry{{"unused/sub/fifo", "", tar.TypeFifo, 0700, 0, 0}, {"a", "", tar.TypeReg, 0700, 0, 0}, {"b", "", tar.TypeReg, 0700, 0, 0}}, "tar entries"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var data bytes.Buffer
-			tw := tar.NewWriter(&data)
-			for _, h := range tc.headers {
-				h.Mode = 0700
-				if err := tw.WriteHeader(&h); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := tw.Close(); err != nil {
-				t.Fatal(err)
-			}
-			err := ExtractTar(&data, t.TempDir())
+			err := ExtractTar(bytes.NewReader(buildTar(t, tc.entries...)), t.TempDir())
 			if tc.wantErr == "" {
-				if err != nil {
-					t.Fatal(err)
-				}
+				must(t, err)
 			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("want %s error, got %v", tc.wantErr, err)
 			}
 		})
 	}
-}
 
-func TestLayerLogicalFileBytes(t *testing.T) {
-	var data bytes.Buffer
-	tw := tar.NewWriter(&data)
-	for _, name := range []string{"first", "second"} {
-		if err := tw.WriteHeader(&tar.Header{Name: name, Size: 3, Mode: 0600}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tw.Write([]byte("abc")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
-	// Exercise the file-size budget independently of the tar headers and padding.
-	err := unpackLayerEntries(tar.NewReader(&data), dir, nil, 5, 2)
-	if err == nil || !strings.Contains(err.Error(), "logical file bytes") {
+	logicalTar := buildTar(t, tarEntry{"first", "abc", tar.TypeReg, 0600, 0, 0}, tarEntry{"second", "abc", tar.TypeReg, 0600, 0, 0})
+	if err := unpackLayerEntries(tar.NewReader(bytes.NewReader(logicalTar)), dir, nil, 5, 2); err == nil || !strings.Contains(err.Error(), "logical file bytes") {
 		t.Fatalf("cumulative size: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "second")); !os.IsNotExist(err) {
 		t.Fatalf("over-budget file was opened: %v", err)
 	}
-}
 
-func TestLayerLimitsRejectInvalidConfiguration(t *testing.T) {
 	for _, key := range []string{"BASALT_IMAGE_LAYER_MAX_BYTES", "BASALT_IMAGE_LAYER_MAX_ENTRIES"} {
 		for _, value := range []string{"0", "-1", "invalid"} {
 			t.Run(key+"/"+value, func(t *testing.T) {

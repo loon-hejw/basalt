@@ -1,0 +1,16 @@
+version: 1
+name: android-mobile
+image: redroid/redroid:13.0.0-latest
+driver: android
+working_dir: /workspace
+resources:
+  cpus: 2
+  memory_mib: 4096
+  disk_gib: 16
+preview_ports:
+  - 8000
+policy:
+  version: 1
+  network: egress
+  allow_domains:
+    - example.com

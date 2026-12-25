@@ -2,18 +2,23 @@
 package driver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/hejw/basalt/internal/cachemount"
 	"github.com/hejw/basalt/internal/core/id"
 	"github.com/hejw/basalt/internal/core/safefs"
+	"github.com/hejw/basalt/internal/core/taskstate"
 	"github.com/hejw/basalt/internal/network"
 	"github.com/hejw/basalt/internal/policy"
 	"github.com/hejw/basalt/internal/rpc"
@@ -32,28 +37,23 @@ const (
 type NetworkPolicy string
 
 const (
-	NetNone   NetworkPolicy = "none"
-	NetEgress NetworkPolicy = network.ModeEgress
-	NetBridge NetworkPolicy = "bridge"
-	NetHost   NetworkPolicy = network.ModeHost
-)
-
-const WarmPoolTenant = "@basalt-warm-pool"
-const (
-	Container = "container"
-	MicroVM   = "microvm"
-	Native    = "native"
+	NetNone        NetworkPolicy = "none"
+	NetEgress      NetworkPolicy = network.ModeEgress
+	NetBridge      NetworkPolicy = "bridge"
+	NetHost        NetworkPolicy = network.ModeHost
+	WarmPoolTenant               = "@basalt-warm-pool"
+	Container                    = "container"
+	MicroVM                      = "microvm"
+	Native                       = "native"
+	DesktopVM                    = "desktopvm"
+	Android                      = "android"
 )
 
 type Capabilities struct {
-	Modes               []Mode
-	Networks            []NetworkPolicy
-	SupportsOCIImages   bool
-	SupportsPortPublish bool
-	SupportsRootless    bool
-	SupportsColdMigrate bool
-	SupportsPrivileged  bool
-	KernelIsolation     bool
+	Modes                                                             []Mode
+	Networks                                                          []NetworkPolicy
+	SupportsOCIImages, SupportsPortPublish, SupportsRootless          bool
+	SupportsColdMigrate, SupportsPrivileged, KernelIsolation          bool
 }
 
 type ImageVolume struct {
@@ -90,6 +90,28 @@ func ValidateImageVolumes(vols []ImageVolume) error {
 	return nil
 }
 
+type BrowserProfileRef struct {
+	ID   string `json:"id" yaml:"id"`
+	Mode string `json:"mode,omitempty" yaml:"mode,omitempty"`
+}
+
+var browserProfileIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+
+func ValidateBrowserProfile(ref *BrowserProfileRef) error {
+	if ref == nil {
+		return nil
+	}
+	if !browserProfileIDRe.MatchString(ref.ID) {
+		return fmt.Errorf("invalid browser_profile id %q", ref.ID)
+	}
+	switch ref.Mode {
+	case "", "rw", "ro":
+		return nil
+	default:
+		return fmt.Errorf("invalid browser_profile mode %q (expected rw or ro)", ref.Mode)
+	}
+}
+
 type Spec struct {
 	HardDiskQuota       bool                  `json:"hard_disk_quota,omitempty"`
 	WritableRoot        bool                  `json:"writable_root,omitempty"`
@@ -98,6 +120,7 @@ type Spec struct {
 	CacheMounts         []cachemount.Mount    `json:"cache_mounts,omitempty"`
 	CacheProject        string                `json:"cache_project,omitempty"`
 	ImageVolumes        []ImageVolume         `json:"image_volumes,omitempty"`
+	BrowserProfile      *BrowserProfileRef    `json:"browser_profile,omitempty"`
 	CDIDevices          []string              `json:"cdi_devices,omitempty"`
 	Policy              *policy.Policy        `json:"policy,omitempty"`
 	PolicyDigest        string                `json:"policy_digest,omitempty"`
@@ -126,8 +149,6 @@ type Spec struct {
 	TimeoutSec          int                   `json:"timeout_seconds,omitempty"`
 }
 
-// RequiresDiskQuota keeps a cluster's legacy transfer reservation separate from
-// an explicitly enforced limit. Local --disk has no scheduler reservation.
 func (s Spec) RequiresDiskQuota() bool {
 	return s.HardDiskQuota || s.Policy != nil && s.Policy.DiskGiB > 0 || s.Tenant == "" && s.DiskGiB > 0
 }
@@ -145,15 +166,9 @@ func (s Spec) WithDefaults() Spec {
 func (s Spec) CacheScope(runtimeID string) cachemount.Scope {
 	scope := cachemount.Scope{Tenant: s.Tenant, Owner: s.Owner, Project: s.CacheProject, Runtime: runtimeID}
 	if s.Workspace != nil {
-		if scope.Project == "" {
-			scope.Project = s.Workspace.Name
-		}
-		if scope.Tenant == "" {
-			scope.Tenant = s.Workspace.Tenant
-		}
-		if scope.Owner == "" {
-			scope.Owner = s.Workspace.Owner
-		}
+		scope.Project = cmp.Or(scope.Project, s.Workspace.Name)
+		scope.Tenant = cmp.Or(scope.Tenant, s.Workspace.Tenant)
+		scope.Owner = cmp.Or(scope.Owner, s.Workspace.Owner)
 	}
 	return scope
 }
@@ -169,13 +184,11 @@ type Instance struct {
 }
 
 type JobIO struct {
-	// WorkspaceDir belongs to the caller. Its contents persist across stages.
 	WorkspaceDir   string
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer
 }
 
-// JobRunner waits for exit, streams logs and preserves the caller's workspace between stages.
 type JobRunner interface {
 	Name() string
 	RunJob(context.Context, Spec, JobIO) (int, error)
@@ -205,32 +218,23 @@ func (s Spec) ValidateRoot(name string) error {
 }
 
 func Validate(name string, c Capabilities, s Spec) error {
-	if s.Driver == "" {
-		s.Driver = name
-	}
+	s.Driver = cmp.Or(s.Driver, name)
 	if name == Native && s.RequiresDiskQuota() {
 		return errors.New("native storage cannot enforce hard disk_gib")
 	}
 	if name == Container && s.Mode == ModeService && s.DiskGiB > 0 {
 		return errors.New("hard disk_gib requires a sandbox session or job")
 	}
-	if err := s.ValidateRoot(name); err != nil {
-		return err
-	}
-	if err := cachemount.Validate(s.CacheScope("").Project, s.CacheMounts); err != nil {
-		return err
+	for _, err := range []error{s.ValidateRoot(name), cachemount.Validate(s.CacheScope("").Project, s.CacheMounts), ValidateImageVolumes(s.ImageVolumes), ValidateBrowserProfile(s.BrowserProfile), s.CheckPolicy()} {
+		if err != nil {
+			return err
+		}
 	}
 	if len(s.CacheMounts) > 0 && (s.Mode == ModeService || s.Privileged || len(s.Mounts) > 0) {
 		return errors.New("cache mounts require a sandbox session or isolated job")
 	}
-	if err := ValidateImageVolumes(s.ImageVolumes); err != nil {
-		return err
-	}
 	if len(s.ImageVolumes) > 0 && !c.SupportsOCIImages {
 		return fmt.Errorf("%s does not support OCI image_volumes", name)
-	}
-	if err := s.CheckPolicy(); err != nil {
-		return err
 	}
 	if s.Driver != "" && s.Driver != name {
 		return fmt.Errorf("driver %s cannot run a %s assignment", name, s.Driver)
@@ -285,8 +289,7 @@ func Validate(name string, c Capabilities, s Spec) error {
 		return errors.New("native working directory must be within /workspace")
 	}
 	for _, pair := range s.Env {
-		key, _, ok := strings.Cut(pair, "=")
-		if !ok || key == "" || strings.ContainsRune(pair, 0) {
+		if key, _, ok := strings.Cut(pair, "="); !ok || key == "" || strings.ContainsRune(pair, 0) {
 			return errors.New("invalid workload environment")
 		}
 	}
@@ -295,3 +298,240 @@ func Validate(name string, c Capabilities, s Spec) error {
 	}
 	return nil
 }
+
+type Brancher interface {
+	Fork(context.Context, string, []string) error
+	Merge(context.Context, string) (*workspace.Report, error)
+}
+
+func ValidateFork(parent string, children []string) error {
+	if !id.Valid(parent) || len(children) < 1 || len(children) > 32 {
+		return errors.New("fork requires a valid parent and 1..32 children")
+	}
+	seen := map[string]bool{parent: true}
+	for _, child := range children {
+		if !id.Valid(child) || seen[child] {
+			return errors.New("fork requires distinct sandbox IDs")
+		}
+		seen[child] = true
+	}
+	return nil
+}
+
+func (s Spec) WarmSource() Spec {
+	if len(s.CacheMounts) > 0 && s.CacheProject == "" {
+		s.CacheProject = WarmPoolTenant
+	}
+	s.Tenant, s.Owner, s.Workspace = WarmPoolTenant, "pool", nil
+	if s.Policy != nil {
+		p := *s.Policy
+		p.Secrets = nil
+		s.Policy, s.PolicyDigest = &p, p.Digest()
+	}
+	return s
+}
+
+type StubBackend struct {
+	DriverName string
+	Caps       Capabilities
+	Err        error
+}
+
+func (b StubBackend) Name() string                                                 { return b.DriverName }
+func (b StubBackend) Capabilities() Capabilities                                   { return b.Caps }
+func (b StubBackend) Doctor(context.Context) error                                 { return b.Err }
+func (b StubBackend) RunJob(context.Context, Spec, JobIO) (int, error)             { return -1, b.Err }
+func (b StubBackend) Create(context.Context, Spec) (Instance, error)               { return Instance{}, b.Err }
+func (b StubBackend) Start(context.Context, string) error                          { return b.Err }
+func (b StubBackend) Stop(context.Context, string) error                           { return b.Err }
+func (b StubBackend) Remove(context.Context, string, bool) error                   { return b.Err }
+func (b StubBackend) Inspect(context.Context, string) (Instance, error)            { return Instance{}, b.Err }
+func (b StubBackend) List(context.Context) ([]Instance, error)                     { return nil, b.Err }
+func (b StubBackend) Call(context.Context, string, rpc.Request) (rpc.Result, error) { return rpc.Result{}, b.Err }
+
+type MemEntry[T any] struct {
+	Inst Instance
+	Dir  string
+	Data T
+}
+
+type MemRegistry[T any] struct {
+	DriverName string
+	Caps       Capabilities
+	mu         sync.Mutex
+	items      map[string]*MemEntry[T]
+}
+
+func NewMemRegistry[T any](name string, caps Capabilities) MemRegistry[T] {
+	return MemRegistry[T]{DriverName: name, Caps: caps, items: map[string]*MemEntry[T]{}}
+}
+
+func (r *MemRegistry[T]) Name() string               { return r.DriverName }
+func (r *MemRegistry[T]) Capabilities() Capabilities { return r.Caps }
+func (r *MemRegistry[T]) WithLock(fn func())         { r.mu.Lock(); defer r.mu.Unlock(); fn() }
+func (r *MemRegistry[T]) RunJob(context.Context, Spec, JobIO) (int, error) {
+	return -1, fmt.Errorf("%s supports session mode only", r.DriverName)
+}
+
+func (r *MemRegistry[T]) PrepareSpec(spec Spec) (Spec, error) {
+	spec = spec.WithDefaults()
+	if err := Validate(r.DriverName, r.Caps, spec); err != nil {
+		return Spec{}, err
+	}
+	if spec.ID == "" {
+		var err error
+		if spec.ID, err = id.New(); err != nil {
+			return Spec{}, err
+		}
+	}
+	return spec, nil
+}
+
+func (r *MemRegistry[T]) Put(spec Spec, isolation, dir string, data T) Instance {
+	inst := Instance{ID: spec.ID, Driver: r.DriverName, IsolationMode: isolation, State: taskstate.Created, Spec: spec}
+	r.WithLock(func() { r.items[spec.ID] = &MemEntry[T]{Inst: inst, Dir: dir, Data: data} })
+	return inst
+}
+
+func (r *MemRegistry[T]) Get(sandboxID string) (h *MemEntry[T], err error) {
+	r.WithLock(func() {
+		var ok bool
+		if h, ok = r.items[sandboxID]; !ok {
+			err = os.ErrNotExist
+		}
+	})
+	return h, err
+}
+
+func (r *MemRegistry[T]) SetState(sandboxID, state string) error {
+	h, err := r.Get(sandboxID)
+	if err == nil {
+		r.WithLock(func() { h.Inst.State = state })
+	}
+	return err
+}
+
+func (r *MemRegistry[T]) Delete(sandboxID string) (dir string) {
+	r.WithLock(func() {
+		if h, ok := r.items[sandboxID]; ok {
+			dir = h.Dir
+			delete(r.items, sandboxID)
+		}
+	})
+	return dir
+}
+
+func (r *MemRegistry[T]) Inspect(_ context.Context, sandboxID string) (inst Instance, err error) {
+	r.WithLock(func() {
+		if h, ok := r.items[sandboxID]; ok {
+			inst = h.Inst
+		} else {
+			err = os.ErrNotExist
+		}
+	})
+	return inst, err
+}
+
+func (r *MemRegistry[T]) List(_ context.Context) (out []Instance, _ error) {
+	r.WithLock(func() {
+		out = make([]Instance, 0, len(r.items))
+		for _, h := range r.items {
+			out = append(out, h.Inst)
+		}
+	})
+	return out, nil
+}
+
+func ApplyPolicy(s *Spec) error {
+	p := s.Policy.Clone()
+	s.Policy = p
+	if p == nil {
+		s.PolicyDigest = ""
+		return nil
+	}
+	if err := p.Normalize(); err != nil {
+		return err
+	}
+	if s.Driver == Container || s.Driver == MicroVM {
+		var writableDirs []string
+		bootRoot := s.Driver == MicroVM && s.Image == ""
+		if bootRoot {
+			writableDirs = append(writableDirs, "/var/tmp")
+		}
+		for _, c := range s.CacheMounts {
+			writableDirs = append(writableDirs, c.Target())
+		}
+		alias := ""
+		if s.Mode == ModeJob {
+			alias = s.WorkingDir
+		}
+		if err := p.ValidateMasks(s.WritableRoot || bootRoot || s.Mode == ModeService, alias, writableDirs); err != nil {
+			return err
+		}
+	}
+	if s.Privileged || s.Network == NetBridge || len(s.Ports) != 0 {
+		return errors.New("policy requires an isolated workload with none or egress networking")
+	}
+	if s.Mode == ModeService && (p.DiskGiB > 0 || p.TimeoutSeconds > 0 || p.MaxOutputBytes > 0) {
+		return errors.New("classic services cannot enforce policy disk_gib, timeout_seconds or max_output_bytes")
+	}
+	if err := p.CheckEnv(s.Env); err != nil {
+		return err
+	}
+	s.Network = cmp.Or(s.Network, NetworkPolicy(p.Network))
+	if p.Network == "none" && s.Network == NetEgress {
+		return errors.New("network egress exceeds policy")
+	}
+	if s.Network == NetNone && len(p.Secrets) > 0 {
+		return errors.New("credential bindings require egress")
+	}
+	if s.CPUs > 0 && p.CPUs > 0 && s.CPUs > p.CPUs {
+		return errors.New("cpus exceeds policy")
+	}
+	s.CPUs = cmp.Or(s.CPUs, p.CPUs)
+	for _, limit := range []struct {
+		name  string
+		value *int
+		max   int
+	}{{"memory_mib", &s.MemoryMiB, p.MemoryMiB}, {"disk_gib", &s.DiskGiB, p.DiskGiB}, {"timeout_seconds", &s.TimeoutSec, p.TimeoutSeconds}} {
+		if limit.max > 0 && *limit.value > limit.max {
+			return fmt.Errorf("%s exceeds policy", limit.name)
+		}
+		if *limit.value == 0 && (limit.name != "timeout_seconds" || s.Mode == ModeJob) {
+			*limit.value = limit.max
+		}
+	}
+	if s.Driver == Native {
+		switch {
+		case p.CPUs > 0:
+			return errors.New("native cannot enforce hard cpus")
+		case p.MemoryMiB > 0:
+			return errors.New("native cannot enforce hard memory_mib")
+		case p.PidsMax > 0:
+			return errors.New("native cannot enforce pids_max")
+		case p.DiskGiB > 0:
+			return fmt.Errorf("%s storage cannot enforce hard disk_gib", s.Driver)
+		}
+	}
+	s.Network = cmp.Or(s.Network, NetNone)
+	p.Network = string(s.Network)
+	if p.CPUs > 0 {
+		p.CPUs = s.CPUs
+	}
+	if p.MemoryMiB > 0 {
+		p.MemoryMiB = s.MemoryMiB
+	}
+	if p.DiskGiB > 0 {
+		p.DiskGiB = s.DiskGiB
+	}
+	if s.TimeoutSec > 0 {
+		p.TimeoutSeconds = s.TimeoutSec
+		if s.Mode == ModeSession {
+			s.TimeoutSec = 0
+		}
+	}
+	s.PolicyDigest = p.Digest()
+	return nil
+}
+
+func (s Spec) CheckPolicy() error { return ApplyPolicy(&s) }

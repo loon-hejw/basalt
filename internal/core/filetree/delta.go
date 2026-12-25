@@ -11,11 +11,21 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/hejw/basalt/internal/core/safefs"
 )
 
 const MaxManifestBytes = 12 << 20
 
 var ErrManifestSize = errors.New("stage manifest exceeds metadata limit")
+
+func readManifestBytes(r io.Reader) ([]byte, error) {
+	b, err := safefs.ReadLimited(r, MaxManifestBytes)
+	if err != nil && strings.HasPrefix(err.Error(), "data exceeds ") {
+		return nil, ErrManifestSize
+	}
+	return b, err
+}
 
 func (m Manifest) Encode() ([]byte, error) {
 	if err := m.Validate(0); err != nil {
@@ -29,16 +39,12 @@ func (m Manifest) Encode() ([]byte, error) {
 }
 
 func ReadManifest(r io.Reader, limit int64) (Manifest, error) {
-	b, err := io.ReadAll(io.LimitReader(r, MaxManifestBytes+1))
+	b, err := readManifestBytes(r)
 	if err != nil {
 		return nil, err
 	}
-	if len(b) > MaxManifestBytes {
-		return nil, ErrManifestSize
-	}
 	d := json.NewDecoder(bytes.NewReader(b))
-	open, err := d.Token()
-	if err != nil || open != json.Delim('[') {
+	if open, err := d.Token(); err != nil || open != json.Delim('[') {
 		return nil, errors.New("invalid stage manifest")
 	}
 	m := Manifest{}
@@ -61,7 +67,6 @@ func ReadManifest(r io.Reader, limit int64) (Manifest, error) {
 	return m, m.Validate(limit)
 }
 
-// WriteDelta sends the complete manifest and only the selected file bodies.
 func WriteDelta(out io.Writer, m Manifest, include map[string]bool, open OpenBlob) error {
 	b, err := m.Encode()
 	if err != nil {
@@ -85,8 +90,7 @@ func WriteDelta(out io.Writer, m Manifest, include map[string]bool, open OpenBlo
 		if err != nil {
 			return err
 		}
-		err = tw.WriteHeader(&tar.Header{Name: "blobs/" + e.Digest, Mode: 0600, Size: e.Size})
-		if err == nil {
+		if err = tw.WriteHeader(&tar.Header{Name: "blobs/" + e.Digest, Mode: 0600, Size: e.Size}); err == nil {
 			err = copyBlob(tw, f, e)
 		}
 		if err = errors.Join(err, f.Close()); err != nil {
@@ -97,18 +101,12 @@ func WriteDelta(out io.Writer, m Manifest, include map[string]bool, open OpenBlo
 }
 
 func ReadDelta(r io.Reader, store BlobStore, limit int64) (Manifest, error) {
-	if limit > 0 {
-		r = &archiveBudget{r: r, left: limit}
-	}
-	gz, err := gzip.NewReader(r)
+	gz, err := gzip.NewReader(limitReader(r, limit))
 	if err != nil {
 		return nil, err
 	}
 	defer gz.Close()
-	var body io.Reader = gz
-	if limit > 0 {
-		body = &archiveBudget{r: gz, left: limit}
-	}
+	body := limitReader(gz, limit)
 	tr := tar.NewReader(body)
 	h, err := tr.Next()
 	if err != nil {
@@ -123,11 +121,9 @@ func ReadDelta(r io.Reader, store BlobStore, limit int64) (Manifest, error) {
 	}
 	files := m.Files()
 	for {
-		h, err = tr.Next()
-		if err == io.EOF {
+		if h, err = tr.Next(); errors.Is(err, io.EOF) {
 			break
-		}
-		if err != nil {
+		} else if err != nil {
 			return nil, err
 		}
 		key, ok := strings.CutPrefix(h.Name, "blobs/")
@@ -144,8 +140,6 @@ func ReadDelta(r io.Reader, store BlobStore, limit int64) (Manifest, error) {
 	return m, err
 }
 
-// Receive publishes the uploaded blobs only after the entire archive passes
-// validation. A truncated transfer cannot evict a worker's last usable input.
 func (s BlobStore) Receive(r io.Reader, limit int64) (Manifest, error) {
 	if err := os.MkdirAll(string(s), 0700); err != nil {
 		return nil, err
@@ -164,23 +158,19 @@ func (s BlobStore) Receive(r io.Reader, limit int64) (Manifest, error) {
 		return nil, err
 	}
 	for _, item := range entries {
-		name := item.Name()
-		if err := os.Rename(filepath.Join(tmp, name), filepath.Join(string(s), name)); err != nil {
+		if err := os.Rename(filepath.Join(tmp, item.Name()), filepath.Join(string(s), item.Name())); err != nil {
 			return nil, err
 		}
 	}
 	return m, nil
 }
 
-// Trim bounds a worker's completed content for this owner/workspace by the
-// current stage's disk allowance. Evict older inputs first. In-flight uploads
-// use private directories and are independently bounded by ReadDelta.
 func (s BlobStore) Trim(limit int64, current Manifest) error {
 	items, err := os.ReadDir(string(s))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		return err
 	}
 	keep := current.Files()
@@ -207,12 +197,10 @@ func (s BlobStore) Trim(limit int64, current Manifest) error {
 	}
 	slices.SortFunc(old, func(a, b os.FileInfo) int { return a.ModTime().Compare(b.ModTime()) })
 	for _, info := range old {
-		err := os.Remove(filepath.Join(string(s), info.Name()))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := os.Remove(filepath.Join(string(s), info.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		total -= info.Size()
-		if total <= limit {
+		if total -= info.Size(); total <= limit {
 			break
 		}
 	}
@@ -220,12 +208,9 @@ func (s BlobStore) Trim(limit int64, current Manifest) error {
 }
 
 func DecodeDigests(r io.Reader) (map[string]bool, error) {
-	b, err := io.ReadAll(io.LimitReader(r, MaxManifestBytes+1))
+	b, err := readManifestBytes(r)
 	if err != nil {
 		return nil, err
-	}
-	if len(b) > MaxManifestBytes {
-		return nil, ErrManifestSize
 	}
 	var keys []string
 	if err = json.Unmarshal(b, &keys); err != nil {
@@ -241,30 +226,25 @@ func DecodeDigests(r io.Reader) (map[string]bool, error) {
 	return out, nil
 }
 
-// Remember makes the next stage's unchanged files available even when the
-// current stage directory is retired immediately after downloading its result.
 func (s BlobStore) Remember(m Manifest, root *os.Root) error {
 	for _, e := range m.Files() {
-		has, err := s.Has(e)
-		if err != nil {
-			return err
-		}
-		if has {
+		if has, err := s.Has(e); err != nil || has {
+			if err != nil {
+				return err
+			}
 			continue
 		}
 		f, err := root.Open(e.Path)
 		if err != nil {
 			return err
 		}
-		err = errors.Join(s.Put(e, f), f.Close())
-		if err != nil {
+		if err = errors.Join(s.Put(e, f), f.Close()); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// MarshalDigests produces a bounded request rather than buffering a workspace.
 func MarshalDigests(keys []string) (io.Reader, error) {
 	b, err := json.Marshal(keys)
 	if err != nil {

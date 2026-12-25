@@ -15,33 +15,132 @@ import (
 	"time"
 )
 
-// Each archive begins with the identity of the runtime that created its native environment.
+const (
+	MaxArchiveEntries         = 100_000
+	DefaultArchiveBytes int64 = 1 << 30
+)
+
+var ErrArchiveLimit = errors.New("workspace exceeds disk allowance")
+
+// ArchiveUsage bounds snapshot bytes (wire or expanded, whichever is larger)
+// and distinct filesystem entries, including implicit parent directories.
+type ArchiveUsage struct{ Bytes, Paths int64 }
+
 func Pack(output io.Writer, dir, identity string) error {
-	return PackFiltered(output, dir, identity, nil)
+	return pack(output, dir, identity, nil, "", false, 0)
 }
 
-// PackFiltered skips entire private subtrees before opening their contents.
-func PackFiltered(output io.Writer, dir, identity string, skip func(string) bool) error {
-	return pack(output, dir, identity, skip, "", false, 0)
-}
-
-// PackWithComment stores trusted session metadata outside the task's file tree.
 func PackWithComment(output io.Writer, dir, identity, comment string) error {
 	return pack(output, dir, identity, nil, comment, false, 0)
 }
 
+// PackLimited caps the wire data, expanded tar and entry count during export.
+func PackLimited(out io.Writer, dir, identity string, skip func(string) bool, limit int64) error {
+	if limit <= 0 {
+		return ErrArchiveLimit
+	}
+	return pack(out, dir, identity, skip, "", false, limit)
+}
+
+func Unpack(input io.Reader, dir, identity string) error {
+	return UnpackLimited(input, dir, identity, 0)
+}
+
+// UnpackLimited counts both the compressed stream and expanded tar (including headers).
+func UnpackLimited(input io.Reader, dir, identity string, limit int64) error {
+	return unpack(input, dir, identity, limit, nil, false)
+}
+
+func UnpackWithComment(input io.Reader, dir, identity string) (string, error) {
+	var comment string
+	return comment, unpack(input, dir, identity, 0, &comment, false)
+}
+
+func LimitArchiveReader(r io.Reader, limit int64) io.Reader { return &archiveBudget{r, max(0, limit)} }
+
+func CopyLimited(dst io.Writer, src io.Reader, limit int64) error {
+	if limit <= 0 {
+		return ErrArchiveLimit
+	}
+	_, err := io.Copy(dst, LimitArchiveReader(src, limit))
+	return err
+}
+
+func limitReader(r io.Reader, limit int64) io.Reader {
+	if limit > 0 {
+		return &archiveBudget{r, limit}
+	}
+	return r
+}
+
+func limitWriter(w io.Writer, limit int64) io.Writer {
+	if limit > 0 {
+		return &budgetWriter{w, limit}
+	}
+	return w
+}
+
+func trackPaths(paths map[string]struct{}, name string) error {
+	for p := name; p != "."; p = path.Dir(p) {
+		if _, ok := paths[p]; ok {
+			return nil
+		}
+		if len(paths) >= MaxArchiveEntries {
+			return ErrArchiveLimit
+		}
+		paths[p] = struct{}{}
+	}
+	return nil
+}
+
+func MeasureArchive(r io.Reader) (ArchiveUsage, error) {
+	var usage ArchiveUsage
+	wire := &archiveBudget{r, DefaultArchiveBytes}
+	gz, err := gzip.NewReader(wire)
+	if err != nil {
+		return usage, err
+	}
+	defer gz.Close()
+	expanded := &archiveBudget{gz, DefaultArchiveBytes}
+	tr := tar.NewReader(expanded)
+	paths := map[string]struct{}{}
+	var entries, logical int64
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return usage, err
+		}
+		entries++
+		if entries > MaxArchiveEntries+1 || h.Size > DefaultArchiveBytes-logical {
+			return usage, ErrArchiveLimit
+		}
+		logical += h.Size
+		if entries == 1 && h.Name == "runtime" {
+			continue
+		}
+		name, ok := strings.CutPrefix(h.Name, "workspace/")
+		if !ok || !fs.ValidPath(name) || len(name) > 4095 {
+			return usage, ErrArchiveLimit
+		}
+		if err := trackPaths(paths, name); err != nil {
+			return usage, err
+		}
+	}
+	if _, err = io.Copy(io.Discard, expanded); err != nil {
+		return usage, err
+	}
+	usage.Bytes = max(DefaultArchiveBytes-wire.left, DefaultArchiveBytes-expanded.left, logical)
+	usage.Paths = int64(len(paths))
+	return usage, nil
+}
+
 func pack(output io.Writer, dir, identity string, skip func(string) bool, comment string, private bool, limit int64) error {
-	if limit > 0 {
-		output = &budgetWriter{output, limit}
-	}
-	gz := gzip.NewWriter(output)
+	gz := gzip.NewWriter(limitWriter(output, limit))
 	gz.Comment = comment
-	var expanded io.Writer = gz
-	if limit > 0 {
-		expanded = &budgetWriter{gz, limit}
-	}
-	tw := tar.NewWriter(expanded)
-	count := 0
+	tw := tar.NewWriter(limitWriter(gz, limit))
 	if err := tw.WriteHeader(&tar.Header{Name: "runtime", Mode: 0600, Size: int64(len(identity))}); err != nil {
 		return err
 	}
@@ -53,7 +152,7 @@ func pack(output io.Writer, dir, identity string, skip func(string) bool, commen
 		return err
 	}
 	defer root.Close()
-	links := map[string]string{}
+	links, count := map[string]string{}, 0
 	source := root.FS()
 	if limit > 0 {
 		source = &archiveFS{FS: source, remaining: MaxArchiveEntries}
@@ -68,8 +167,7 @@ func pack(output io.Writer, dir, identity string, skip func(string) bool, commen
 			}
 			return nil
 		}
-		count++
-		if limit > 0 && count > MaxArchiveEntries {
+		if count++; limit > 0 && count > MaxArchiveEntries {
 			return ErrArchiveLimit
 		}
 		info, err := entry.Info()
@@ -80,8 +178,7 @@ func pack(output io.Writer, dir, identity string, skip func(string) bool, commen
 		var link string
 		switch {
 		case info.Mode()&os.ModeSymlink != 0:
-			link, err = root.Readlink(name)
-			if err != nil {
+			if link, err = root.Readlink(name); err != nil {
 				return err
 			}
 			if !upper && !localLink(name, link) {
@@ -162,68 +259,14 @@ func localLink(name, target string) bool {
 	return target != "" && !path.IsAbs(target) && filepath.IsLocal(path.Join(path.Dir(name), target))
 }
 
-// Unpack only writes into a new, private directory. Publish it after gzip integrity checks.
-func Unpack(input io.Reader, dir, identity string) error {
-	return UnpackLimited(input, dir, identity, 0)
-}
-
-const MaxArchiveEntries = 100_000
-const DefaultArchiveBytes int64 = 1 << 30
-
-// PackLimited caps the wire data, expanded tar and entry count during export.
-func PackLimited(out io.Writer, dir, identity string, skip func(string) bool, limit int64) error {
-	if limit <= 0 {
-		return ErrArchiveLimit
-	}
-	return pack(out, dir, identity, skip, "", false, limit)
-}
-
-type budgetWriter struct {
-	w    io.Writer
-	left int64
-}
-
-func (b *budgetWriter) Write(p []byte) (int, error) {
-	if int64(len(p)) > b.left {
-		return 0, ErrArchiveLimit
-	}
-	n, err := b.w.Write(p)
-	b.left -= int64(n)
-	return n, err
-}
-
-// CopyLimited probes at the boundary without writing the excess byte.
-func CopyLimited(dst io.Writer, src io.Reader, limit int64) error {
-	if limit <= 0 {
-		return ErrArchiveLimit
-	}
-	_, err := io.Copy(dst, LimitArchiveReader(src, limit))
-	return err
-}
-
-// LimitArchiveReader delivers up to limit bytes and reports ErrArchiveLimit on overflow.
-func LimitArchiveReader(r io.Reader, limit int64) io.Reader {
-	return &archiveBudget{r, max(0, limit)}
-}
-
-var ErrArchiveLimit = errors.New("workspace exceeds disk allowance")
-
-// UnpackLimited counts both the compressed stream and expanded tar (including headers).
-func UnpackLimited(input io.Reader, dir, identity string, limit int64) error {
-	return unpack(input, dir, identity, limit, nil, false)
-}
-
-func UnpackWithComment(input io.Reader, dir, identity string) (string, error) {
-	var comment string
-	err := unpack(input, dir, identity, 0, &comment, false)
-	return comment, err
+type dirMeta struct {
+	name  string
+	mode  fs.FileMode
+	mtime time.Time
 }
 
 func unpack(input io.Reader, dir, identity string, limit int64, comment *string, private bool) error {
-	if limit > 0 {
-		input = &archiveBudget{r: input, left: limit}
-	}
-	gz, err := gzip.NewReader(input)
+	gz, err := gzip.NewReader(limitReader(input, limit))
 	if err != nil {
 		return err
 	}
@@ -231,10 +274,7 @@ func unpack(input io.Reader, dir, identity string, limit int64, comment *string,
 	if comment != nil {
 		*comment = gz.Comment
 	}
-	var expanded io.Reader = gz
-	if limit > 0 {
-		expanded = &archiveBudget{r: gz, left: limit}
-	}
+	expanded := limitReader(gz, limit)
 	tr := tar.NewReader(expanded)
 	h, err := tr.Next()
 	if err != nil {
@@ -255,21 +295,12 @@ func unpack(input io.Reader, dir, identity string, limit int64, comment *string,
 		return err
 	}
 	defer root.Close()
-	type directory struct {
-		name  string
-		mode  fs.FileMode
-		mtime time.Time
-	}
-	var directories []directory
-	remainingFiles := limit
-	entries := 0
-	paths := map[string]struct{}{}
+	var dirs []dirMeta
+	remainingFiles, entries, paths := limit, 0, map[string]struct{}{}
 	for {
-		h, err = tr.Next()
-		if err == io.EOF {
+		if h, err = tr.Next(); errors.Is(err, io.EOF) {
 			break
-		}
-		if err != nil {
+		} else if err != nil {
 			return err
 		}
 		name, ok := strings.CutPrefix(h.Name, "workspace/")
@@ -277,18 +308,11 @@ func unpack(input io.Reader, dir, identity string, limit int64, comment *string,
 			return fmt.Errorf("invalid snapshot path %q", h.Name)
 		}
 		if limit > 0 {
-			entries++
-			if entries > MaxArchiveEntries || len(name) > 4095 {
+			if entries++; entries > MaxArchiveEntries || len(name) > 4095 {
 				return ErrArchiveLimit
 			}
-			for component := name; component != "."; component = path.Dir(component) {
-				if _, ok := paths[component]; ok {
-					break
-				}
-				if len(paths) >= MaxArchiveEntries {
-					return ErrArchiveLimit
-				}
-				paths[component] = struct{}{}
+			if err := trackPaths(paths, name); err != nil {
+				return err
 			}
 		}
 		upper := private && (name == "upper" || strings.HasPrefix(name, "upper/"))
@@ -312,7 +336,7 @@ func unpack(input io.Reader, dir, identity string, limit int64, comment *string,
 			if upper && h.Mode&01000 != 0 {
 				mode |= os.ModeSticky
 			}
-			directories = append(directories, directory{name, mode, h.ModTime})
+			dirs = append(dirs, dirMeta{name, mode, h.ModTime})
 		case tar.TypeSymlink:
 			if !upper && !localLink(name, h.Linkname) {
 				return fmt.Errorf("invalid snapshot link %s", name)
@@ -321,7 +345,6 @@ func unpack(input io.Reader, dir, identity string, limit int64, comment *string,
 				return err
 			}
 		case tar.TypeReg:
-			// Sparse members can have more logical file bytes than tar payload bytes.
 			if limit > 0 {
 				if h.Size > remainingFiles {
 					return ErrArchiveLimit
@@ -350,11 +373,9 @@ func unpack(input io.Reader, dir, identity string, limit int64, comment *string,
 			if err := checkUpperParents(root, target); err != nil {
 				return err
 			}
-			st, err := root.Lstat(target)
-			if err != nil {
+			if st, err := root.Lstat(target); err != nil {
 				return err
-			}
-			if !st.Mode().IsRegular() {
+			} else if !st.Mode().IsRegular() {
 				return errors.New("private hard link requires a regular target")
 			}
 			if err = root.Link(target, name); err != nil {
@@ -379,20 +400,28 @@ func unpack(input io.Reader, dir, identity string, limit int64, comment *string,
 	if _, err = io.Copy(io.Discard, expanded); err != nil {
 		return err
 	}
-	// A read-only parent can only be restored after its children have been written.
-	for i := len(directories) - 1; i >= 0; i-- {
-		d := directories[i]
-		if err = root.Chtimes(d.name, d.mtime, d.mtime); err != nil {
-			return err
-		}
-		if err = root.Chmod(d.name, d.mode); err != nil {
+	for _, d := range slices.Backward(dirs) {
+		if err = errors.Join(root.Chtimes(d.name, d.mtime, d.mtime), root.Chmod(d.name, d.mode)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// Probe one byte at the boundary to distinguish an exact fit from overflow.
+type budgetWriter struct {
+	w    io.Writer
+	left int64
+}
+
+func (b *budgetWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > b.left {
+		return 0, ErrArchiveLimit
+	}
+	n, err := b.w.Write(p)
+	b.left -= int64(n)
+	return n, err
+}
+
 type archiveBudget struct {
 	r    io.Reader
 	left int64
@@ -404,11 +433,11 @@ func (b *archiveBudget) Read(p []byte) (int, error) {
 	}
 	if b.left == 0 {
 		var one [1]byte
-		n, err := b.r.Read(one[:])
-		if n > 0 {
+		if n, err := b.r.Read(one[:]); n > 0 {
 			return 0, ErrArchiveLimit
+		} else {
+			return 0, err
 		}
-		return 0, err
 	}
 	if int64(len(p)) > b.left {
 		p = p[:b.left]
@@ -418,11 +447,10 @@ func (b *archiveBudget) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Private OCI snapshots include the overlay layer and home alongside the
-// workspace. Mount scratch directories are recreated on the destination.
 func PackPrivate(w io.Writer, dir, identity, comment string) error {
 	return pack(w, dir, identity, func(name string) bool { return name == "tmp" || name == "work" }, comment, true, 0)
 }
+
 func UnpackPrivate(r io.Reader, dir, identity string) (string, error) {
 	var comment string
 	if err := unpack(r, dir, identity, 0, &comment, true); err != nil {
@@ -435,6 +463,7 @@ func UnpackPrivate(r io.Reader, dir, identity string) (string, error) {
 	}
 	return comment, nil
 }
+
 func ClonePrivate(source, dest string) error {
 	rd, wr := io.Pipe()
 	go func() { wr.CloseWithError(PackPrivate(wr, source, "fork-oci-v1", "")) }()
@@ -442,13 +471,12 @@ func ClonePrivate(source, dest string) error {
 	rd.CloseWithError(err)
 	return err
 }
+
 func checkUpperParents(root *os.Root, name string) error {
 	for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
-		st, err := root.Lstat(dir)
-		if err != nil {
+		if st, err := root.Lstat(dir); err != nil {
 			return err
-		}
-		if !st.IsDir() {
+		} else if !st.IsDir() {
 			return fmt.Errorf("invalid private snapshot directory %s", dir)
 		}
 	}

@@ -11,18 +11,10 @@ import (
 
 func TestEnsureMasqueradeStopsOnLockTimeout(t *testing.T) {
 	bin := t.TempDir()
-	t.Setenv("PATH", bin)
 	log := filepath.Join(bin, "calls")
+	t.Setenv("PATH", bin)
 	t.Setenv("IPTABLES_TEST_LOG", log)
-	script := `#!/bin/sh
-echo "$*" >> "$IPTABLES_TEST_LOG"
-case "$5" in
-  -C) exit "$IPTABLES_TEST_CHECK" ;;
-  -A) exit 0 ;;
-  *) exit 2 ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(bin, "iptables"), []byte(script), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "iptables"), []byte("#!/bin/sh\necho \"$*\" >> \"$IPTABLES_TEST_LOG\"\ncase \"$5\" in\n  -C) exit \"$IPTABLES_TEST_CHECK\" ;;\n  -A) exit 0 ;;\n  *) exit 2 ;;\nesac\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("IPTABLES_TEST_CHECK", "4")
@@ -32,7 +24,7 @@ esac
 	}
 	check := strings.Join(withVerb("-C", masqueradeRuleArgs()), " ") + "\n"
 	if data, err := os.ReadFile(log); err != nil || string(data) != check {
-		t.Fatalf("unexpected commands after lock timeout: %q, %v", data, err)
+		t.Fatalf("unexpected commands: %q, %v", data, err)
 	}
 	t.Setenv("IPTABLES_TEST_CHECK", "1")
 	if err := EnsureMasquerade(); err != nil {
@@ -40,26 +32,24 @@ esac
 	}
 	add := strings.Join(withVerb("-A", masqueradeRuleArgs()), " ") + "\n"
 	if data, err := os.ReadFile(log); err != nil || string(data) != check+check+add {
-		t.Fatalf("missing rule was not added: %q, %v", data, err)
+		t.Fatalf("missing rule not added: %q, %v", data, err)
 	}
 }
 
 func TestTeardownRetainsAddressUntilPortRulesAreRemoved(t *testing.T) {
-	root := t.TempDir()
+	root, bin := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", bin)
 	ipam := NewIPAM(filepath.Join(root, "network"))
 	ip, err := ipam.Allocate("test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := t.TempDir()
-	t.Setenv("PATH", bin)
 	ports := []PortMapping{{Host: 8080, Container: 80}}
 	if err := Teardown(root, "test", "", ip, ports); err == nil {
 		t.Fatal("teardown succeeded with iptables unavailable")
 	}
-	allocations, err := ipam.load()
-	if err != nil || allocations["test"] != ip {
-		t.Fatalf("lost address after failed teardown: %v %v", allocations, err)
+	if allocs, err := ipam.load(); err != nil || allocs["test"] != ip {
+		t.Fatalf("lost address: %v %v", allocs, err)
 	}
 	if err := os.WriteFile(filepath.Join(bin, "iptables"), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
 		t.Fatal(err)
@@ -67,35 +57,20 @@ func TestTeardownRetainsAddressUntilPortRulesAreRemoved(t *testing.T) {
 	if err := Teardown(root, "test", "", ip, ports); err != nil {
 		t.Fatal(err)
 	}
-	allocations, err = ipam.load()
-	if err != nil || len(allocations) != 0 {
-		t.Fatalf("address still reserved after retry: %v %v", allocations, err)
+	if allocs, err := ipam.load(); err != nil || len(allocs) != 0 {
+		t.Fatalf("address still reserved: %v %v", allocs, err)
 	}
 }
 
 func TestSetupHostModeNoOpAndRejectsPorts(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	res, err := Setup(t.TempDir(), Request{ContainerID: "c1", PID: 1, Mode: ModeHost})
-	if err != nil {
-		t.Fatalf("host mode setup failed: %v", err)
+	if err != nil || res == nil || res.IP != "" || res.HostVeth != "" || len(res.Ports) != 0 {
+		t.Fatalf("host mode: res=%+v err=%v", res, err)
 	}
-	if res == nil || res.IP != "" || res.HostVeth != "" || len(res.Ports) != 0 {
-		t.Fatalf("unexpected host mode result: %+v", res)
-	}
-	if _, err := Setup(t.TempDir(), Request{
-		ContainerID: "c1",
-		PID:         1,
-		Mode:        ModeHost,
-		Ports:       []PortMapping{{Host: 8080, Container: 80}},
-	}); err == nil {
-		t.Fatal("expected host mode with published ports to be rejected")
-	}
-	if _, err := Setup(t.TempDir(), Request{
-		ContainerID: "c1",
-		PID:         1,
-		Mode:        "macvlan:eth0,10.242.0.21/24",
-		Ports:       []PortMapping{{Host: 8080, Container: 80}},
-	}); err == nil {
-		t.Fatal("expected macvlan mode with published ports to be rejected")
+	for _, mode := range []string{ModeHost, "macvlan:eth0,10.242.0.21/24"} {
+		if _, err := Setup(t.TempDir(), Request{ContainerID: "c1", PID: 1, Mode: mode, Ports: []PortMapping{{Host: 8080, Container: 80}}}); err == nil {
+			t.Fatalf("expected %s with ports to fail", mode)
+		}
 	}
 }

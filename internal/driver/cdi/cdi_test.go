@@ -8,23 +8,7 @@ import (
 
 func TestLoadAndResolveValidCDISpec(t *testing.T) {
 	dir := t.TempDir()
-	spec := `{
-  "cdiVersion": "0.6.0",
-  "kind": "nvidia.com/gpu",
-  "containerEdits": {
-    "env": ["NVIDIA_VISIBLE_DEVICES=void"],
-    "deviceNodes": [{"path": "/dev/nvidiactl", "type": "c", "permissions": "rw"}],
-    "mounts": [{"hostPath": "/usr/lib/x86_64-linux-gnu/libcuda.so.1", "containerPath": "/usr/lib/x86_64-linux-gnu/libcuda.so.1", "options": ["ro", "nosuid", "nodev", "bind"]}]
-  },
-  "devices": [
-    {
-      "name": "0",
-      "containerEdits": {
-        "deviceNodes": [{"path": "/dev/nvidia0", "type": "c", "permissions": "rw"}]
-      }
-    }
-  ]
-}`
+	const spec = `{"cdiVersion":"0.6.0","kind":"nvidia.com/gpu","containerEdits":{"env":["NVIDIA_VISIBLE_DEVICES=void"],"deviceNodes":[{"path":"/dev/nvidiactl","type":"c","permissions":"rw"}],"mounts":[{"hostPath":"/usr/lib/x86_64-linux-gnu/libcuda.so.1","containerPath":"/usr/lib/x86_64-linux-gnu/libcuda.so.1","options":["ro","nosuid","nodev","bind"]}]},"devices":[{"name":"0","containerEdits":{"deviceNodes":[{"path":"/dev/nvidia0","type":"c","permissions":"rw"}]}}]}`
 	if err := os.WriteFile(filepath.Join(dir, "nvidia.json"), []byte(spec), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -32,38 +16,18 @@ func TestLoadAndResolveValidCDISpec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	edits, err := reg.Resolve([]string{"nvidia.com/gpu=0"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(edits.DeviceNodes) != 2 || len(edits.Mounts) != 1 || len(edits.Env) != 1 {
-		t.Fatalf("unexpected edits: %+v", edits)
+	if edits, err := reg.Resolve([]string{"nvidia.com/gpu=0"}); err != nil || len(edits.DeviceNodes) != 2 || len(edits.Mounts) != 1 || len(edits.Env) != 1 {
+		t.Fatalf("unexpected edits: %+v (%v)", edits, err)
 	}
 }
 
 func TestCDIRejectsUnsafeSpecs(t *testing.T) {
-	cases := []struct {
-		name string
-		json string
-	}{
-		{
-			name: "hooks",
-			json: `{"cdiVersion":"0.6.0","kind":"nvidia.com/gpu","containerEdits":{"hooks":[{"hookName":"createContainer","path":"/usr/bin/nvidia-cdi-hook"}]},"devices":[{"name":"0"}]}`,
-		},
-		{
-			name: "writable_mount",
-			json: `{"cdiVersion":"0.6.0","kind":"nvidia.com/gpu","containerEdits":{"mounts":[{"hostPath":"/usr/lib/libcuda.so","containerPath":"/usr/lib/libcuda.so","options":["rw","bind"]}]},"devices":[{"name":"0"}]}`,
-		},
-		{
-			name: "device_outside_dev",
-			json: `{"cdiVersion":"0.6.0","kind":"nvidia.com/gpu","devices":[{"name":"0","containerEdits":{"deviceNodes":[{"path":"/etc/passwd"}]}}]}`,
-		},
-		{
-			name: "traversal",
-			json: `{"cdiVersion":"0.6.0","kind":"nvidia.com/gpu","devices":[{"name":"0","containerEdits":{"mounts":[{"hostPath":"/usr/lib/../etc/shadow","containerPath":"/lib/x","options":["ro"]}]}}]}`,
-		},
-	}
-	for _, tc := range cases {
+	for _, tc := range []struct{ name, json string }{
+		{"hooks", `{"cdiVersion":"0.6.0","kind":"nvidia.com/gpu","containerEdits":{"hooks":[{"hookName":"createContainer","path":"/usr/bin/nvidia-cdi-hook"}]},"devices":[{"name":"0"}]}`},
+		{"writable_mount", `{"cdiVersion":"0.6.0","kind":"nvidia.com/gpu","containerEdits":{"mounts":[{"hostPath":"/usr/lib/libcuda.so","containerPath":"/usr/lib/libcuda.so","options":["rw","bind"]}]},"devices":[{"name":"0"}]}`},
+		{"device_outside_dev", `{"cdiVersion":"0.6.0","kind":"nvidia.com/gpu","devices":[{"name":"0","containerEdits":{"deviceNodes":[{"path":"/etc/passwd"}]}}]}`},
+		{"traversal", `{"cdiVersion":"0.6.0","kind":"nvidia.com/gpu","devices":[{"name":"0","containerEdits":{"mounts":[{"hostPath":"/usr/lib/../etc/shadow","containerPath":"/lib/x","options":["ro"]}]}}]}`},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			if err := os.WriteFile(filepath.Join(dir, "bad.json"), []byte(tc.json), 0600); err != nil {
@@ -74,10 +38,7 @@ func TestCDIRejectsUnsafeSpecs(t *testing.T) {
 			}
 		})
 	}
-	if ValidDeviceID("bad") || ValidDeviceID("a/b/c=0") || ValidDeviceID("nvidia.com/gpu=../0") {
-		t.Fatal("accepted invalid CDI device ID")
-	}
-	if !ValidDeviceID("nvidia.com/gpu=0") {
-		t.Fatal("rejected valid CDI device ID")
+	if ValidDeviceID("bad") || ValidDeviceID("a/b/c=0") || ValidDeviceID("nvidia.com/gpu=../0") || !ValidDeviceID("nvidia.com/gpu=0") {
+		t.Fatal("unexpected ValidDeviceID result")
 	}
 }

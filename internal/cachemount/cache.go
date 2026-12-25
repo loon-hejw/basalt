@@ -20,12 +20,12 @@ import (
 	"github.com/hejw/basalt/internal/core/filetree"
 	"github.com/hejw/basalt/internal/core/safefs"
 	"github.com/hejw/basalt/internal/core/storage"
-	"golang.org/x/sys/unix"
 )
 
-const MaxEntryBytes int64 = 1 << 30
-
-const Format = "basalt-dependencies-v1"
+const (
+	MaxEntryBytes int64 = 1 << 30
+	Format              = "basalt-dependencies-v1"
+)
 
 type Mount struct {
 	Tool     string `json:"tool" yaml:"tool"`
@@ -47,13 +47,12 @@ func (m Mount) Variable() string {
 	return ""
 }
 
-// Parse accepts the CLI spelling TOOL:MODE:WORKSPACE_LOCKFILE.
 func Parse(value string) (Mount, error) {
 	parts := strings.SplitN(value, ":", 3)
 	if len(parts) != 3 {
 		return Mount{}, errors.New("expected tool:readonly|locked:lockfile")
 	}
-	m := Mount{Tool: parts[0], Mode: parts[1], Lockfile: parts[2]}
+	m := Mount{parts[0], parts[1], parts[2]}
 	return m, Validate("cli", []Mount{m})
 }
 
@@ -98,6 +97,9 @@ type Set struct {
 
 func FileDigest(ctx context.Context, workspace string, permitted func(string) bool) func(string) (string, error) {
 	return func(path string) (string, error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		root, err := os.OpenRoot(workspace)
 		if err != nil {
 			return "", err
@@ -108,78 +110,30 @@ func FileDigest(ctx context.Context, workspace string, permitted func(string) bo
 			return "", err
 		}
 		defer f.Close()
-		h := sha256.New()
-		st, err := f.Stat()
+		data, err := safefs.ReadLimited(f, safefs.MaxFile)
 		if err != nil {
 			return "", err
 		}
-		if st.Size() > safefs.MaxFile {
-			return "", errors.New("dependency lockfile exceeds 8 MiB")
+		if err := ctx.Err(); err != nil {
+			return "", err
 		}
-		r := io.LimitReader(f, safefs.MaxFile+1)
-		var buf [32768]byte
-		var size int
-		for {
-			if err := ctx.Err(); err != nil {
-				return "", err
-			}
-			n, err := r.Read(buf[:])
-			size += n
-			if size > safefs.MaxFile {
-				return "", errors.New("dependency lockfile exceeds 8 MiB")
-			}
-			h.Write(buf[:n])
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			if err != nil {
-				return "", err
-			}
-		}
-		return hex.EncodeToString(h.Sum(nil)), nil
+		sum := sha256.Sum256(data)
+		return hex.EncodeToString(sum[:]), nil
 	}
 }
 
-func lockKey(ctx context.Context, path string, mode int) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		err = unix.Flock(int(f.Fd()), mode|unix.LOCK_NB)
-		if err == nil {
-			return f, nil
-		}
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
-			f.Close()
-			return nil, err
-		}
-		select {
-		case <-ctx.Done():
-			f.Close()
-			return nil, ctx.Err()
-		case <-time.After(40 * time.Millisecond):
-		}
-	}
-}
-
-// Acquire stages private checkouts. The lock order is stable across independent processes.
 func Acquire(ctx context.Context, base string, scope Scope, mounts []Mount, digest func(string) (string, error)) (*Set, error) {
-	if err := Validate(scope.Project, mounts); err != nil {
-		return nil, err
-	}
 	return acquire(ctx, base, scope, mounts, digest, false)
 }
 
-// AcquireMounted exposes only a filesystem with a kernel-enforced size limit to the command.
 func AcquireMounted(ctx context.Context, base string, scope Scope, mounts []Mount, digest func(string) (string, error)) (*Set, error) {
-	if err := Validate(scope.Project, mounts); err != nil {
-		return nil, err
-	}
 	return acquire(ctx, base, scope, mounts, digest, true)
 }
 
 func acquire(ctx context.Context, base string, scope Scope, mounts []Mount, digest func(string) (string, error), mounted bool) (*Set, error) {
+	if err := Validate(scope.Project, mounts); err != nil {
+		return nil, err
+	}
 	s := &Set{digest: digest}
 	if len(mounts) == 0 {
 		return s, nil
@@ -198,7 +152,7 @@ func acquire(ctx context.Context, base string, scope Scope, mounts []Mount, dige
 		if err != nil {
 			return nil, fmt.Errorf("cache lockfile %s: %w", m.Lockfile, err)
 		}
-		if raw, e := hex.DecodeString(sum); e != nil || len(raw) != sha256.Size {
+		if !filetree.DigestValid(sum) {
 			return nil, errors.New("invalid cache lockfile digest")
 		}
 		parts := []string{scope.Tenant, scope.Owner, scope.Project, runtime.GOOS, runtime.GOARCH, scope.Runtime, m.Tool, m.Lockfile, sum}
@@ -208,8 +162,7 @@ func acquire(ctx context.Context, base string, scope Scope, mounts []Mount, dige
 	}
 	budget := storage.CacheBudget{Root: base, Node: plan.Node, Tenant: plan.Tenant, EntryLimit: plan.EntryBytes, Cleanup: recoverScratch}
 	for {
-		s.hold, err = budget.Reserve(owner, names, plan.ReserveBytes)
-		if !errors.Is(err, storage.ErrCacheBusy) {
+		if s.hold, err = budget.Reserve(owner, names, plan.ReserveBytes); !errors.Is(err, storage.ErrCacheBusy) {
 			break
 		}
 		select {
@@ -221,38 +174,32 @@ func acquire(ctx context.Context, base string, scope Scope, mounts []Mount, dige
 	if err != nil {
 		return nil, err
 	}
-	hold := s.hold
 	done := false
 	defer func() {
 		if !done {
 			s.Close()
 		}
 	}()
-	s.checkout = filepath.Join(hold.Dir, "tree")
+	s.checkout = filepath.Join(s.hold.Dir, "tree")
 	if err = os.Mkdir(s.checkout, 0700); err != nil {
 		return nil, err
 	}
 	if mounted {
-		s.detach, err = mountScratch(ctx, hold.Dir, s.checkout, plan)
-		if err != nil {
+		if s.detach, err = mountScratch(ctx, s.hold.Dir, s.checkout, plan); err != nil {
 			return nil, err
 		}
 	}
+	now := time.Now()
 	for i := range s.Entries {
 		entry := &s.Entries[i]
 		entry.Dir = filepath.Join(s.checkout, entry.Tool)
 		if err = os.MkdirAll(entry.key, 0700); err != nil {
 			return nil, err
 		}
-		now := time.Now()
 		if err = os.Chtimes(entry.key, now, now); err != nil {
 			return nil, err
 		}
-		mode := unix.LOCK_SH
-		if entry.Mode == "locked" {
-			mode = unix.LOCK_EX
-		}
-		lock, err := lockKey(ctx, filepath.Join(entry.key, "lock"), mode)
+		lock, err := storage.LockContext(ctx, filepath.Join(entry.key, "lock"), entry.Mode != "locked", 0700, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -276,26 +223,21 @@ func (e Lease) restore(limit int64) error {
 		return err
 	}
 	var head string
-	err := storage.ReadJSON(filepath.Join(e.key, "head"), &head)
-	if errors.Is(err, os.ErrNotExist) {
+	if err := storage.ReadJSON(filepath.Join(e.key, "head"), &head); errors.Is(err, os.ErrNotExist) {
 		return nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return err
 	}
-	raw, err := hex.DecodeString(head)
-	if err != nil || len(raw) != sha256.Size {
+	if !filetree.DigestValid(head) {
 		return errors.New("invalid cache generation")
 	}
 	obj, err := os.Open(filepath.Join(e.key, head+".tar.gz"))
 	if err != nil {
 		return err
 	}
-	st, err := obj.Stat()
-	if err != nil {
+	if st, err := obj.Stat(); err != nil {
 		return errors.Join(err, obj.Close())
-	}
-	if st.Size() > limit {
+	} else if st.Size() > limit {
 		return obj.Close()
 	}
 	h := sha256.New()
@@ -343,28 +285,23 @@ func (s *Set) CheckLockfiles() error {
 		if entry.Mode != "locked" {
 			continue
 		}
-		sum, err := s.digest(entry.Lockfile)
-		if err != nil {
+		if sum, err := s.digest(entry.Lockfile); err != nil {
 			return err
-		}
-		if sum != entry.digest {
+		} else if sum != entry.digest {
 			return fmt.Errorf("dependency lockfile %s changed during execution", entry.Lockfile)
 		}
 	}
 	return nil
 }
 
-// Publish prepares every locked generation while all writer leases are held.
-// The previous heads and archives remain available until every switch is durable.
 func (s *Set) Publish() (err error) {
 	var batch []*cacheUpdate
 	defer func() {
-		for i := len(batch) - 1; i >= 0; i-- {
-			u := batch[i]
+		for _, u := range slices.Backward(batch) {
 			if err != nil && u.switched {
 				if e := u.restoreHead(); e != nil {
 					err = errors.Join(err, fmt.Errorf("restore cache head in %s: %w", u.stage, e))
-					continue // retain both versions for recovery
+					continue
 				}
 			}
 			if err != nil && u.created {
@@ -400,7 +337,7 @@ func (s *Set) Publish() (err error) {
 			return err
 		}
 		u.switched = true
-		if err = syncCacheDir(u.key); err != nil {
+		if err = storage.SyncDir(u.key); err != nil {
 			return err
 		}
 	}
@@ -417,14 +354,6 @@ type cacheUpdate struct {
 	previous, created, switched bool
 }
 
-func syncCacheDir(path string) error {
-	dir, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	return errors.Join(dir.Sync(), dir.Close())
-}
-
 func (u *cacheUpdate) prepare(tree string, limit int64) error {
 	err := os.Link(filepath.Join(u.key, "head"), filepath.Join(u.stage, "previous"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -437,8 +366,7 @@ func (u *cacheUpdate) prepare(tree string, limit int64) error {
 		return err
 	}
 	h := sha256.New()
-	err = filetree.PackLimited(io.MultiWriter(f, h), tree, Format, nil, limit)
-	if err == nil {
+	if err = filetree.PackLimited(io.MultiWriter(f, h), tree, Format, nil, limit); err == nil {
 		err = f.Sync()
 	}
 	if err = errors.Join(err, f.Close()); err != nil {
@@ -468,7 +396,7 @@ func (u *cacheUpdate) restoreHead() error {
 	if err != nil {
 		return err
 	}
-	return syncCacheDir(u.key)
+	return storage.SyncDir(u.key)
 }
 
 func (u *cacheUpdate) prune() error {
@@ -482,9 +410,7 @@ func (u *cacheUpdate) prune() error {
 			if err := filetree.RemoveTree(filepath.Join(u.key, name)); err != nil {
 				return err
 			}
-			continue
-		}
-		if name != filepath.Base(u.archive) && (strings.HasSuffix(name, ".tar.gz") || strings.HasPrefix(name, ".generation-")) {
+		} else if name != filepath.Base(u.archive) && (strings.HasSuffix(name, ".tar.gz") || strings.HasPrefix(name, ".generation-")) {
 			if err := os.Remove(filepath.Join(u.key, name)); err != nil {
 				return err
 			}
@@ -493,8 +419,6 @@ func (u *cacheUpdate) prune() error {
 	return nil
 }
 
-// DiskPlan covers both the on-disk heads and the peak temporary space needed
-// for a checkout and publication. ImageBytes includes ext4 formatting costs.
 type DiskPlan struct{ EntryBytes, DataBytes, ImageBytes, ReserveBytes, Inodes, Node, Tenant int64 }
 
 func Plan(mounts []Mount) (DiskPlan, error) {
@@ -504,14 +428,12 @@ func Plan(mounts []Mount) (DiskPlan, error) {
 		return p, errors.New("cache plan requires mounts")
 	}
 	entry, err := storage.ByteLimit("BASALT_CACHE_ENTRY_BYTES", MaxEntryBytes)
-	if err != nil {
-		return p, err
+	if err == nil {
+		p.Node, err = storage.ByteLimit("BASALT_CACHE_NODE_BYTES", 16<<30)
 	}
-	p.Node, err = storage.ByteLimit("BASALT_CACHE_NODE_BYTES", 16<<30)
-	if err != nil {
-		return p, err
+	if err == nil {
+		p.Tenant, err = storage.ByteLimit("BASALT_CACHE_TENANT_BYTES", 4<<30)
 	}
-	p.Tenant, err = storage.ByteLimit("BASALT_CACHE_TENANT_BYTES", 4<<30)
 	if err != nil {
 		return p, err
 	}
@@ -521,10 +443,8 @@ func Plan(mounts []Mount) (DiskPlan, error) {
 			writers++
 		}
 	}
-	format := (128 + n*32) << 20
-	metadata := (n + 1) * 65536
-	room := min(p.Node, p.Tenant) - format - 2*metadata
-	p.EntryBytes = min(entry, MaxEntryBytes, room/(2*n+writers))
+	format, metadata := (128+n*32)<<20, (n+1)*65536
+	p.EntryBytes = min(entry, MaxEntryBytes, (min(p.Node, p.Tenant)-format-2*metadata)/(2*n+writers))
 	if p.EntryBytes < 1 {
 		return p, errors.New("insufficient cache checkout budget")
 	}

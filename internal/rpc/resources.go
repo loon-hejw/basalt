@@ -28,18 +28,23 @@ func (r Request) ReadOnly() bool {
 	return r.Op == OpRead || r.Op == OpTree || r.Op == OpLog || r.Op == OpLogs || r.Op == OpProcessList || r.Op == OpProcessRead || r.Op == OpProcessCapabilities
 }
 
+type Page[T any] struct {
+	Entries []T    `json:"entries"`
+	Next    string `json:"next,omitempty"`
+}
+
 type TreeEntry struct {
 	Name string `json:"name"`
 	Kind string `json:"kind"`
 }
 
-type TreePage struct {
-	Entries []TreeEntry `json:"entries"`
-	Next    string      `json:"next,omitempty"`
+type TreePage = Page[TreeEntry]
+
+type LogEntry struct {
+	ID       string    `json:"id"`
+	Finished time.Time `json:"finished_at"`
 }
 
-// DirectoryTree traverses only physical directories below the workspace.
-// A symlink is visible as a link but may not act as a second directory name.
 func DirectoryTree(root *os.Root, r Request, permit func(string) bool) (Result, error) {
 	if err := r.ValidateTool(); err != nil {
 		return Result{}, err
@@ -51,7 +56,7 @@ func DirectoryTree(root *os.Root, r Request, permit func(string) bool) (Result, 
 	if err != nil {
 		return Result{}, err
 	}
-	for _, part := range strings.Split(r.Path, "/") {
+	for part := range strings.SplitSeq(r.Path, "/") {
 		fd, e := unix.Openat(int(dir.Fd()), part, unix.O_NOFOLLOW|unix.O_DIRECTORY|unix.O_RDONLY|unix.O_CLOEXEC, 0)
 		dir.Close()
 		if e != nil {
@@ -84,8 +89,6 @@ func DirectoryTree(root *os.Root, r Request, permit func(string) bool) (Result, 
 	return Result{Data: b}, err
 }
 
-// RecordExec stores the same bounded output that the caller is allowed to see.
-// Its parent is operator-owned, outside the sandbox's writable workspace.
 func RecordExec(taskDir string, run func() (Result, error)) (Result, error) {
 	key, err := id.New()
 	if err != nil {
@@ -114,11 +117,6 @@ func RecordExec(taskDir string, run func() (Result, error)) (Result, error) {
 	return res, trimLogs(lock, key+".json")
 }
 
-type LogEntry struct {
-	ID       string    `json:"id"`
-	Finished time.Time `json:"finished_at"`
-}
-
 func ExecutionLogs(taskDir string, r Request) (Result, error) {
 	if err := r.ValidateTool(); err != nil {
 		return Result{}, err
@@ -137,7 +135,7 @@ func ExecutionLogs(taskDir string, r Request) (Result, error) {
 	f, err := os.Open(dir)
 	if err == nil {
 		defer f.Close()
-		if err := unix.Flock(int(f.Fd()), unix.LOCK_SH); err != nil {
+		if err = unix.Flock(int(f.Fd()), unix.LOCK_SH); err != nil {
 			return Result{}, err
 		}
 		items, err = firstPage(f, func(e os.DirEntry) bool {
@@ -148,11 +146,7 @@ func ExecutionLogs(taskDir string, r Request) (Result, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Result{}, err
 	}
-	type page struct {
-		Entries []LogEntry `json:"entries"`
-		Next    string     `json:"next,omitempty"`
-	}
-	out := page{Entries: []LogEntry{}}
+	out := Page[LogEntry]{Entries: []LogEntry{}}
 	for _, item := range items {
 		key, ok := strings.CutSuffix(item.Name(), ".json")
 		if !ok || !id.Valid(key) || key <= r.Cursor {
@@ -172,7 +166,6 @@ func ExecutionLogs(taskDir string, r Request) (Result, error) {
 	return Result{Data: b}, err
 }
 
-// Walk bounded batches even for directories created before retention was enabled.
 func walkEntries(dir *os.File, visit func(os.DirEntry) error) error {
 	for {
 		batch, err := dir.ReadDir(128)
@@ -225,8 +218,6 @@ func firstPage(dir *os.File, allow func(os.DirEntry) bool) ([]os.DirEntry, error
 }
 
 func trimLogs(dir *os.File, keep string) error {
-	const maxCount = 1000
-	const maxBytes = 32 << 20
 	protected, err := os.Stat(filepath.Join(dir.Name(), keep))
 	if err != nil {
 		return err
@@ -249,7 +240,7 @@ func trimLogs(dir *os.File, keep string) error {
 		}
 		total += st.Size()
 		heap.Push(&h, st)
-		for h.Len() > 0 && (h.Len()+1 > maxCount || total > maxBytes) {
+		for h.Len() > 0 && (h.Len()+1 > 1000 || total > 32<<20) {
 			old := heap.Pop(&h).(os.FileInfo)
 			if err := os.Remove(filepath.Join(dir.Name(), old.Name())); err != nil {
 				return err

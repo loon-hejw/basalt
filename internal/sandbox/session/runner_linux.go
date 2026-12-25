@@ -1,11 +1,10 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"github.com/hejw/basalt/internal/cachemount"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,45 +12,75 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/hejw/basalt/internal/cachemount"
 	"github.com/hejw/basalt/internal/cgroups"
 	"github.com/hejw/basalt/internal/core/process"
 	"github.com/hejw/basalt/internal/core/userns"
+	"github.com/hejw/basalt/internal/driver"
 	"github.com/hejw/basalt/internal/driver/container/isolation"
 	"github.com/hejw/basalt/internal/policy"
 	"github.com/hejw/basalt/internal/rpc"
 )
 
 func (m *Manager) toolBin() string { return filepath.Join(m.runtimeDir, "rootfs", "usr", "bin") }
+func (m *Manager) python() string  { return "/usr/bin/python3" }
 
-func (m *Manager) python() string { return "/usr/bin/python3" }
+func (m *Manager) platformIsolation(ctx context.Context) (string, error) {
+	err := m.probeImageIsolation(ctx)
+	if err == nil {
+		return "userns", nil
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if !m.HasBundle() || os.Geteuid() == 0 || isolation.LandlockABI() < 3 {
+		return "", fmt.Errorf("userns isolation unavailable, no offline Landlock backend: %w", err)
+	}
+	return "landlock", nil
+}
 
-func (m *Manager) runCommand(ctx context.Context, dir string, t Task, opts execution, req rpc.Request) (rpc.Result, error) {
-	ws := opts.workspace
-	if ws == "" {
-		ws = filepath.Join(dir, "workspace")
-		if t.Workspace != nil {
-			ws = m.slot(t.ID).Work()
+func (m *Manager) chooseIsolation(ctx context.Context, w *Workload) error {
+	w.Isolation = "userns"
+	p := w.Spec.Policy
+	if p == nil {
+		return nil
+	}
+	mode := m.isolation
+	if mode == "" {
+		var err error
+		if mode, err = m.platformIsolation(ctx); err != nil {
+			return err
 		}
 	}
-	c := isolation.Config{CacheMounts: opts.caches, BundleRoot: filepath.Join(m.runtimeDir, "rootfs"), Workspace: ws, Home: filepath.Join(dir, "home"), Temp: filepath.Join(dir, "tmp"), WorkingDir: "/workspace", Args: req.Args}
-	c.Env = []string{"PATH=/workspace/.venv/bin:/usr/local/bin:/usr/bin:/bin", "HOME=/home/sandbox", "TMPDIR=/tmp", "VIRTUAL_ENV=/workspace/.venv", "SHELL=/bin/bash", "LANG=C.UTF-8", "PYTHONNOUSERSITE=1", "PIP_DISABLE_PIP_VERSION_CHECK=1", "npm_config_update_notifier=false", "GIT_TERMINAL_PROMPT=0"}
+	if mode == "landlock" {
+		if !p.AllowLandlock {
+			return errors.New("user namespace unavailable; this policy requires full isolation")
+		}
+		if w.Spec.Image != "" || w.Spec.Network == driver.NetEgress || !m.HasBundle() || len(w.Spec.CacheMounts) > 0 {
+			return errors.New("Landlock process mode requires an offline bundle without OCI, credentials or cache mounts")
+		}
+	}
+	w.Isolation = mode
+	return nil
+}
+
+func (m *Manager) runCommand(ctx context.Context, dir string, t Task, opts execution, req rpc.Request) (rpc.Result, error) {
+	ws := m.resolveWorkspace(dir, t, opts)
+	c := isolation.Config{
+		CacheMounts: opts.caches, BundleRoot: filepath.Join(m.runtimeDir, "rootfs"),
+		Workspace: ws, Home: filepath.Join(dir, "home"), Temp: filepath.Join(dir, "tmp"),
+		WorkingDir: "/workspace", Args: req.Args,
+		Env: []string{"PATH=/workspace/.venv/bin:/usr/local/bin:/usr/bin:/bin", "HOME=/home/sandbox", "TMPDIR=/tmp", "VIRTUAL_ENV=/workspace/.venv", "SHELL=/bin/bash", "LANG=C.UTF-8", "PYTHONNOUSERSITE=1", "PIP_DISABLE_PIP_VERSION_CHECK=1", "npm_config_update_notifier=false", "GIT_TERMINAL_PROMPT=0"},
+	}
 	if w := t.Workload; w != nil {
 		if w.ImageRoot != "" {
-			c.ImageRoot = w.ImageRoot
-			c.ImageLayers = w.ImageLayers
+			c.ImageRoot, c.ImageLayers, c.WorkingDir = w.ImageRoot, w.ImageLayers, cmp.Or(w.ImageDir, "/")
 			if w.Spec.WritableRoot {
 				c.WritableLayer = dir
 			}
-			c.WorkingDir = "/"
 			c.Env = process.AppendImageEnv([]string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/home/sandbox", "TMPDIR=/tmp"}, w.ImageEnv)
-			if w.ImageDir != "" {
-				c.WorkingDir = w.ImageDir
-			}
 		}
-		c.Env = append(c.Env, w.Spec.Env...)
-		if w.Spec.WorkingDir != "" {
-			c.WorkingDir = w.Spec.WorkingDir
-		}
+		c.Env, c.WorkingDir = append(c.Env, w.Spec.Env...), cmp.Or(w.Spec.WorkingDir, c.WorkingDir)
 		if len(c.Args) == 0 {
 			c.Args = w.ImageArgs
 		}
@@ -68,16 +97,11 @@ func (m *Manager) runCommand(ctx context.Context, dir string, t Task, opts execu
 	}
 	p := t.SecurityPolicy()
 	if len(opts.processFiles) > 0 {
-		c.Resident = true
-		c.WorkspaceParent = dir
+		c.Resident, c.WorkspaceParent, c.ProcessFiles, c.ProcessPolicy = true, dir, opts.processFiles, p
 		var err error
-		c.WorkspaceRelative, err = filepath.Rel(dir, ws)
-		if err != nil || !filepath.IsLocal(c.WorkspaceRelative) {
+		if c.WorkspaceRelative, err = filepath.Rel(dir, ws); err != nil || !filepath.IsLocal(c.WorkspaceRelative) {
 			return rpc.Result{}, errors.New("workspace must be inside its task directory")
 		}
-
-		c.ProcessFiles = opts.processFiles
-		c.ProcessPolicy = p
 		if t.Workload != nil {
 			c.ProcessCaches = slices.Clone(t.Workload.Spec.CacheMounts)
 			slices.SortFunc(c.ProcessCaches, func(a, b cachemount.Mount) int { return strings.Compare(a.Tool, b.Tool) })
@@ -101,20 +125,12 @@ func (m *Manager) runCommand(ctx context.Context, dir string, t Task, opts execu
 		}
 		defer os.RemoveAll(temp)
 		c.ProxySocket = filepath.Join(temp, "http.sock")
-		l, err := net.Listen("unix", c.ProxySocket)
+		_, _, caPath, cleanup, err := m.openProxy(ctx, "unix", c.ProxySocket, temp, t)
 		if err != nil {
 			return rpc.Result{}, err
 		}
-		server, ca, err := m.serveProxy(ctx, l, t)
-		if err != nil {
-			return rpc.Result{}, err
-		}
-		defer server.Close()
-		if len(ca) > 0 {
-			c.CAFile = filepath.Join(temp, "ca.pem")
-			if err := policy.WriteTrustBundle(c.CAFile, ca); err != nil {
-				return rpc.Result{}, err
-			}
+		defer cleanup()
+		if c.CAFile = caPath; c.CAFile != "" {
 			c.Env = p.TrustEnv(c.Env, policy.GuestCA)
 		}
 		c.ProxyBinary = filepath.Join(c.BundleRoot, "usr/local/bin/basalt-proxy")
@@ -169,11 +185,9 @@ func (m *Manager) probeImageIsolation(ctx context.Context) error {
 	if res.ExitCode != 0 {
 		return fmt.Errorf("OCI isolation probe: %s", res.Stderr)
 	}
-	proof, err := os.ReadFile(filepath.Join(cfg.Workspace, "isolation-proof"))
-	if err != nil {
+	if proof, err := os.ReadFile(filepath.Join(cfg.Workspace, "isolation-proof")); err != nil {
 		return err
-	}
-	if string(proof) != "ok" {
+	} else if string(proof) != "ok" {
 		return errors.New("OCI probe did not update its private workspace")
 	}
 	return nil
@@ -211,8 +225,12 @@ func (w *Workload) pidLimit() int {
 	return 0
 }
 
+func (w *Workload) hasQuota() bool {
+	return w != nil && (w.Spec.CPUs > 0 || w.Spec.MemoryMiB > 0 || w.pidLimit() > 0)
+}
+
 func taskQuota(id string, w *Workload, canCreate bool) (*os.File, error) {
-	if w == nil || w.Spec.CPUs == 0 && w.Spec.MemoryMiB == 0 && w.pidLimit() == 0 {
+	if !w.hasQuota() {
 		return nil, nil
 	}
 	root, err := quotaRoot()
@@ -232,17 +250,17 @@ func taskQuota(id string, w *Workload, canCreate bool) (*os.File, error) {
 		return nil, fmt.Errorf("allocate delegated cgroup: %w", err)
 	}
 	if n := w.pidLimit(); n > 0 {
-		if err := group.SetPids(n); err != nil {
+		if err = group.SetPids(n); err != nil {
 			return nil, errors.Join(err, group.Delete())
 		}
 	}
 	if w.Spec.MemoryMiB > 0 {
-		if err := group.SetMemory(strconv.Itoa(w.Spec.MemoryMiB) + "m"); err != nil {
+		if err = group.SetMemory(strconv.Itoa(w.Spec.MemoryMiB) + "m"); err != nil {
 			return nil, errors.Join(err, group.Delete())
 		}
 	}
 	if w.Spec.CPUs > 0 {
-		if err := group.SetCPU(strconv.FormatFloat(w.Spec.CPUs, 'f', -1, 64)); err != nil {
+		if err = group.SetCPU(strconv.FormatFloat(w.Spec.CPUs, 'f', -1, 64)); err != nil {
 			return nil, errors.Join(err, group.Delete())
 		}
 	}
@@ -258,15 +276,14 @@ func prepareQuota(id string, w *Workload) error {
 }
 
 func removeQuota(id string, w *Workload) error {
-	if w == nil || w.Spec.CPUs == 0 && w.Spec.MemoryMiB == 0 && w.pidLimit() == 0 {
+	if !w.hasQuota() {
 		return nil
 	}
 	root, err := quotaRoot()
 	if err != nil {
 		return err
 	}
-	err = os.Remove(filepath.Join(root, id))
-	if errors.Is(err, os.ErrNotExist) {
+	if err = os.Remove(filepath.Join(root, id)); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	return err

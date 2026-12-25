@@ -2,6 +2,7 @@ package egress
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,7 +20,6 @@ import (
 
 var errL7Denied = errors.New("request denied by L7 egress policy")
 
-// AuditEvent captures an L7 egress decision without ever recording secret values or Authorization headers.
 type AuditEvent struct {
 	Timestamp time.Time `json:"timestamp"`
 	Host      string    `json:"host"`
@@ -29,7 +29,6 @@ type AuditEvent struct {
 	Reason    string    `json:"reason,omitempty"`
 }
 
-// CredentialValue is a dynamically resolved short-lived secret returned by a CredentialProvider.
 type CredentialValue struct {
 	Name   string `json:"name"`
 	Host   string `json:"host"`
@@ -38,17 +37,13 @@ type CredentialValue struct {
 	Value  string `json:"value"`
 }
 
-// CredentialProvider supplies short-lived host credentials (e.g., from Vault or STS)
-// without ever placing plaintext secrets inside the sandbox.
 type CredentialProvider interface {
 	Resolve(ctx context.Context, spec *policy.Policy, tenant, owner string) ([]CredentialValue, error)
 }
 
-// HTTPVaultProvider fetches dynamic credentials from an external HTTPS Vault/STS endpoint.
 type HTTPVaultProvider struct {
-	BaseURL    string
-	Token      string
-	HTTPClient *http.Client
+	BaseURL, Token string
+	HTTPClient     *http.Client
 }
 
 func (v *HTTPVaultProvider) Resolve(ctx context.Context, spec *policy.Policy, tenant, owner string) ([]CredentialValue, error) {
@@ -59,16 +54,11 @@ func (v *HTTPVaultProvider) Resolve(ctx context.Context, spec *policy.Policy, te
 	if err != nil || u.Scheme != "https" || u.Host == "" {
 		return nil, errors.New("vault credential provider requires an HTTPS BaseURL")
 	}
-	body, err := json.Marshal(map[string]any{
-		"tenant":  tenant,
-		"owner":   owner,
-		"secrets": spec.Secrets,
-	})
+	body, err := json.Marshal(map[string]any{"tenant": tenant, "owner": owner, "secrets": spec.Secrets})
 	if err != nil {
 		return nil, err
 	}
-	endpoint := strings.TrimRight(v.BaseURL, "/") + "/v1/credentials/issue"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(v.BaseURL, "/")+"/v1/credentials/issue", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -76,10 +66,7 @@ func (v *HTTPVaultProvider) Resolve(ctx context.Context, spec *policy.Policy, te
 	if v.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+v.Token)
 	}
-	hc := v.HTTPClient
-	if hc == nil {
-		hc = &http.Client{Timeout: 10 * time.Second}
-	}
+	hc := cmp.Or(v.HTTPClient, &http.Client{Timeout: 10 * time.Second})
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
@@ -95,8 +82,6 @@ func (v *HTTPVaultProvider) Resolve(ctx context.Context, spec *policy.Policy, te
 	return out, nil
 }
 
-// CheckL7 enforces optional Policy.HTTPRules for host. If no rules target host,
-// it returns (nil, nil) with zero overhead.
 func (p *Policy) CheckL7(host string, r *http.Request) ([]string, error) {
 	if len(p.HTTPRules) == 0 {
 		return nil, nil
@@ -114,10 +99,7 @@ func (p *Policy) CheckL7(host string, r *http.Request) ([]string, error) {
 	if len(matching) == 0 {
 		return nil, nil
 	}
-	rawPath := r.URL.Path
-	if rawPath == "" {
-		rawPath = "/"
-	}
+	rawPath := cmp.Or(r.URL.Path, "/")
 	cleanPath := path.Clean(rawPath)
 	if !strings.HasPrefix(cleanPath, "/") || strings.Contains(rawPath, "..") {
 		p.emitAudit(normHost, r.Method, cleanPath, "deny", "invalid path")
@@ -128,17 +110,10 @@ func (p *Policy) CheckL7(host string, r *http.Request) ([]string, error) {
 		if len(rule.Methods) > 0 && !slices.Contains(rule.Methods, method) {
 			continue
 		}
-		if len(rule.PathPrefixes) > 0 {
-			matched := false
-			for _, pfx := range rule.PathPrefixes {
-				if cleanPath == pfx || strings.HasPrefix(cleanPath, strings.TrimRight(pfx, "/")+"/") || pfx == "/" {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				continue
-			}
+		if len(rule.PathPrefixes) > 0 && !slices.ContainsFunc(rule.PathPrefixes, func(pfx string) bool {
+			return pfx == "/" || cleanPath == pfx || strings.HasPrefix(cleanPath, strings.TrimRight(pfx, "/")+"/")
+		}) {
+			continue
 		}
 		p.emitAudit(normHost, method, cleanPath, "allow", "")
 		return rule.RedactHeaders, nil
@@ -148,15 +123,7 @@ func (p *Policy) CheckL7(host string, r *http.Request) ([]string, error) {
 }
 
 func (p *Policy) emitAudit(host, method, reqPath, decision, reason string) {
-	if p.Audit == nil {
-		return
+	if p.Audit != nil {
+		p.Audit(AuditEvent{Timestamp: time.Now().UTC(), Host: host, Method: method, Path: reqPath, Decision: decision, Reason: reason})
 	}
-	p.Audit(AuditEvent{
-		Timestamp: time.Now().UTC(),
-		Host:      host,
-		Method:    method,
-		Path:      reqPath,
-		Decision:  decision,
-		Reason:    reason,
-	})
 }

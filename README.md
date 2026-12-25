@@ -9,9 +9,10 @@ basalt is a Go runtime for AI sandboxes and Linux containers. Use `basalt sandbo
 | Use case | CLI | Workload | Host requirements |
 | --- | --- | --- | --- |
 | Run agent code on Linux | `sandbox --driver container` | Bundled Linux tools or a host-architecture OCI image | Linux user namespaces and cgroup v2 |
-| Give each agent its own Linux kernel | `sandbox --driver microvm` | Firecracker boot template with an optional OCI workload image | Linux with KVM and a configured storage profile |
-| Run agent tools locally on a Mac | `sandbox --driver native` | macOS tools from the offline bundle | Apple Silicon macOS with Seatbelt |
-| Run a long-lived Linux service | `run` | Linux OCI image, named volumes and published ports | Linux with root access, user namespaces, cgroup v2 and OverlayFS |
+| Give each agent its own Linux kernel | `sandbox --driver microvm` | Firecracker boot template with an optional OCI workload image, memory snapshots, checkpoints & rollouts | Linux with KVM and a configured storage profile |
+| Run agent tools locally on a Mac | `sandbox --driver native` | macOS tools from the offline bundle (plus experimental Apple Virtualization `vz` helper) | Apple Silicon macOS with Seatbelt |
+| Run GUI / mobile agents | `sandbox --driver desktopvm` / `android` | Linux/Windows desktop VMs (`basalt-gui-agent`, `basalt-guest-windows`) and Android mobile sandboxes | Host virtualization / Android runtime and template images |
+| Run a long-lived Linux service | `run` | Linux OCI image, named volumes, bridge / `macvlan` / `host` networking and published ports | Linux with root access, user namespaces, cgroup v2 and OverlayFS |
 
 ## Run Python in a sandbox
 
@@ -67,9 +68,9 @@ Image pulls and imports allow up to 4 GiB and 250,000 entries per layer by defau
 
 In 50 Linux arm64 trials with a 1 GiB image, first creation through command completion after import took **28.04 ms P50** and **92.25 ms P95**. Including import, P50 was **1,059.55 ms**. [Measurement conditions and raw samples](docs/plans/2026-12-02-phase2-implementation.md)
 
-Linux container and Firecracker sessions support background processes, reconnectable PTYs and authenticated browser previews. Use `basalt exec -it` to open a terminal in a classic container. The remote CLI, Python and TypeScript clients use the same controller API. [SDK examples](sdk/README.md) · [HTTP and WebSocket contract](docs/openapi.yaml)
+Linux container and Firecracker sessions support background processes, reconnectable PTYs, memory snapshots (`pause`/`resume`), `checkpoint`/`rewind`/memory `fork`, cross-node rollout cloning, authenticated browser/CDP previews (`basalt-router`), and multimodal templates (`code-interpreter`, `browser`, `desktop`, `windows`, `android`). Use `basalt exec -it` to open a terminal in a classic container. The remote CLI, local Unix daemon (`Client.local`), and Python/TypeScript SDKs (`BrowserSession`, `DesktopClient`, `MobileClient`, `RolloutPool`) share the same controller API. [SDK examples](sdk/README.md) · [HTTP and WebSocket contract](docs/openapi.yaml)
 
-Lazy pulls, memory-state resume and Kubernetes integration are planned for later phases. [Architecture and roadmap](docs/specs/2026-12-02-phase2-to-phase4-roadmap-design.md)
+Kubernetes and cloud-native integration includes `basalt-k8s-controller`, `containerd-shim-basalt-v2` / `basalt-microvm-oci`, and `basalt-net-bridge` (a virtual K8s network node bridging external LBs with cluster CNI/Service planes). [Architecture and design docs](docs/README.md) · [Sandbox & cluster guide](sandbox/README.md)
 
 ## License
 

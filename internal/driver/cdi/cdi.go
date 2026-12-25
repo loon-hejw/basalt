@@ -1,6 +1,4 @@
-// Package cdi parses and validates Container Device Interface (CDI v0.6-v0.8)
-// JSON specifications for non-privileged GPU / accelerator attachment.
-// It fails closed on hooks, writable host bind mounts, or path traversal.
+// Package cdi parses and validates Container Device Interface (CDI v0.6-v0.8) JSON specifications.
 package cdi
 
 import (
@@ -12,18 +10,16 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-)
 
-// DefaultSpecDirs are the standard CDI specification search directories.
-var DefaultSpecDirs = []string{"/etc/cdi", "/var/run/cdi"}
+	"github.com/hejw/basalt/internal/core/storage"
+)
 
 var (
-	vendorRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$`)
-	classRe  = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$`)
-	nameRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]*$`)
+	DefaultSpecDirs = []string{"/etc/cdi", "/var/run/cdi"}
+	segmentRe       = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$`)
+	nameRe          = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]*$`)
 )
 
-// Spec is a CDI JSON specification (v0.6.0 - v0.8.0).
 type Spec struct {
 	Version        string         `json:"cdiVersion"`
 	Kind           string         `json:"kind"`
@@ -31,13 +27,11 @@ type Spec struct {
 	ContainerEdits ContainerEdits `json:"containerEdits,omitempty"`
 }
 
-// Device describes one named CDI device inside a Spec.
 type Device struct {
 	Name           string         `json:"name"`
 	ContainerEdits ContainerEdits `json:"containerEdits,omitempty"`
 }
 
-// ContainerEdits describes device nodes, read-only mounts, and environment variables.
 type ContainerEdits struct {
 	Env         []string          `json:"env,omitempty"`
 	DeviceNodes []DeviceNode      `json:"deviceNodes,omitempty"`
@@ -45,20 +39,18 @@ type ContainerEdits struct {
 	Hooks       []json.RawMessage `json:"hooks,omitempty"`
 }
 
-// DeviceNode describes a character/block device node under /dev/.
 type DeviceNode struct {
-	Path          string `json:"path"`
-	HostPath      string `json:"hostPath,omitempty"`
-	Type          string `json:"type,omitempty"`
-	Major         *int64 `json:"major,omitempty"`
-	Minor         *int64 `json:"minor,omitempty"`
-	FileMode      *int64 `json:"fileMode,omitempty"`
-	Permissions   string `json:"permissions,omitempty"`
-	UID           *int64 `json:"uid,omitempty"`
-	GID           *int64 `json:"gid,omitempty"`
+	Path        string `json:"path"`
+	HostPath    string `json:"hostPath,omitempty"`
+	Type        string `json:"type,omitempty"`
+	Major       *int64 `json:"major,omitempty"`
+	Minor       *int64 `json:"minor,omitempty"`
+	FileMode    *int64 `json:"fileMode,omitempty"`
+	Permissions string `json:"permissions,omitempty"`
+	UID         *int64 `json:"uid,omitempty"`
+	GID         *int64 `json:"gid,omitempty"`
 }
 
-// Mount describes a read-only library/driver mount from host to container.
 type Mount struct {
 	HostPath      string   `json:"hostPath"`
 	ContainerPath string   `json:"containerPath"`
@@ -66,22 +58,14 @@ type Mount struct {
 	Options       []string `json:"options,omitempty"`
 }
 
-// ValidDeviceID reports whether id is a valid fully-qualified CDI device ID
-// of the form "<vendor>/<class>=<name>".
 func ValidDeviceID(id string) bool {
 	kind, name, ok := strings.Cut(id, "=")
-	if !ok || !nameRe.MatchString(name) || strings.Contains(name, "..") {
-		return false
-	}
-	return validKind(kind)
+	return ok && nameRe.MatchString(name) && !strings.Contains(name, "..") && validKind(kind)
 }
 
 func validKind(kind string) bool {
 	vendor, class, ok := strings.Cut(kind, "/")
-	if !ok || strings.Contains(class, "/") {
-		return false
-	}
-	return vendorRe.MatchString(vendor) && classRe.MatchString(class)
+	return ok && !strings.Contains(class, "/") && segmentRe.MatchString(vendor) && segmentRe.MatchString(class)
 }
 
 func cleanAbsPath(p string) bool {
@@ -107,10 +91,8 @@ func validateEdits(e ContainerEdits) error {
 		if d.Type != "" && d.Type != "c" && d.Type != "b" {
 			return fmt.Errorf("unsupported CDI device node type %q", d.Type)
 		}
-		for _, ch := range d.Permissions {
-			if ch != 'r' && ch != 'w' && ch != 'm' {
-				return fmt.Errorf("invalid CDI device permissions %q", d.Permissions)
-			}
+		if strings.Trim(d.Permissions, "rwm") != "" {
+			return fmt.Errorf("invalid CDI device permissions %q", d.Permissions)
 		}
 	}
 	for _, m := range e.Mounts {
@@ -127,21 +109,16 @@ func validateEdits(e ContainerEdits) error {
 	return nil
 }
 
-// Registry holds validated CDI specs indexed by device ID.
 type Registry struct {
 	specs   map[string]Spec
 	devices map[string]ContainerEdits
 }
 
-// Load reads and validates all *.json CDI specs from dirs (defaulting to DefaultSpecDirs).
 func Load(dirs ...string) (*Registry, error) {
 	if len(dirs) == 0 {
 		dirs = DefaultSpecDirs
 	}
-	r := &Registry{
-		specs:   map[string]Spec{},
-		devices: map[string]ContainerEdits{},
-	}
+	r := &Registry{specs: map[string]Spec{}, devices: map[string]ContainerEdits{}}
 	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)
 		if errors.Is(err, os.ErrNotExist) {
@@ -154,12 +131,8 @@ func Load(dirs ...string) (*Registry, error) {
 			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 				continue
 			}
-			raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-			if err != nil {
-				return nil, err
-			}
 			var spec Spec
-			if err := json.Unmarshal(raw, &spec); err != nil {
+			if err := storage.ReadJSON(filepath.Join(dir, entry.Name()), &spec); err != nil {
 				return nil, fmt.Errorf("parse CDI spec %s: %w", entry.Name(), err)
 			}
 			if err := r.Add(spec); err != nil {
@@ -170,7 +143,6 @@ func Load(dirs ...string) (*Registry, error) {
 	return r, nil
 }
 
-// Add validates and registers a CDI spec.
 func (r *Registry) Add(spec Spec) error {
 	if !strings.HasPrefix(spec.Version, "0.6.") && !strings.HasPrefix(spec.Version, "0.7.") && !strings.HasPrefix(spec.Version, "0.8.") {
 		return fmt.Errorf("unsupported cdiVersion %q", spec.Version)
@@ -201,11 +173,15 @@ func (r *Registry) Add(spec Spec) error {
 	return nil
 }
 
-// Resolve merges global and per-device ContainerEdits for the requested CDI device IDs.
+func (e *ContainerEdits) appendFrom(src ContainerEdits) {
+	e.Env = append(e.Env, src.Env...)
+	e.DeviceNodes = append(e.DeviceNodes, src.DeviceNodes...)
+	e.Mounts = append(e.Mounts, src.Mounts...)
+}
+
 func (r *Registry) Resolve(deviceIDs []string) (ContainerEdits, error) {
 	var merged ContainerEdits
-	seenKind := map[string]bool{}
-	seenDev := map[string]bool{}
+	seenKind, seenDev := map[string]bool{}, map[string]bool{}
 	for _, id := range deviceIDs {
 		if !ValidDeviceID(id) {
 			return ContainerEdits{}, fmt.Errorf("invalid CDI device ID %q", id)
@@ -218,27 +194,19 @@ func (r *Registry) Resolve(deviceIDs []string) (ContainerEdits, error) {
 		if !ok {
 			return ContainerEdits{}, fmt.Errorf("unknown CDI device %q", id)
 		}
-		kind, _, _ := strings.Cut(id, "=")
-		if !seenKind[kind] {
+		if kind, _, _ := strings.Cut(id, "="); !seenKind[kind] {
 			seenKind[kind] = true
-			spec := r.specs[kind]
-			merged.Env = append(merged.Env, spec.ContainerEdits.Env...)
-			merged.DeviceNodes = append(merged.DeviceNodes, spec.ContainerEdits.DeviceNodes...)
-			merged.Mounts = append(merged.Mounts, spec.ContainerEdits.Mounts...)
+			merged.appendFrom(r.specs[kind].ContainerEdits)
 		}
-		merged.Env = append(merged.Env, devEdits.Env...)
-		merged.DeviceNodes = append(merged.DeviceNodes, devEdits.DeviceNodes...)
-		merged.Mounts = append(merged.Mounts, devEdits.Mounts...)
+		merged.appendFrom(devEdits)
 	}
 	return merged, nil
 }
 
-// GPUCount returns the number of registered CDI devices whose class is "gpu".
 func (r *Registry) GPUCount() int {
 	n := 0
 	for id := range r.devices {
-		kind, _, _ := strings.Cut(id, "=")
-		if strings.HasSuffix(kind, "/gpu") {
+		if kind, _, _ := strings.Cut(id, "="); strings.HasSuffix(kind, "/gpu") {
 			n++
 		}
 	}

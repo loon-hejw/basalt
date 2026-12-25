@@ -5,24 +5,27 @@ package session
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/hejw/basalt/internal/cachemount"
 	"github.com/hejw/basalt/internal/core/filetree"
 	taskid "github.com/hejw/basalt/internal/core/id"
 	"github.com/hejw/basalt/internal/core/safefs"
+	"github.com/hejw/basalt/internal/core/storage"
 	"github.com/hejw/basalt/internal/core/taskstate"
 	"github.com/hejw/basalt/internal/diskquota"
 	"github.com/hejw/basalt/internal/driver"
+	"github.com/hejw/basalt/internal/egress"
+	"github.com/hejw/basalt/internal/policy"
 	"github.com/hejw/basalt/internal/rpc"
 	"github.com/hejw/basalt/internal/snapshot"
 	"github.com/hejw/basalt/internal/workspace"
@@ -30,13 +33,11 @@ import (
 )
 
 type Manager struct {
-	isolation                     string
-	runtimeDir, tasksDir, version string
-	profiles                      map[string]snapshot.Profile
-	stores                        map[string]snapshot.Backend
+	isolation, runtimeDir, tasksDir, version string
+	profiles                                 map[string]snapshot.Profile
+	stores                                   map[string]snapshot.Backend
 }
 
-// Workload holds the immutable image root and the session's creation options.
 type Workload struct {
 	PidsMax     int         `json:"pids_max,omitempty"`
 	Isolation   string      `json:"isolation_mode,omitempty"`
@@ -49,20 +50,17 @@ type Workload struct {
 	ImageArgs   []string    `json:"image_args,omitempty"`
 }
 
-// A missing kernel cgroup must be restored under the exclusive task lease.
 var errMissingQuota = errors.New("task cgroup needs initialization")
 
 type execution struct {
-	processFiles   []*os.File
-	caches         []cachemount.Lease
-	record         bool
-	bootstrap      bool
-	sharedLease    bool
-	workspace      string
-	workdir        string
-	stdin          io.Reader
-	env            []string
-	stdout, stderr io.Writer
+	processFiles               []*os.File
+	caches                     []cachemount.Lease
+	record, bootstrap          bool
+	sharedLease                bool
+	workspace, workdir         string
+	stdin                      io.Reader
+	env                        []string
+	stdout, stderr             io.Writer
 }
 
 type Task struct {
@@ -80,30 +78,25 @@ func Open(bundle string) (*Manager, error) {
 	return OpenAt(bundle, filepath.Join(bundle, "data", "tasks"))
 }
 
-// OpenAt accepts an empty bundle for OCI-only Linux installations.
 func OpenAt(bundle, tasks string) (*Manager, error) {
 	var err error
 	if bundle != "" {
-		bundle, err = filepath.EvalSymlinks(bundle)
+		if bundle, err = filepath.EvalSymlinks(bundle); err != nil {
+			return nil, err
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	m := &Manager{stores: map[string]snapshot.Backend{}, runtimeDir: filepath.Join(bundle, "runtime"), tasksDir: tasks}
+	m := &Manager{stores: map[string]snapshot.Backend{}, tasksDir: tasks}
 	if bundle != "" {
+		m.runtimeDir = filepath.Join(bundle, "runtime")
 		b, err := os.ReadFile(filepath.Join(m.runtimeDir, "sources.lock"))
 		if err != nil {
 			return nil, fmt.Errorf("open the complete %s release (missing runtime/sources.lock): %w", runtime.GOOS, err)
 		}
 		m.version = fmt.Sprintf("%s-%s-v1-%x", runtime.GOOS, runtime.GOARCH, sha256.Sum256(b))
-		cfg, err := os.ReadFile(filepath.Join(bundle, "config.json"))
-		if err == nil {
-			var c struct {
-				Storage map[string]snapshot.Profile `json:"storage"`
-			}
-			if err = json.Unmarshal(cfg, &c); err != nil {
-				return nil, err
-			}
+		var c struct {
+			Storage map[string]snapshot.Profile `json:"storage"`
+		}
+		if err = storage.ReadJSON(filepath.Join(bundle, "config.json"), &c); err == nil {
 			m.profiles = c.Storage
 			for name, p := range m.profiles {
 				if name == "" || name == "local" {
@@ -117,7 +110,6 @@ func OpenAt(bundle, tasks string) (*Manager, error) {
 			return nil, err
 		}
 	} else {
-		m.runtimeDir = ""
 		m.version = runtime.GOOS + "-" + runtime.GOARCH + "-oci-v1"
 	}
 	if err = os.MkdirAll(m.tasksDir, 0700); err != nil {
@@ -131,24 +123,29 @@ func OpenAt(bundle, tasks string) (*Manager, error) {
 	return m, nil
 }
 
-func (m *Manager) path(id string) string { return filepath.Join(m.tasksDir, id) }
+func (m *Manager) path(id string) string         { return filepath.Join(m.tasksDir, id) }
+func (m *Manager) TaskFile(id string) string     { return filepath.Join(m.path(id), "task.json") }
+func (m *Manager) Inspect(id string) (Task, error) { return m.load(id) }
+func (m *Manager) RuntimeVersion() string        { return m.version }
+func (m *Manager) HasBundle() bool               { return m.runtimeDir != "" }
+func (m *Manager) SupportsDiskQuota() bool       { return diskquota.Supported(m.tasksDir) }
+func save(dir string, t Task) error              { return safefs.WriteJSON(dir, "task.json", t) }
 
-// Existing sessions keep their original directory layout. New disk-limited
-// sessions put mutable files below a project-inheriting directory.
+func (m *Manager) Profiles() []string {
+	profiles := append([]string{"local"}, slices.Collect(maps.Keys(m.profiles))...)
+	slices.Sort(profiles)
+	return profiles
+}
+
 func (m *Manager) dataPath(id string) string {
 	dir := m.path(id)
-	data := filepath.Join(dir, "data")
-	if info, err := os.Lstat(data); err == nil && info.IsDir() {
-		dir = data
-	}
-	private := filepath.Join(dir, "private")
-	if info, err := os.Lstat(private); err == nil && info.IsDir() {
-		return private
+	for _, sub := range []string{"data", "private"} {
+		if info, err := os.Lstat(filepath.Join(dir, sub)); err == nil && info.IsDir() {
+			dir = filepath.Join(dir, sub)
+		}
 	}
 	return dir
 }
-
-func (m *Manager) SupportsDiskQuota() bool { return diskquota.Supported(m.tasksDir) }
 
 func createData(dir string, w *Workload) (string, error) {
 	if w == nil {
@@ -176,20 +173,12 @@ func removeTaskDirectory(dir string) error {
 	return diskquota.Remove(filepath.Join(dir, "data"), func() error { return filetree.RemoveTree(dir) })
 }
 
-func save(dir string, t Task) error {
-	return safefs.WriteJSON(dir, "task.json", t)
-}
-
 func (m *Manager) load(id string) (Task, error) {
 	var t Task
 	if !taskid.Valid(id) {
 		return t, errors.New("invalid task ID")
 	}
-	b, err := os.ReadFile(filepath.Join(m.path(id), "task.json"))
-	if err != nil {
-		return t, err
-	}
-	if err = json.Unmarshal(b, &t); err != nil {
+	if err := storage.ReadJSON(filepath.Join(m.path(id), "task.json"), &t); err != nil {
 		return t, err
 	}
 	if t.ID != id || t.Runtime != m.version {
@@ -209,7 +198,6 @@ func (m *Manager) Running(id string) (Task, error) {
 	return t, err
 }
 
-// Shared leases cover a complete tool call. Lifecycle and snapshot operations drain them first.
 func (m *Manager) lock(ctx context.Context, id string, mode int) (*os.File, error) {
 	return m.lockFile(ctx, id, "lock", mode, os.O_RDWR)
 }
@@ -218,48 +206,30 @@ func (m *Manager) lockFile(ctx context.Context, id, name string, mode, flags int
 	if !taskid.Valid(id) {
 		return nil, errors.New("invalid task ID")
 	}
-	f, err := os.OpenFile(filepath.Join(m.path(id), name), flags, 0600)
-	if err != nil {
-		return nil, err
-	}
-	tick := time.NewTicker(40 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		err = unix.Flock(int(f.Fd()), mode|unix.LOCK_NB)
-		if err == nil {
-			return f, nil
-		}
-		if !errors.Is(err, unix.EWOULDBLOCK) {
-			f.Close()
+	p := filepath.Join(m.path(id), name)
+	if flags&os.O_CREATE == 0 {
+		if _, err := os.Lstat(p); err != nil {
 			return nil, err
 		}
-		select {
-		case <-ctx.Done():
-			f.Close()
-			return nil, ctx.Err()
-		case <-tick.C:
-		}
 	}
+	return storage.LockContext(ctx, p, mode == unix.LOCK_SH, 0700, 0)
 }
 
 func (m *Manager) List() ([]Task, error) {
-	list := []Task{}
 	entries, err := os.ReadDir(m.tasksDir)
 	if err != nil {
 		return nil, err
 	}
+	list := []Task{}
 	for _, e := range entries {
 		if !e.IsDir() || !taskid.Valid(e.Name()) {
 			continue
 		}
-		t, err := m.load(e.Name())
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
+		if t, err := m.load(e.Name()); err == nil {
+			list = append(list, t)
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
-		list = append(list, t)
 	}
 	return list, nil
 }
@@ -291,8 +261,7 @@ func (m *Manager) Doctor(ctx context.Context) error {
 		}
 	}
 	var err error
-	m.isolation, err = m.platformIsolation(ctx)
-	if err != nil {
+	if m.isolation, err = m.platformIsolation(ctx); err != nil {
 		return err
 	}
 	dir, err := os.MkdirTemp(m.tasksDir, ".doctor-")
@@ -319,19 +288,46 @@ func (m *Manager) Doctor(ctx context.Context) error {
 	return nil
 }
 
-func (m *Manager) TaskFile(id string) string { return filepath.Join(m.path(id), "task.json") }
-
-func (m *Manager) Inspect(id string) (Task, error) { return m.load(id) }
-
-func (m *Manager) RuntimeVersion() string { return m.version }
-
-func (m *Manager) HasBundle() bool { return m.runtimeDir != "" }
-
-func (m *Manager) Profiles() []string {
-	profiles := []string{"local"}
-	for p := range m.profiles {
-		profiles = append(profiles, p)
+func (m *Manager) resolveWorkspace(dir string, t Task, opts execution) string {
+	if opts.workspace != "" {
+		return opts.workspace
 	}
-	slices.Sort(profiles)
-	return profiles
+	if t.Workspace != nil {
+		return m.slot(t.ID).Work()
+	}
+	return filepath.Join(dir, "workspace")
+}
+
+func (m *Manager) openProxy(ctx context.Context, network, addr, caDir string, t Task) (srv *egress.Server, lAddr, caPath string, cleanup func(), err error) {
+	l, err := net.Listen(network, addr)
+	if err != nil {
+		return nil, "", "", nil, err
+	}
+	srv, ca, err := m.serveProxy(ctx, l, t)
+	if err != nil {
+		return nil, "", "", nil, err
+	}
+	var tempDir string
+	cleanup = func() {
+		srv.Close()
+		if tempDir != "" {
+			os.RemoveAll(tempDir)
+		}
+	}
+	if len(ca) > 0 {
+		if caDir == "" {
+			tempDir, err = os.MkdirTemp("", "lksb-trust-")
+		} else {
+			tempDir, err = os.MkdirTemp(caDir, ".trust-")
+		}
+		if err == nil {
+			caPath = filepath.Join(tempDir, "ca.pem")
+			err = policy.WriteTrustBundle(caPath, ca)
+		}
+		if err != nil {
+			cleanup()
+			return nil, "", "", nil, err
+		}
+	}
+	return srv, l.Addr().String(), caPath, cleanup, nil
 }

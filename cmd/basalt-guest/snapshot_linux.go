@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 	"unsafe"
 
@@ -15,8 +14,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func (g *guestGate) quiesce(ctx context.Context, cg string, cache bool) (err error) {
-	dir := filepath.Join(cg, "policy-workloads")
+func (a *guestAgent) quiesce(ctx context.Context) (err error) {
+	dir := filepath.Join(a.cg, "policy-workloads")
 	freezer := filepath.Join(dir, "cgroup.freeze")
 	if err = os.WriteFile(freezer, []byte("1"), 0600); err != nil {
 		return err
@@ -26,49 +25,31 @@ func (g *guestGate) quiesce(ctx context.Context, cg string, cache bool) (err err
 			err = errors.Join(err, os.WriteFile(freezer, []byte("0"), 0600))
 		}
 	}()
-	for {
-		state, err := os.ReadFile(filepath.Join(dir, "cgroup.events"))
-		if err != nil {
-			return err
-		}
-		if strings.Contains(string(state), "frozen 1\n") {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(2 * time.Millisecond):
-		}
+	if err = waitCgroupEvent(ctx, dir, "frozen 1\n", 2*time.Millisecond); err != nil {
+		return err
 	}
 	paths := []string{"/"}
-	if cache {
+	if a.hasCache {
 		paths = append(paths, guestCacheBase)
 	}
-	for _, path := range paths {
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		if err = errors.Join(unix.Syncfs(int(f.Fd())), f.Close()); err != nil {
-			return err
-		}
+	if err = syncFS(paths...); err != nil {
+		return err
 	}
-	g.quiesced, g.closing = true, true
+	a.quiesced, a.closing = true, true
 	return nil
 }
 
-func (g *guestGate) postRestore(cg string, data []byte) error {
-	if !g.quiesced {
+func (a *guestAgent) postRestore(data []byte) error {
+	if !a.quiesced {
 		return errors.New("guest is not quiesced")
 	}
 	var req rpc.PostRestore
 	if err := json.Unmarshal(data, &req); err != nil {
 		return err
 	}
-	if len(req.Entropy) != 32 || req.CacheSeq <= g.retiredSeq || req.UnixNano <= 0 {
+	if len(req.Entropy) != 32 || req.CacheSeq <= a.retiredSeq || req.UnixNano <= 0 {
 		return errors.New("invalid restore entropy, time or cache sequence")
 	}
-	// Linux struct rand_pool_info has two int fields followed by inline data.
 	var pool struct {
 		Bits, Size int32
 		Data       [32]byte
@@ -80,12 +61,9 @@ func (g *guestGate) postRestore(cg string, data []byte) error {
 		return err
 	}
 	defer unix.Close(fd)
-	_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), unix.RNDADDENTROPY, uintptr(unsafe.Pointer(&pool)))
-	if errno != 0 {
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), unix.RNDADDENTROPY, uintptr(unsafe.Pointer(&pool))); errno != 0 {
 		return errno
 	}
-	// Make the new entropy effective before any frozen workload can draw
-	// from the kernel RNG state inherited from the snapshot.
 	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), unix.RNDRESEEDCRNG, 0); errno != 0 {
 		return errno
 	}
@@ -101,10 +79,10 @@ func (g *guestGate) postRestore(cg string, data []byte) error {
 			return err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(cg, "policy-workloads", "cgroup.freeze"), []byte("0"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(a.cg, "policy-workloads", "cgroup.freeze"), []byte("0"), 0600); err != nil {
 		return err
 	}
-	g.retiredSeq = req.CacheSeq
-	g.quiesced, g.closing = false, false
+	a.retiredSeq = req.CacheSeq
+	a.quiesced, a.closing = false, false
 	return nil
 }

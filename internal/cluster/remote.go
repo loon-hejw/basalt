@@ -2,15 +2,13 @@ package cluster
 
 import (
 	"bytes"
+	"cmp"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -21,8 +19,7 @@ import (
 	"github.com/hejw/basalt/internal/rpc"
 )
 
-// Remote submits one scheduled job per Pipeline stage. The coordinator owns
-// the run record, logs and workspace even when consecutive stages land on different nodes.
+// Remote submits one scheduled job per Pipeline stage.
 type Remote struct {
 	driver  string
 	http    *http.Client
@@ -47,33 +44,15 @@ func OpenController(address, token string, files TLSFiles) (*Remote, error) {
 	if !endpoint(address) || token == "" {
 		return nil, errors.New("remote access requires an HTTPS controller and a bearer token")
 	}
-	config := &tls.Config{MinVersion: tls.VersionTLS12}
-	serverName := "" // The system trust store verifies the hostname from address.
-	if files.CA != "" {
-		data, err := os.ReadFile(files.CA)
-		if err != nil {
-			return nil, err
-		}
-		roots := x509.NewCertPool()
-		if !roots.AppendCertsFromPEM(data) {
-			return nil, errors.New("invalid controller CA")
-		}
-		config.RootCAs = roots
-		serverName = controllerName
+	cfg, serverName, err := files.tlsConfig(false)
+	if err != nil {
+		return nil, err
 	}
-	if files.Cert != "" || files.Key != "" {
-		cert, err := tls.LoadX509KeyPair(files.Cert, files.Key)
-		if err != nil {
-			return nil, err
-		}
-		config.Certificates = []tls.Certificate{cert}
-	}
-	return &Remote{http: client(config, serverName), url: address + "/v1", headers: http.Header{"Authorization": []string{"Bearer " + token}}}, nil
+	return &Remote{http: client(cfg, serverName), url: address + "/v1", headers: http.Header{"Authorization": []string{"Bearer " + token}}}, nil
 }
 
 func (c *Remote) Name() string { return c.driver }
-
-func (c *Remote) Close() { c.http.CloseIdleConnections() }
+func (c *Remote) Close()       { c.http.CloseIdleConnections() }
 
 type ControllerError struct {
 	Status int
@@ -83,8 +62,7 @@ type ControllerError struct {
 const maxControllerDiagnostic = 8192
 
 func (e *ControllerError) Error() string {
-	diagnostic := e.Body[:min(len(e.Body), maxControllerDiagnostic)]
-	return fmt.Sprintf("controller HTTP %d: %s", e.Status, strings.TrimSpace(string(diagnostic)))
+	return fmt.Sprintf("controller HTTP %d: %s", e.Status, strings.TrimSpace(string(e.Body[:min(len(e.Body), maxControllerDiagnostic)])))
 }
 
 // Request sends one JSON request to a resource below /v1.
@@ -117,7 +95,6 @@ func (c *Remote) Request(ctx context.Context, method, path, key string, in, out 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		// A rejected merge returns its structured list of conflicting paths.
 		if resp.StatusCode == http.StatusConflict && method == http.MethodPost &&
 			strings.HasPrefix(path, "/sandboxes/") && strings.HasSuffix(path, "/merge") {
 			b, err := safefs.ReadLimited(resp.Body, rpc.MaxMessage)
@@ -138,8 +115,7 @@ func (c *Remote) Request(ctx context.Context, method, path, key string, in, out 
 
 func (c *Remote) request(ctx context.Context, method, path, key string, in any) (Task, error) {
 	var t Task
-	err := c.Request(ctx, method, path, key, in, &t)
-	return t, err
+	return t, c.Request(ctx, method, path, key, in, &t)
 }
 
 func (c *Remote) wait(ctx context.Context, address, want string) error {
@@ -170,30 +146,20 @@ func (c *Remote) RunJob(ctx context.Context, s driver.Spec, streams driver.JobIO
 	if err = stage.Validate(); err != nil {
 		return -1, err
 	}
-	spec := Spec{CacheMounts: s.CacheMounts, CacheProject: s.CacheProject, Policy: s.Policy, WorkingDir: s.WorkingDir, Driver: c.driver, Image: s.Image, Kind: "stage", Storage: s.Storage, CPUs: 1, Memory: 512, Disk: 3, Args: s.Args, Timeout: s.TimeoutSec, Network: s.Network}
-	if s.CPUs != 0 {
-		spec.CPUs = s.CPUs
+	var polCPUs float64
+	var polMem, polDisk int
+	if s.Policy != nil {
+		polCPUs, polMem, polDisk = s.Policy.CPUs, s.Policy.MemoryMiB, s.Policy.DiskGiB
 	}
-	if s.MemoryMiB > 0 {
-		spec.Memory = s.MemoryMiB
-	}
-	if s.DiskGiB > 0 {
-		spec.Disk = s.DiskGiB
-		spec.DiskQuota = spec.backend() == driver.Container
+	spec := Spec{
+		CacheMounts: s.CacheMounts, CacheProject: s.CacheProject, Policy: s.Policy, WorkingDir: s.WorkingDir,
+		Driver: c.driver, Image: s.Image, Kind: "stage", Storage: s.Storage,
+		CPUs: cmp.Or(s.CPUs, polCPUs, 1), Memory: cmp.Or(s.MemoryMiB, polMem, 512), Disk: cmp.Or(s.DiskGiB, polDisk, 3),
+		DiskQuota: s.DiskGiB > 0 && c.driver == driver.Container,
+		Args: s.Args, Timeout: s.TimeoutSec, Network: s.Network,
 	}
 	if spec.Storage == "" && spec.backend() == driver.MicroVM {
 		spec.Storage = "nfs"
-	}
-	if s.Policy != nil {
-		if s.CPUs == 0 && s.Policy.CPUs > 0 {
-			spec.CPUs = s.Policy.CPUs
-		}
-		if s.MemoryMiB == 0 && s.Policy.MemoryMiB > 0 {
-			spec.Memory = s.Policy.MemoryMiB
-		}
-		if s.DiskGiB == 0 && s.Policy.DiskGiB > 0 {
-			spec.Disk = s.Policy.DiskGiB
-		}
 	}
 	if err = spec.normalize(Principal{}); err != nil {
 		return -1, err
@@ -225,6 +191,6 @@ func (c *Remote) RunJob(ctx context.Context, s driver.Spec, streams driver.JobIO
 	if err = c.wait(ctx, address, taskstate.Running); err != nil {
 		return -1, err
 	}
-	transport := rpc.StageClient{HTTP: c.http, URL: c.url + address + "/stage", Headers: c.headers, Delta: true, MaxBytes: int64(t.Spec.Disk) << 30}
-	return transport.Run(ctx, stage, streams.WorkspaceDir, streams.Stdout, streams.Stderr)
+	return (rpc.StageClient{HTTP: c.http, URL: c.url + address + "/stage", Headers: c.headers, Delta: true, MaxBytes: int64(t.Spec.Disk) << 30}).
+		Run(ctx, stage, streams.WorkspaceDir, streams.Stdout, streams.Stderr)
 }

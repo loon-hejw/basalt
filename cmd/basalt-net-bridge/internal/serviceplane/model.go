@@ -1,6 +1,7 @@
 package serviceplane
 
 import (
+	"cmp"
 	"net/netip"
 	"slices"
 	"strings"
@@ -17,69 +18,45 @@ type EndpointBackend struct {
 }
 
 type ServicePort struct {
-	Name       string
-	Protocol   string // "TCP" or "UDP"
-	Port       int32
-	TargetPort int32
-	Backends   []EndpointBackend
+	Name, Protocol   string
+	Port, TargetPort int32
+	Backends         []EndpointBackend
 }
 
 type ServiceEndpoint struct {
-	Namespace string
-	Name      string
-	ClusterIP netip.Addr
-	Ports     []ServicePort
+	Namespace, Name string
+	ClusterIP       netip.Addr
+	Ports           []ServicePort
 }
 
-// BuildEndpoints filters Kubernetes Services through SafetyGuard and resolves
-// ready IPv4 EndpointSlice backends into a deterministic list.
 func BuildEndpoints(svcs []*corev1.Service, slicesList []*discoveryv1.EndpointSlice, g *guard.SafetyGuard) []ServiceEndpoint {
 	bySvc := map[string][]*discoveryv1.EndpointSlice{}
 	for _, es := range slicesList {
-		if es.AddressType != discoveryv1.AddressTypeIPv4 {
-			continue
+		if es.AddressType == discoveryv1.AddressTypeIPv4 {
+			if svcName := es.Labels[discoveryv1.LabelServiceName]; svcName != "" {
+				key := es.Namespace + "/" + svcName
+				bySvc[key] = append(bySvc[key], es)
+			}
 		}
-		svcName := es.Labels[discoveryv1.LabelServiceName]
-		if svcName == "" {
-			continue
-		}
-		key := es.Namespace + "/" + svcName
-		bySvc[key] = append(bySvc[key], es)
 	}
-
 	var out []ServiceEndpoint
 	for _, svc := range svcs {
-		if !g.AllowService(svc.Namespace, svc.Labels) {
-			continue
-		}
-		if svc.Spec.ClusterIP == "" || svc.Spec.ClusterIP == corev1.ClusterIPNone {
+		if !g.AllowService(svc.Namespace, svc.Labels) || svc.Spec.ClusterIP == "" || svc.Spec.ClusterIP == corev1.ClusterIPNone {
 			continue
 		}
 		cip, err := netip.ParseAddr(svc.Spec.ClusterIP)
 		if err != nil || g.CheckServiceIP(cip) != nil {
 			continue
 		}
-		key := svc.Namespace + "/" + svc.Name
-		epSlices := bySvc[key]
-		ep := ServiceEndpoint{
-			Namespace: svc.Namespace,
-			Name:      svc.Name,
-			ClusterIP: cip,
-		}
+		epSlices := bySvc[svc.Namespace+"/"+svc.Name]
+		ep := ServiceEndpoint{Namespace: svc.Namespace, Name: svc.Name, ClusterIP: cip}
 		for _, sp := range svc.Spec.Ports {
-			proto := strings.ToUpper(string(sp.Protocol))
-			if proto == "" {
-				proto = "TCP"
-			}
+			proto := cmp.Or(strings.ToUpper(string(sp.Protocol)), "TCP")
 			if proto != "TCP" && proto != "UDP" {
 				continue
 			}
-			backends := collectBackends(sp, epSlices)
 			ep.Ports = append(ep.Ports, ServicePort{
-				Name:     sp.Name,
-				Protocol: proto,
-				Port:     sp.Port,
-				Backends: backends,
+				Name: sp.Name, Protocol: proto, Port: sp.Port, Backends: collectBackends(sp, proto, epSlices),
 			})
 		}
 		if len(ep.Ports) > 0 {
@@ -87,16 +64,13 @@ func BuildEndpoints(svcs []*corev1.Service, slicesList []*discoveryv1.EndpointSl
 		}
 	}
 	slices.SortFunc(out, func(a, b ServiceEndpoint) int {
-		if c := strings.Compare(a.Namespace, b.Namespace); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Name, b.Name)
+		return cmp.Or(strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name))
 	})
 	return out
 }
 
-func collectBackends(sp corev1.ServicePort, epSlices []*discoveryv1.EndpointSlice) []EndpointBackend {
-	seen := map[string]bool{}
+func collectBackends(sp corev1.ServicePort, wantProto string, epSlices []*discoveryv1.EndpointSlice) []EndpointBackend {
+	seen := map[netip.Addr]bool{}
 	var out []EndpointBackend
 	for _, es := range epSlices {
 		var targetPort int32
@@ -108,18 +82,11 @@ func collectBackends(sp corev1.ServicePort, epSlices []*discoveryv1.EndpointSlic
 			if p.Protocol != nil && *p.Protocol != "" {
 				pProto = strings.ToUpper(string(*p.Protocol))
 			}
-			wantProto := "TCP"
-			if sp.Protocol != "" {
-				wantProto = strings.ToUpper(string(sp.Protocol))
-			}
-			if pProto != wantProto {
-				continue
-			}
 			pName := ""
 			if p.Name != nil {
 				pName = *p.Name
 			}
-			if pName == sp.Name || (sp.Name == "" && len(es.Ports) == 1) {
+			if pProto == wantProto && (pName == sp.Name || (sp.Name == "" && len(es.Ports) == 1)) {
 				targetPort = *p.Port
 				break
 			}
@@ -136,21 +103,13 @@ func collectBackends(sp corev1.ServicePort, epSlices []*discoveryv1.EndpointSlic
 				nodeName = *ep.NodeName
 			}
 			for _, addrStr := range ep.Addresses {
-				ip, err := netip.ParseAddr(addrStr)
-				if err != nil || !ip.Is4() {
-					continue
+				if ip, err := netip.ParseAddr(addrStr); err == nil && ip.Is4() && !seen[ip] {
+					seen[ip] = true
+					out = append(out, EndpointBackend{IP: ip, Port: targetPort, NodeName: nodeName})
 				}
-				k := ip.String()
-				if seen[k] {
-					continue
-				}
-				seen[k] = true
-				out = append(out, EndpointBackend{IP: ip, Port: targetPort, NodeName: nodeName})
 			}
 		}
 	}
-	slices.SortFunc(out, func(a, b EndpointBackend) int {
-		return a.IP.Compare(b.IP)
-	})
+	slices.SortFunc(out, func(a, b EndpointBackend) int { return a.IP.Compare(b.IP) })
 	return out
 }

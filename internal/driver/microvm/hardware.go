@@ -9,8 +9,10 @@ import (
 	"strings"
 )
 
-var pciBDFPattern = regexp.MustCompile(`^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$`)
-var sha256HexPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var (
+	pciBDFPattern    = regexp.MustCompile(`^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$`)
+	sha256HexPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
 
 // PCIDevice describes a host PCI device bound to vfio-pci for MicroVM passthrough.
 type PCIDevice struct {
@@ -56,8 +58,7 @@ func (c ConfidentialConfig) Validate() error {
 		return fmt.Errorf("unsupported TEE kind %q", c.Kind)
 	}
 	if c.AttestationURL != "" {
-		u, err := url.Parse(c.AttestationURL)
-		if err != nil || u.Scheme != "https" || u.Host == "" {
+		if u, err := url.Parse(c.AttestationURL); err != nil || u.Scheme != "https" || u.Host == "" {
 			return errors.New("TEE attestation_url must be HTTPS")
 		}
 	}
@@ -67,8 +68,7 @@ func (c ConfidentialConfig) Validate() error {
 	return nil
 }
 
-// ConfidentialBackend is the extension interface for future VFIO / Confidential
-// MicroVM VMMs (e.g., Cloud Hypervisor or QEMU microvm with AMD SEV-SNP / Intel TDX).
+// ConfidentialBackend is the extension interface for future VFIO / Confidential MicroVM VMMs.
 type ConfidentialBackend interface {
 	SupportedTEE() []TEEKind
 	Attest(ctx context.Context, sandboxID string) ([]byte, error)

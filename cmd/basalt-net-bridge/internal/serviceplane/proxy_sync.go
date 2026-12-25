@@ -3,9 +3,6 @@ package serviceplane
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -21,33 +18,24 @@ type ProxySyncPlane struct {
 
 func NewProxySyncPlane(cfg config.ProxySyncConfig) *ProxySyncPlane {
 	return &ProxySyncPlane{
-		cfg: cfg,
-		reloadFn: func(cmdline string) error {
-			fields := strings.Fields(cmdline)
-			if len(fields) == 0 {
-				return nil
-			}
-			out, err := exec.Command(fields[0], fields[1:]...).CombinedOutput()
-			if err != nil {
-				return fmt.Errorf("reload proxy (%s): %w: %s", cmdline, err, strings.TrimSpace(string(out)))
-			}
-			return nil
-		},
+		cfg:      cfg,
+		reloadFn: func(cmdline string) error { return config.ExecReload("proxy", cmdline) },
 	}
 }
 
 func (p *ProxySyncPlane) Render(endpoints []ServiceEndpoint) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Managed by basalt-net-bridge (%s)\n", p.cfg.Backend)
+	repl := strings.NewReplacer("/", "_", "-", "_")
 	for _, ep := range endpoints {
 		for _, sp := range ep.Ports {
-			name := strings.NewReplacer("/", "_", "-", "_").Replace(fmt.Sprintf("%s_%s_%d", ep.Namespace, ep.Name, sp.Port))
+			name := repl.Replace(fmt.Sprintf("%s_%s_%d", ep.Namespace, ep.Name, sp.Port))
 			if p.cfg.Backend == "nginx" {
 				fmt.Fprintf(&b, "upstream %s {\n", name)
 				for _, bk := range sp.Backends {
 					fmt.Fprintf(&b, "    server %s:%d;\n", bk.IP, bk.Port)
 				}
-				fmt.Fprintf(&b, "}\n")
+				b.WriteString("}\n")
 			} else {
 				fmt.Fprintf(&b, "backend %s\n    balance roundrobin\n", name)
 				for i, bk := range sp.Backends {
@@ -65,26 +53,5 @@ func (p *ProxySyncPlane) Sync(_ context.Context, endpoints []ServiceEndpoint) er
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	content := p.Render(endpoints)
-	if content == p.lastContent {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(p.cfg.OutputPath), 0755); err != nil {
-		return err
-	}
-	tmp := p.cfg.OutputPath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, p.cfg.OutputPath); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	p.lastContent = content
-	if p.cfg.ReloadCmd != "" && p.reloadFn != nil {
-		return p.reloadFn(p.cfg.ReloadCmd)
-	}
-	return nil
+	return config.WriteAndReload(p.cfg.OutputPath, p.Render(endpoints), p.cfg.ReloadCmd, &p.lastContent, p.reloadFn)
 }
-
-func (p *ProxySyncPlane) Cleanup() error { return nil }

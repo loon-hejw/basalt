@@ -19,9 +19,6 @@ func InitReadyFile() (*os.File, error) {
 	return os.NewFile(uintptr(fd), "process ready"), nil
 }
 
-// InitReadyFile opens the inherited pipe used to acknowledge a successful exec.
-// RunAsInit starts the command in the foreground process group. PID 1 reaps
-// children and preserves the command's exit status for the manager.
 func RunAsInit(program string, args, env []string, ready *os.File) error {
 	if os.Getpid() != 1 {
 		return errors.New("process init requires a private PID namespace")

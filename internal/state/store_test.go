@@ -1,80 +1,60 @@
 package state
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
 
-func TestSaveLoad(t *testing.T) {
+func TestStoreCRUD(t *testing.T) {
 	s := NewStore(filepath.Join(t.TempDir(), "lib"))
-	c := &Container{
-		ID:       "abc123",
-		Name:     "web",
-		Image:    "alpine:latest",
-		Cmd:      []string{"/bin/sh"},
-		Status:   StatusRunning,
-		PID:      4242,
-		CgroupID: "abc123",
+	if list, err := s.List(); err != nil || len(list) != 0 {
+		t.Fatalf("empty List: %v %v", list, err)
 	}
-	if err := s.Save(c); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-
-	got, err := s.Load("abc123")
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if got.Name != "web" || got.Image != "alpine:latest" || got.Status != StatusRunning || got.PID != 4242 {
-		t.Errorf("loaded container mismatch: %+v", got)
-	}
-	if len(got.Cmd) != 1 || got.Cmd[0] != "/bin/sh" {
-		t.Errorf("cmd mismatch: %v", got.Cmd)
-	}
-}
-
-func TestLoadMissing(t *testing.T) {
-	s := NewStore(t.TempDir())
 	if _, err := s.Load("nope"); err == nil {
 		t.Error("expected error loading missing container")
 	}
-}
-
-func TestList(t *testing.T) {
-	s := NewStore(filepath.Join(t.TempDir(), "lib"))
-	for _, id := range []string{"aaa", "bbb", "ccc"} {
+	c := &Container{ID: "abc123", Name: "web", Image: "alpine:latest", Cmd: []string{"/bin/sh"}, Status: StatusRunning, PID: 4242, CgroupID: "abc123"}
+	if err := s.Save(c); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, err := s.Load("abc123")
+	if err != nil || got.Name != "web" || got.Image != "alpine:latest" || got.Status != StatusRunning || got.PID != 4242 || len(got.Cmd) != 1 || got.Cmd[0] != "/bin/sh" {
+		t.Fatalf("Load mismatch: %+v (%v)", got, err)
+	}
+	for _, id := range []string{"aaa", "bbb"} {
 		if err := s.Save(&Container{ID: id, Status: StatusRunning}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	list, err := s.List()
-	if err != nil {
-		t.Fatalf("List: %v", err)
+	if list, err := s.List(); err != nil || len(list) != 3 {
+		t.Fatalf("List: %v %v", len(list), err)
 	}
-	if len(list) != 3 {
-		t.Errorf("expected 3 containers, got %d", len(list))
-	}
-}
-
-func TestRemove(t *testing.T) {
-	s := NewStore(filepath.Join(t.TempDir(), "lib"))
-	if err := s.Save(&Container{ID: "x", Status: StatusExited}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Remove("x"); err != nil {
+	if err := s.Remove("abc123"); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
-	if _, err := s.Load("x"); err == nil {
+	if _, err := s.Load("abc123"); err == nil {
 		t.Error("expected container gone after Remove")
 	}
 }
 
-func TestListEmpty(t *testing.T) {
-	s := NewStore(filepath.Join(t.TempDir(), "lib"))
-	list, err := s.List()
-	if err != nil {
-		t.Fatalf("List on empty: %v", err)
-	}
-	if len(list) != 0 {
-		t.Errorf("expected 0, got %d", len(list))
+func TestRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name, in, want string
+		pid            int
+	}{
+		{"dead-running", StatusRunning, StatusExited, 2147483646},
+		{"alive-running", StatusRunning, StatusRunning, os.Getpid()},
+		{"already-exited", StatusExited, StatusExited, 2147483646},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Container{ID: tc.name, Status: tc.in, PID: tc.pid}
+			if err := Refresh(c); err != nil {
+				t.Fatal(err)
+			}
+			if c.Status != tc.want {
+				t.Errorf("got %q, want %q", c.Status, tc.want)
+			}
+		})
 	}
 }

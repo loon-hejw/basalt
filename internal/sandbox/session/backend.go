@@ -1,11 +1,13 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 
 	"github.com/hejw/basalt/internal/cachemount"
 	"github.com/hejw/basalt/internal/cgroups"
@@ -16,9 +18,9 @@ import (
 	"github.com/hejw/basalt/internal/policy"
 	"github.com/hejw/basalt/internal/rpc"
 	"github.com/hejw/basalt/internal/workspace"
+	"golang.org/x/sys/unix"
 )
 
-// Backend shares the durable workspace and snapshot lifecycle between Seatbelt and Linux sessions.
 type Backend struct {
 	Manager *Manager
 	Kind    string
@@ -27,40 +29,57 @@ type Backend struct {
 	Prepare func(context.Context, driver.Spec) (*Workload, error)
 }
 
-func (b *Backend) Name() string { return b.Kind }
-
+func (b *Backend) Name() string                      { return b.Kind }
 func (b *Backend) Capabilities() driver.Capabilities { return b.Caps }
-
-func (b *Backend) IsolationMode() string { return b.Manager.isolation }
-
-func (b *Backend) Doctor(ctx context.Context) error { return b.Manager.Doctor(ctx) }
+func (b *Backend) IsolationMode() string             { return b.Manager.isolation }
+func (b *Backend) Doctor(ctx context.Context) error  { return b.Manager.Doctor(ctx) }
+func (b *Backend) Start(ctx context.Context, id string) error {
+	return b.Manager.Lifecycle(ctx, "start", id, "")
+}
+func (b *Backend) Sync(ctx context.Context, id string) error {
+	return b.Manager.Lifecycle(ctx, "sync", id, "")
+}
+func (b *Backend) Resume(ctx context.Context, id, storage string, ref *workspace.Ref) error {
+	return b.Manager.StartWorkspace(ctx, id, storage, ref)
+}
+func (b *Backend) Stop(ctx context.Context, id string) error {
+	return b.Manager.Lifecycle(ctx, "stop", id, "")
+}
+func (b *Backend) Call(ctx context.Context, id string, r rpc.Request) (rpc.Result, error) {
+	return b.Manager.Call(ctx, id, r)
+}
+func (b *Backend) Create(ctx context.Context, s driver.Spec) (driver.Instance, error) {
+	return b.createOrRestore(ctx, s, false)
+}
+func (b *Backend) Restore(ctx context.Context, s driver.Spec) (driver.Instance, error) {
+	return b.createOrRestore(ctx, s, true)
+}
 
 func (b *Backend) instance(t Task) driver.Instance {
 	s := driver.Spec{Driver: b.Kind, Mode: driver.ModeSession, Storage: t.Storage, Workspace: t.Workspace, Network: driver.NetNone}
 	if t.Network == "public" {
 		s.Network = driver.NetEgress
 	}
-	if t.Workload != nil {
-		s = t.Workload.Spec
-	}
 	mode := b.Manager.isolation
-	if t.Workload != nil && t.Workload.Isolation != "" {
-		mode = t.Workload.Isolation
+	if t.Workload != nil {
+		s, mode = t.Workload.Spec, cmp.Or(t.Workload.Isolation, mode)
 	}
 	return driver.Instance{IsolationMode: mode, ID: t.ID, ParentID: t.ForkParent, Spec: s, Driver: b.Kind, State: t.State}
 }
 
-func (b *Backend) prepare(ctx context.Context, s driver.Spec) (*Workload, error) {
-	if s.Driver == "" {
-		s.Driver = b.Kind
-	}
-	if err := driver.ApplyPolicy(&s); err != nil {
-		return nil, err
+func (b *Backend) validateSpec(s *driver.Spec) error {
+	s.Driver = cmp.Or(s.Driver, b.Kind)
+	if err := driver.ApplyPolicy(s); err != nil {
+		return err
 	}
 	if err := egress.CheckCredentials(s.Policy, s.Tenant, s.Owner); err != nil {
-		return nil, err
+		return err
 	}
-	if err := driver.Validate(b.Kind, b.Caps, s); err != nil {
+	return driver.Validate(b.Kind, b.Caps, *s)
+}
+
+func (b *Backend) prepare(ctx context.Context, s driver.Spec) (*Workload, error) {
+	if err := b.validateSpec(&s); err != nil {
 		return nil, err
 	}
 	if s.Mode == driver.ModeService {
@@ -90,17 +109,11 @@ func (b *Backend) prepare(ctx context.Context, s driver.Spec) (*Workload, error)
 	if s.Image == "" && b.Manager.runtimeDir == "" {
 		return nil, errors.New("specify an OCI image or install the offline runtime alongside basalt")
 	}
-	if s.Storage == "" {
-		s.Storage = "local"
-	}
-	if s.Network == "" {
-		s.Network = driver.NetNone
-	}
+	s.Storage, s.Network = cmp.Or(s.Storage, "local"), cmp.Or(s.Network, driver.NetNone)
 	w := &Workload{Spec: s}
 	if b.Prepare != nil {
 		var err error
-		w, err = b.Prepare(ctx, s)
-		if err != nil {
+		if w, err = b.Prepare(ctx, s); err != nil {
 			return nil, err
 		}
 	}
@@ -110,22 +123,23 @@ func (b *Backend) prepare(ctx context.Context, s driver.Spec) (*Workload, error)
 		}
 		return nil, err
 	}
-	// A per-task process limit requires a delegated cgroup on the shared-UID runner.
 	explicitQuota := s.CPUs > 0 || s.MemoryMiB > 0 || s.Policy != nil && s.Policy.PidsMax > 0
 	if b.Kind == driver.Container && (w.Isolation != "landlock" || explicitQuota || os.Getenv("BASALT_CGROUP_ROOT") != "") {
 		w.PidsMax = cgroups.DefaultPidsMax
-		if p := s.Policy; p != nil && p.PidsMax > 0 {
-			w.PidsMax = p.PidsMax
+		if s.Policy != nil && s.Policy.PidsMax > 0 {
+			w.PidsMax = s.Policy.PidsMax
 		}
 	}
 	return w, nil
 }
 
-func (b *Backend) Create(ctx context.Context, s driver.Spec) (driver.Instance, error) {
-	var err error
-	if s.ID == "" {
-		s.ID, err = taskid.New()
-		if err != nil {
+func (b *Backend) createOrRestore(ctx context.Context, s driver.Spec, restore bool) (driver.Instance, error) {
+	if restore && (s.Storage == "" || s.Storage == "local") {
+		return driver.Instance{}, os.ErrNotExist
+	}
+	if !restore && s.ID == "" {
+		var err error
+		if s.ID, err = taskid.New(); err != nil {
 			return driver.Instance{}, err
 		}
 	}
@@ -140,18 +154,10 @@ func (b *Backend) Create(ctx context.Context, s driver.Spec) (driver.Instance, e
 	if w.Spec.Network == driver.NetEgress {
 		network = "public"
 	}
-	if err = b.Manager.CreateAssigned(ctx, s.ID, w.Spec.Storage, network, s.Workspace, w); err != nil {
+	if err = b.Manager.initialize(ctx, s.ID, w.Spec.Storage, network, s.Workspace, restore, w); err != nil {
 		return driver.Instance{}, err
 	}
 	return b.Inspect(ctx, s.ID)
-}
-
-func (b *Backend) Start(ctx context.Context, id string) error {
-	return b.Manager.Lifecycle(ctx, "start", id, "")
-}
-
-func (b *Backend) Sync(ctx context.Context, id string) error {
-	return b.Manager.Lifecycle(ctx, "sync", id, "")
 }
 
 func (b *Backend) ResumePolicy(ctx context.Context, id, profile string, ref *workspace.Ref, p *policy.Policy) error {
@@ -171,14 +177,6 @@ func (b *Backend) ResumePolicy(ctx context.Context, id, profile string, ref *wor
 		return errors.New("restore policy differs from existing session")
 	}
 	return b.Resume(ctx, id, profile, ref)
-}
-
-func (b *Backend) Resume(ctx context.Context, id, storage string, ref *workspace.Ref) error {
-	return b.Manager.StartWorkspace(ctx, id, storage, ref)
-}
-
-func (b *Backend) Stop(ctx context.Context, id string) error {
-	return b.Manager.Lifecycle(ctx, "stop", id, "")
 }
 
 func (b *Backend) Remove(ctx context.Context, id string, force bool) error {
@@ -203,15 +201,11 @@ func (b *Backend) List(ctx context.Context) ([]driver.Instance, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]driver.Instance, 0, len(ts))
-	for _, t := range ts {
-		out = append(out, b.instance(t))
+	out := make([]driver.Instance, len(ts))
+	for i, t := range ts {
+		out[i] = b.instance(t)
 	}
 	return out, nil
-}
-
-func (b *Backend) Call(ctx context.Context, id string, r rpc.Request) (rpc.Result, error) {
-	return b.Manager.Call(ctx, id, r)
 }
 
 func (b *Backend) RunJob(ctx context.Context, s driver.Spec, streams driver.JobIO) (code int, err error) {
@@ -250,25 +244,52 @@ func (b *Backend) RunJob(ctx context.Context, s driver.Spec, streams driver.JobI
 	return res.ExitCode, nil
 }
 
-func (b *Backend) Restore(ctx context.Context, s driver.Spec) (driver.Instance, error) {
-	if s.Storage == "" || s.Storage == "local" {
-		return driver.Instance{}, os.ErrNotExist
+func (b *Backend) BindWarm(ctx context.Context, s driver.Spec) (err error) {
+	if err = b.validateSpec(&s); err != nil {
+		return err
 	}
-	w, err := b.prepare(ctx, s)
+	m := b.Manager
+	lock, err := m.lock(ctx, s.ID, unix.LOCK_EX)
 	if err != nil {
-		return driver.Instance{}, err
+		return err
 	}
-	if w.ImageLease != nil {
-		defer w.ImageLease.Close()
+	defer lock.Close()
+	t, err := m.Running(s.ID)
+	if err != nil {
+		return err
 	}
-	network := "none"
-	if w.Spec.Network == driver.NetEgress {
-		network = "public"
+	if t.Workload == nil {
+		return errors.New("warm sandbox has no assignment")
 	}
-	if err = b.Manager.RestoreAssigned(ctx, s.ID, s.Storage, network, s.Workspace, w); err != nil {
-		return driver.Instance{}, err
+	if reflect.DeepEqual(t.Workload.Spec, s) {
+		return nil
 	}
-	return b.Inspect(ctx, s.ID)
+	if !reflect.DeepEqual(t.Workload.Spec, s.WarmSource()) {
+		return errors.New("sandbox is not a matching unclaimed pool member")
+	}
+	if err = m.stopProcesses(ctx, s.ID); err != nil {
+		return err
+	}
+	t.Workload.Spec, t.Workspace, t.State = s, s.Workspace, "binding"
+	if err = save(m.path(s.ID), t); err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			if clean := removeQuota(s.ID, t.Workload); clean != nil {
+				err = errors.Join(err, clean)
+				return
+			}
+			err = errors.Join(err, removeTaskDirectory(m.path(s.ID)))
+		}
+	}()
+	if s.Workspace != nil {
+		if _, err = m.adoptWorkspace(ctx, t, m.dataPath(s.ID), true); err != nil {
+			return err
+		}
+	}
+	t.State = "running"
+	return save(m.path(s.ID), t)
 }
 
 var _ driver.Backend = (*Backend)(nil)

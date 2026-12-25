@@ -13,14 +13,11 @@ import (
 	taskid "github.com/hejw/basalt/internal/core/id"
 )
 
-// View operations are called with this task's tools drained.
 type View interface {
 	Export(context.Context, *os.File) (string, error)
 	Install(context.Context, *os.File, string) error
 }
 
-// The base and the writable tree change in one directory exchange. Only the
-// workspace child is writable by the sandbox. The stable alias keeps tool paths valid.
 type Slot string
 
 func (s Slot) Work() string { return filepath.Join(string(s), "workspace") }
@@ -59,10 +56,7 @@ func (s Slot) Adopt(work string) error {
 
 func (s Slot) Export(_ context.Context, f *os.File) (string, error) {
 	b, err := s.Base()
-	if errors.Is(err, os.ErrNotExist) {
-		err = nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
 	return b, filetree.PackLimited(f, s.Work(), FilesFormat, Private, filetree.DefaultArchiveBytes)
@@ -72,7 +66,6 @@ func (s Slot) Install(_ context.Context, f *os.File, base string) error {
 	return s.Replace(base, func(dir string) error { return Stage(f, s.Work(), dir) })
 }
 
-// Replace also serves the guest, whose callback populates the tree as UID 1000.
 func (s Slot) Replace(base string, populate func(string) error) error {
 	if base != "" && !taskid.Valid(base) {
 		return errors.New("invalid project revision")
@@ -82,11 +75,8 @@ func (s Slot) Replace(base string, populate func(string) error) error {
 		return err
 	}
 	defer filetree.RemoveTree(tmp)
-	if err = os.Chmod(tmp, 0711); err != nil {
-		return err
-	}
 	work := filepath.Join(tmp, "workspace")
-	if err = os.Mkdir(work, 0700); err != nil {
+	if err = errors.Join(os.Chmod(tmp, 0711), os.Mkdir(work, 0700)); err != nil {
 		return err
 	}
 	if err = populate(work); err != nil {
@@ -98,9 +88,25 @@ func (s Slot) Replace(base string, populate func(string) error) error {
 	return filetree.ExchangeDirs(tmp, string(s))
 }
 
+type Directory string
+
+func (d Directory) Export(_ context.Context, out *os.File) (string, error) {
+	return "", filetree.PackLimited(out, string(d), FilesFormat, Private, filetree.DefaultArchiveBytes)
+}
+
+func (d Directory) Install(_ context.Context, in *os.File, _ string) error {
+	tmp, err := os.MkdirTemp(filepath.Dir(string(d)), ".merge-")
+	if err != nil {
+		return err
+	}
+	defer filetree.RemoveTree(tmp)
+	if err = Stage(in, string(d), tmp); err != nil {
+		return err
+	}
+	return filetree.ExchangeDirs(tmp, string(d))
+}
+
 func Stage(data io.Reader, live, dest string) error {
-	// Seed only the local dependency trees before unpacking project files.
-	// A public file replacing a private tree's parent then fails in staging.
 	err := filepath.WalkDir(live, func(src string, d fs.DirEntry, err error) error {
 		if err != nil || src == live || !Private(d.Name()) {
 			return err

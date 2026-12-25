@@ -2,17 +2,24 @@ package cluster
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	taskid "github.com/hejw/basalt/internal/core/id"
+	"github.com/hejw/basalt/internal/core/safefs"
 	"github.com/hejw/basalt/internal/core/taskstate"
+	"github.com/hejw/basalt/internal/metering"
 	"github.com/hejw/basalt/internal/rpc"
 	"github.com/hejw/basalt/internal/tools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -53,41 +60,51 @@ func (s *server) registerRoutes(mux routeMux) {
 	})
 	mux.HandleFunc("GET /metrics", s.authorize(permissionNodes, func(w http.ResponseWriter, r *http.Request, p Principal) error {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
-		_, err := fmt.Fprintf(w, "# TYPE basalt_reconciles_active gauge\nbasalt_reconciles_active %d\n# TYPE basalt_reconciles_total counter\nbasalt_reconciles_total %d\n", activeReconciles.Load(), totalReconciles.Load())
-		if err != nil {
+		if _, err := fmt.Fprintf(w, "# TYPE basalt_reconciles_active gauge\nbasalt_reconciles_active %d\n# TYPE basalt_reconciles_total counter\nbasalt_reconciles_total %d\n", activeReconciles.Load(), totalReconciles.Load()); err != nil {
 			panic(http.ErrAbortHandler)
 		}
 		return nil
 	}))
 	mux.HandleFunc("POST /internal/nodes/{id}", s.heartbeat)
-	handle := func(pattern, perm string, handler authorizedHandler) {
-		mux.HandleFunc(pattern, s.authorize(perm, handler))
+	handle := func(pattern, perm string, handler authorizedHandler) { mux.HandleFunc(pattern, s.authorize(perm, handler)) }
+	for _, r := range []struct {
+		pattern, perm string
+		h             authorizedHandler
+	}{
+		{"POST /v1/sandboxes/{id}/pause", permissionManage, s.memoryAction(opPause)},
+		{"POST /v1/sandboxes/{id}/resume", permissionManage, s.memoryAction(opResume)},
+		{"POST /v1/sandboxes/{id}/checkpoints", permissionManage, s.createCheckpoint},
+		{"GET /v1/sandboxes/{id}/checkpoints", permissionRead, s.listCheckpoints},
+		{"POST /v1/checkpoints/{id}/publish", permissionManage, s.publishCheckpoint},
+		{"POST /v1/checkpoints/{id}/clone", permissionManage, s.cloneCheckpoint},
+		{"GET /v1/rollouts/{id}", permissionRead, s.getRollout},
+		{"POST /v1/rollouts/{id}/exec", permissionExecute, s.execRollout},
+		{"DELETE /v1/rollouts/{id}", permissionManage, s.deleteRollout},
+		{"POST /v1/sandboxes/{id}/rewind", permissionManage, s.rewindSandbox},
+		{"POST /v1/sandboxes/{id}/install", permissionManage, s.installPackages},
+		{"POST /v1/sandboxes/{id}/fork", permissionManage, s.forkSandbox},
+		{"POST /v1/sandboxes/{id}/merge", permissionManage, s.mergeSandbox},
+		{"POST /v1/sandboxes", permissionManage, s.submit},
+		{"POST /v1/sandboxclaims", permissionManage, s.submitClaim},
+		{"DELETE /v1/sandboxclaims/{id}", permissionManage, s.releaseClaim},
+		{"GET /v1/sandboxes", permissionRead, s.listSandboxes},
+		{"GET /v1/sandboxes/{id}", permissionRead, s.getSandbox},
+		{"POST /v1/sandboxes/{id}/start", permissionManage, s.lifecycle(opStart)},
+		{"POST /v1/sandboxes/{id}/stop", permissionManage, s.lifecycle(opStop)},
+		{"DELETE /v1/sandboxes/{id}", permissionManage, s.lifecycle("delete")},
+		{"POST /v1/sandboxes/{id}/call", "", s.callTool},
+		{"POST /v1/sandboxes/{id}/mcp", "", s.serveMCP},
+		{"DELETE /v1/sandboxes/{id}/mcp", "", s.serveMCP},
+		{"GET /v1/usage", permissionRead, s.usage},
+		{"GET /v1/nodes", permissionNodes, s.listNodes},
+		{"GET /v1/browser-profiles", permissionRead, s.listBrowserProfiles},
+		{"DELETE /v1/browser-profiles/{id}", permissionManage, s.deleteBrowserProfile},
+	} {
+		handle(r.pattern, r.perm, r.h)
 	}
-	handle("POST /v1/sandboxes/{id}/pause", permissionManage, s.memoryAction(opPause))
-	handle("POST /v1/sandboxes/{id}/resume", permissionManage, s.memoryAction(opResume))
-	handle("POST /v1/sandboxes/{id}/checkpoints", permissionManage, s.createCheckpoint)
-	handle("GET /v1/sandboxes/{id}/checkpoints", permissionRead, s.listCheckpoints)
-	handle("POST /v1/sandboxes/{id}/rewind", permissionManage, s.rewindSandbox)
-	handle("POST /v1/sandboxes/{id}/install", permissionManage, s.installPackages)
-	handle("POST /v1/sandboxes/{id}/fork", permissionManage, s.forkSandbox)
-	handle("POST /v1/sandboxes/{id}/merge", permissionManage, s.mergeSandbox)
-	handle("POST /v1/sandboxes", permissionManage, s.submit)
-	handle("POST /v1/sandboxclaims", permissionManage, s.submitClaim)
-	handle("DELETE /v1/sandboxclaims/{id}", permissionManage, s.releaseClaim)
-	handle("GET /v1/sandboxes", permissionRead, s.listSandboxes)
-	handle("GET /v1/sandboxes/{id}", permissionRead, s.getSandbox)
-	for op, pattern := range map[string]string{opStart: "POST /v1/sandboxes/{id}/start", opStop: "POST /v1/sandboxes/{id}/stop", "delete": "DELETE /v1/sandboxes/{id}"} {
-		handle(pattern, permissionManage, s.lifecycle(op))
-	}
-	handle("POST /v1/sandboxes/{id}/call", "", s.callTool)
-	handle("POST /v1/sandboxes/{id}/mcp", "", s.serveMCP)
-	// The MCP transport handles DELETE when legacy stateless sessions are enabled.
-	handle("DELETE /v1/sandboxes/{id}/mcp", "", s.serveMCP)
 	for _, method := range []string{"GET", "PUT", "POST", "OPTIONS"} {
 		handle(method+" /v1/sandboxes/{id}/stage", permissionExecute, s.stage)
 	}
-	handle("GET /v1/usage", permissionRead, s.usage)
-	handle("GET /v1/nodes", permissionNodes, s.listNodes)
 	s.registerProcessRoutes(handle)
 	s.registerPreviewRoutes(mux)
 }
@@ -100,8 +117,7 @@ func (s *server) availability(ctx context.Context, t *Task) error {
 			return err
 		}
 		if !ok || s.clients[t.Node] == nil {
-			t.State = taskstate.Unknown
-			t.Failure = "worker unavailable; awaiting reconciliation"
+			t.State, t.Failure = taskstate.Unknown, "worker unavailable; awaiting reconciliation"
 		}
 	}
 	return nil
@@ -222,8 +238,8 @@ func (s *server) heartbeat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "registered worker certificate required", 403)
 		return
 	}
-	var rep Report
-	if err := decode(http.MaxBytesReader(w, r.Body, 1<<20), &rep); err != nil || !rep.valid() {
+	rep, err := decodeBody[Report](w, r, 1<<20, "invalid worker report")
+	if err != nil || !rep.valid() {
 		http.Error(w, "invalid worker report", 400)
 		return
 	}
@@ -238,13 +254,13 @@ func (s *server) heartbeat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) submit(w http.ResponseWriter, r *http.Request, p Principal) error {
-	key := r.Header.Get("Idempotency-Key")
-	if len(key) == 0 || len(key) > 128 {
-		return problem(400, "provide an Idempotency-Key of 1..128 bytes")
+	key, err := requireIdempotencyKey(r)
+	if err != nil {
+		return err
 	}
-	var spec Spec
-	if err := decode(http.MaxBytesReader(w, r.Body, 64<<10), &spec); err != nil {
-		return problem(400, "invalid sandbox specification")
+	spec, err := decodeBody[Spec](w, r, 64<<10, "invalid sandbox specification")
+	if err != nil {
+		return err
 	}
 	if err := s.admitPolicy(&spec, p); err != nil {
 		return problem(400, err.Error())
@@ -290,11 +306,11 @@ func (s *server) getSandbox(w http.ResponseWriter, r *http.Request, p Principal)
 }
 
 func (s *server) installPackages(w http.ResponseWriter, r *http.Request, p Principal) error {
-	var body struct {
+	body, err := decodeBody[struct {
 		Packages []string `json:"packages"`
-	}
-	if err := decode(http.MaxBytesReader(w, r.Body, 16<<10), &body); err != nil {
-		return problem(400, "invalid package list")
+	}](w, r, 16<<10, "invalid package list")
+	if err != nil {
+		return err
 	}
 	out, err := s.call(r.Context(), p, r.PathValue("id"), rpc.Request{Op: rpc.OpInstall, Args: body.Packages})
 	if err != nil {
@@ -305,9 +321,9 @@ func (s *server) installPackages(w http.ResponseWriter, r *http.Request, p Princ
 }
 
 func (s *server) callTool(w http.ResponseWriter, r *http.Request, p Principal) error {
-	var req rpc.Request
-	if err := decode(http.MaxBytesReader(w, r.Body, rpc.MaxMessage), &req); err != nil {
-		return problem(400, "invalid tool request")
+	req, err := decodeBody[rpc.Request](w, r, rpc.MaxMessage, "invalid tool request")
+	if err != nil {
+		return err
 	}
 	if req.Op == rpc.OpInstall {
 		return problem(400, "use the package management endpoint")
@@ -348,15 +364,14 @@ func (s *server) serveMCP(w http.ResponseWriter, r *http.Request, p Principal) e
 		}
 		return problem(400, "could not read MCP request")
 	}
-	h := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+	mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		call := func(ctx context.Context, req rpc.Request) (rpc.Result, error) { return s.call(ctx, p, t.ID, req) }
-		server := tools.Server(call, t.Spec.Workspace != "", t.ID)
+		srv := tools.Server(call, t.Spec.Workspace != "", t.ID)
 		if s.requireProcessSupport(r.Context(), t, rpc.OpProcessList) == nil {
-			tools.AddProcessTools(server, call)
+			tools.AddProcessTools(srv, call)
 		}
-		return server
-	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: !stream, MaxRequestBodyBytes: rpc.MaxMessage})
-	h.ServeHTTP(w, r)
+		return srv
+	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: !stream, MaxRequestBodyBytes: rpc.MaxMessage}).ServeHTTP(w, r)
 	return nil
 }
 
@@ -377,11 +392,8 @@ func (s *server) lifecycle(op string) authorizedHandler {
 			return err
 		}
 		if op == "delete" && t.State == bindingState && s.pools != nil {
-			// The reconcile goroutine holds the task gate while importing the
-			// workspace. Persist cancellation before waiting for that gate.
 			t, err = scanTask(s.pools.store.db.QueryRowContext(r.Context(),
-				"UPDATE lksb_tasks SET deleting=true WHERE id=$1 AND tenant=$2 AND owner=$3 AND state='binding' RETURNING "+columns,
-				id, p.Tenant, p.Owner))
+				"UPDATE lksb_tasks SET deleting=true WHERE id=$1 AND tenant=$2 AND owner=$3 AND state='binding' RETURNING "+columns, id, p.Tenant, p.Owner))
 			if err == nil {
 				if cancel, ok := s.bindCancels.Load(id); ok {
 					cancel.(context.CancelFunc)()
@@ -400,12 +412,137 @@ func (s *server) lifecycle(op string) authorizedHandler {
 		if err := s.store.action(r.Context(), p, id, op); err != nil {
 			return err
 		}
-		t, err = s.store.owned(r.Context(), p, id)
-		if err != nil {
+		if t, err = s.store.owned(r.Context(), p, id); err != nil {
 			return err
 		}
 		return s.show(w, r.Context(), 202, t)
 	}
+}
+
+func (s *server) stage(w http.ResponseWriter, r *http.Request, p Principal) error {
+	if r.Method != http.MethodGet && r.Method != http.MethodPut && r.Method != http.MethodPost && r.Method != http.MethodOptions {
+		return problem(405, "expected GET, PUT or POST")
+	}
+	ctx, id := r.Context(), r.PathValue("id")
+	if _, err := s.store.owned(ctx, p, id); err != nil {
+		return err
+	}
+	return s.withOwnedLock(ctx, p, id, func(t Task) error {
+		if t.Spec.Kind != "stage" || t.Spec.Workspace != "" || t.Deleting || t.State != taskstate.Running {
+			return conflict(t.State)
+		}
+		if err := safefs.WorkspaceTarget(t.Spec.WorkingDir); err != nil {
+			return problem(400, err.Error())
+		}
+		if err := s.availability(ctx, &t); err != nil {
+			return err
+		}
+		if t.State == taskstate.Unknown {
+			return problem(503, "worker unavailable")
+		}
+		r.Header.Set(rpc.StageScopeHeader, fmt.Sprintf("%x", sha256.Sum256([]byte(t.Tenant+"\x00"+t.Owner+"\x00"+t.Spec.Workspace))))
+		if r.Header.Get(rpc.StageSyncHeader) != "" && r.Method != http.MethodOptions && r.Method != http.MethodPut {
+			return problem(400, "invalid stage sync method")
+		}
+		limit := int64(t.Spec.Disk) << 30
+		if r.Method == http.MethodOptions || r.Method == http.MethodPut {
+			if r.Method == http.MethodPut {
+				if r.ContentLength > limit {
+					return problem(413, "workspace exceeds disk allowance")
+				}
+				r.Body = http.MaxBytesReader(w, r.Body, limit)
+			}
+			r.Header.Set(rpc.StageLimitHeader, strconv.FormatInt(limit, 10))
+		}
+		if r.Method == http.MethodPost {
+			if err := p.cachePermission(t.Spec); err != nil {
+				return err
+			}
+			cmd, err := rpc.ReadStageCommand(w, r)
+			if err != nil || !slices.Equal(cmd.Args, t.Spec.Args) || cmd.Timeout != t.Spec.Timeout || cmd.WorkingDir != t.Spec.WorkingDir {
+				return problem(400, "command differs from the admitted pipeline stage")
+			}
+			body, contentType, err := cmd.RequestBody()
+			if err != nil {
+				return err
+			}
+			r.Body = struct {
+				io.Reader
+				io.Closer
+			}{body, r.Body}
+			r.Header.Set("Content-Type", contentType)
+			if err = s.store.claimStage(ctx, id); err != nil {
+				return err
+			}
+		} else if err := s.store.touch(ctx, id, false); err != nil {
+			return err
+		}
+		defer func() {
+			finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := s.store.touch(finish, id, false); err != nil {
+				log.Printf("stage %s: update last activity: %v", id, err)
+			}
+		}()
+		_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+		(rpc.StageClient{HTTP: s.clients[t.Node], URL: s.cfg.Workers[t.Node] + "/internal/stage/" + t.Spec.backend() + "/" + t.ID}).Forward(w, r)
+		return nil
+	})
+}
+
+func (s *server) usage(w http.ResponseWriter, r *http.Request, p Principal) error {
+	q := r.URL.Query()
+	if tenant := q.Get("tenant"); tenant != "" && tenant != p.Tenant {
+		return problem(403, "tenant not authorized")
+	}
+	after := q.Get("after")
+	if after != "" && !taskid.Valid(after) {
+		return problem(400, "invalid usage cursor")
+	}
+	limit := 100
+	var err error
+	if q.Has("limit") {
+		if limit, err = strconv.Atoi(q.Get("limit")); err != nil || limit < 1 || limit > 1000 {
+			return problem(400, "limit must be between 1 and 1000")
+		}
+	}
+	until := time.Now().UTC()
+	if q.Has("until") {
+		if until, err = time.Parse(time.RFC3339Nano, q.Get("until")); err != nil || until.After(time.Now()) {
+			return problem(400, "until must be an RFC3339 timestamp in the past")
+		}
+	}
+	from := until.Add(-24 * time.Hour)
+	if q.Has("from") {
+		if from, err = time.Parse(time.RFC3339Nano, q.Get("from")); err != nil || !from.Before(until) {
+			return problem(400, "from must precede until")
+		}
+	}
+	st, err := s.pgStore()
+	if err != nil {
+		return err
+	}
+	rows, err := metering.Query(r.Context(), st.db, p.Tenant, p.Owner, after, from, until, limit+1)
+	if err != nil {
+		return err
+	}
+	next := ""
+	if len(rows) > limit {
+		rows, next = rows[:limit], rows[limit-1].Sandbox
+		w.Header().Set("X-Basalt-Next", next)
+	}
+	if r.Header.Get("Accept") == "application/x-ndjson" {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		enc := json.NewEncoder(w)
+		for _, row := range rows {
+			if enc.Encode(row) != nil {
+				panic(http.ErrAbortHandler)
+			}
+		}
+		return nil
+	}
+	jsonReply(w, 200, map[string]any{"tenant": p.Tenant, "owner": p.Owner, "from": from, "until": until, "items": rows, "next": next})
+	return nil
 }
 
 type authorizedHandler func(http.ResponseWriter, *http.Request, Principal) error

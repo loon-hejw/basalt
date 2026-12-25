@@ -2,6 +2,7 @@
 package local
 
 import (
+	"cmp"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,17 +15,11 @@ import (
 type Options struct{ StateRoot, Bundle, VMConfig, Executable, SessionDir string }
 
 func (o Options) Root() (string, error) {
-	if o.StateRoot != "" {
-		if !filepath.IsAbs(o.StateRoot) {
+	if p := cmp.Or(o.StateRoot, os.Getenv("BASALT_ROOT")); p != "" {
+		if !filepath.IsAbs(p) {
 			return "", errors.New("state root must be absolute")
 		}
-		return o.StateRoot, nil
-	}
-	if configured := os.Getenv("BASALT_ROOT"); configured != "" {
-		if !filepath.IsAbs(configured) {
-			return "", errors.New("BASALT_ROOT must be absolute")
-		}
-		return configured, nil
+		return p, nil
 	}
 	if useSystemStore() {
 		return storage.DefaultRoot, nil
@@ -40,18 +35,13 @@ func (o Options) Root() (string, error) {
 }
 
 func (o Options) bundlePath() (string, error) {
-	bundle := o.Bundle
-	if bundle == "" {
-		bundle = os.Getenv("BASALT_BUNDLE")
-	}
-	if bundle != "" {
+	if bundle := cmp.Or(o.Bundle, os.Getenv("BASALT_BUNDLE")); bundle != "" {
 		return bundle, nil
 	}
 	exe := o.Executable
 	if exe == "" {
 		var err error
-		exe, err = os.Executable()
-		if err != nil {
+		if exe, err = os.Executable(); err != nil {
 			return "", err
 		}
 	}
@@ -59,7 +49,7 @@ func (o Options) bundlePath() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	bundle = filepath.Dir(exe)
+	bundle := filepath.Dir(exe)
 	if _, err = os.Stat(filepath.Join(bundle, "runtime", "sources.lock")); err == nil {
 		return bundle, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -73,23 +63,13 @@ func (o Options) Sessions(root string) (*session.Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	if bundle != "" {
-		return o.openBundle(bundle)
-	}
-	if o.SessionDir != "" {
-		return session.OpenAt("", o.SessionDir)
-	}
-	return session.OpenAt("", filepath.Join(root, "sessions"))
-}
-
-func (o Options) openBundle(bundle string) (*session.Manager, error) {
 	if o.SessionDir != "" {
 		return session.OpenAt(bundle, o.SessionDir)
 	}
-	if o.StateRoot != "" {
-		return session.OpenAt(bundle, filepath.Join(o.StateRoot, "sessions"))
+	if bundle != "" && o.StateRoot == "" {
+		return session.Open(bundle)
 	}
-	return session.Open(bundle)
+	return session.OpenAt(bundle, filepath.Join(cmp.Or(o.StateRoot, root), "sessions"))
 }
 
 func Open(name string, o Options) (driver.Backend, error) {

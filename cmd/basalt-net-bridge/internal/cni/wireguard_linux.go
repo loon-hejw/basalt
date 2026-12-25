@@ -4,7 +4,6 @@ package cni
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -18,9 +17,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// WireGuardDriver provides a CNI-agnostic encrypted fallback tunnel to an
-// in-cluster HA WireGuard gateway Deployment for proprietary/unsupported CNIs
-// or strict cross-VPC firewall topologies.
 type WireGuardDriver struct {
 	vnodeCfg  config.VirtualNodeConfig
 	wgCfg     config.WireGuardConfig
@@ -38,17 +34,13 @@ func (d *WireGuardDriver) Name() string { return "wireguard" }
 func (d *WireGuardDriver) Init(_ context.Context, g *guard.SafetyGuard) (LocalEndpoint, error) {
 	d.guard = g
 	var err error
-	d.returnIP, err = netip.ParseAddr(d.vnodeCfg.ReturnIP)
-	if err != nil {
+	if d.returnIP, err = netip.ParseAddr(d.vnodeCfg.ReturnIP); err != nil {
 		return LocalEndpoint{}, err
 	}
 	if old, err := netlink.LinkByName(d.wgCfg.Interface); err == nil {
 		_ = netlink.LinkDel(old)
 	}
-	wgLink := &netlink.Wireguard{
-		LinkAttrs: netlink.LinkAttrs{Name: d.wgCfg.Interface, MTU: d.wgCfg.MTU},
-	}
-	if err := netlink.LinkAdd(wgLink); err != nil {
+	if err := netlink.LinkAdd(&netlink.Wireguard{LinkAttrs: netlink.LinkAttrs{Name: d.wgCfg.Interface, MTU: d.wgCfg.MTU}}); err != nil {
 		return LocalEndpoint{}, fmt.Errorf("create wireguard %s: %w", d.wgCfg.Interface, err)
 	}
 	link, err := netlink.LinkByName(d.wgCfg.Interface)
@@ -56,10 +48,6 @@ func (d *WireGuardDriver) Init(_ context.Context, g *guard.SafetyGuard) (LocalEn
 		return LocalEndpoint{}, err
 	}
 	d.linkIndex = link.Attrs().Index
-	addr := &netlink.Addr{IPNet: &net.IPNet{IP: net.IP(d.returnIP.AsSlice()), Mask: net.CIDRMask(32, 32)}}
-	if err := netlink.AddrReplace(link, addr); err != nil {
-		return LocalEndpoint{}, err
-	}
 	args := []string{"set", d.wgCfg.Interface}
 	if d.wgCfg.PrivateKeyFile != "" {
 		args = append(args, "private-key", d.wgCfg.PrivateKeyFile)
@@ -78,7 +66,7 @@ func (d *WireGuardDriver) Init(_ context.Context, g *guard.SafetyGuard) (LocalEn
 			return LocalEndpoint{}, fmt.Errorf("configure wireguard: %w: %s", err, strings.TrimSpace(string(out)))
 		}
 	}
-	if err := netlink.LinkSetUp(link); err != nil {
+	if err := assignHostAddrUp(link, d.returnIP); err != nil {
 		return LocalEndpoint{}, err
 	}
 	for _, cidr := range append(d.guard.AllowedPodCIDRs(), d.guard.AllowedServiceCIDRs()...) {
@@ -90,10 +78,8 @@ func (d *WireGuardDriver) Init(_ context.Context, g *guard.SafetyGuard) (LocalEn
 			return LocalEndpoint{}, err
 		}
 		if err := netlink.RouteReplace(&netlink.Route{
-			LinkIndex: d.linkIndex,
-			Dst:       ipNet,
-			Src:       net.IP(d.returnIP.AsSlice()),
-			Protocol:  netlink.RouteProtocol(d.guard.RouteProtocol()),
+			LinkIndex: d.linkIndex, Dst: ipNet, Src: net.IP(d.returnIP.AsSlice()),
+			Protocol: netlink.RouteProtocol(d.guard.RouteProtocol()),
 		}); err != nil {
 			return LocalEndpoint{}, err
 		}
@@ -103,24 +89,5 @@ func (d *WireGuardDriver) Init(_ context.Context, g *guard.SafetyGuard) (LocalEn
 
 func (d *WireGuardDriver) ReconcilePeer(context.Context, *corev1.Node) (bool, error) { return true, nil }
 func (d *WireGuardDriver) RemovePeer(context.Context, string) error                  { return nil }
-func (d *WireGuardDriver) Healthy() error {
-	if d.linkIndex <= 0 {
-		return errors.New("wireguard interface not initialized")
-	}
-	l, err := netlink.LinkByIndex(d.linkIndex)
-	if err != nil {
-		return err
-	}
-	if l.Attrs().Flags&net.FlagUp == 0 {
-		return fmt.Errorf("wireguard interface %s is down", d.wgCfg.Interface)
-	}
-	return nil
-}
-
-func (d *WireGuardDriver) Cleanup() error {
-	errs := guard.CleanupOwnedRoutes(d.guard.RouteProtocol())
-	if l, err := netlink.LinkByName(d.wgCfg.Interface); err == nil {
-		errs = errors.Join(errs, netlink.LinkDel(l))
-	}
-	return errs
-}
+func (d *WireGuardDriver) Healthy() error                                            { return checkLinkUp(d.linkIndex, d.wgCfg.Interface) }
+func (d *WireGuardDriver) Cleanup() error                                            { return cleanupTunnel(d.guard.RouteProtocol(), d.wgCfg.Interface) }

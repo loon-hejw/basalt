@@ -1,6 +1,7 @@
 package netutil
 
 import (
+	"bufio"
 	"errors"
 	"io"
 	"net"
@@ -9,6 +10,20 @@ import (
 
 	taskid "github.com/hejw/basalt/internal/core/id"
 )
+
+// BufferedConn wraps a net.Conn with a bufio.Reader while preserving CloseWrite.
+type BufferedConn struct {
+	net.Conn
+	Reader *bufio.Reader
+}
+
+func (c *BufferedConn) Read(p []byte) (int, error) { return c.Reader.Read(p) }
+func (c *BufferedConn) CloseWrite() error {
+	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
 
 const RunDir = "/run/basalt-sandbox"
 const NativeProxySocket = "/run/basalt-proxy.sock"

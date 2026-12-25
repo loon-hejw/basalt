@@ -9,11 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/hejw/basalt/internal/core/filetree"
 	"github.com/hejw/basalt/internal/core/storage"
 )
 
-// BindRoot records the task metadata that owns a lower directory. The caller holds
-// the shared layers lock until the metadata is committed or creation rolls back.
 func (s *Store) BindRoot(taskFile string) error {
 	name := fmt.Sprintf("%x", sha256.Sum256([]byte(taskFile)))
 	return storage.WriteJSON(filepath.Join(s.Root, "image-pins", name), taskFile, 0700, 0600)
@@ -43,29 +42,29 @@ func (s *Store) pinnedRoots(layers map[string]bool) (map[string]bool, error) {
 			imageRef
 			Workload imageRef `json:"workload"`
 		}
-		err := storage.ReadJSON(path, &task)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := storage.ReadJSON(path, &task); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
-		}
-		ref := task.imageRef
-		if ref.Root == "" && len(ref.Layers) == 0 {
-			ref = task.Workload
-		}
-		if err != nil || ref.Root == "" && len(ref.Layers) == 0 {
-			if err := os.Remove(name); err != nil {
-				return nil, err
+		} else {
+			ref := task.imageRef
+			if ref.Root == "" && len(ref.Layers) == 0 {
+				ref = task.Workload
 			}
-			continue
-		}
-		if ref.Root != "" {
-			roots[filepath.Base(ref.Root)] = true
-		}
-		for _, lower := range ref.Layers {
-			hex := filepath.Base(lower)
-			if !digestPattern.MatchString("sha256:"+hex) || lower != s.nativePath(hex) {
-				return nil, fmt.Errorf("invalid pinned image layer %q", lower)
+			if err != nil || ref.Root == "" && len(ref.Layers) == 0 {
+				if err := os.Remove(name); err != nil {
+					return nil, err
+				}
+				continue
 			}
-			layers[hex] = true
+			if ref.Root != "" {
+				roots[filepath.Base(ref.Root)] = true
+			}
+			for _, lower := range ref.Layers {
+				hex := filepath.Base(lower)
+				if !filetree.DigestValid(hex) || lower != s.nativePath(hex) {
+					return nil, fmt.Errorf("invalid pinned image layer %q", lower)
+				}
+				layers[hex] = true
+			}
 		}
 	}
 	return roots, nil
@@ -85,7 +84,7 @@ func (s *Store) pruneCache(directory string, live map[string]bool) ([]string, in
 	for _, f := range files {
 		name := f.Name()
 		key, _, _ := strings.Cut(name, ".")
-		if !digestPattern.MatchString("sha256:"+key) || live[key] {
+		if !filetree.DigestValid(key) || live[key] {
 			continue
 		}
 		path := filepath.Join(base, name)
@@ -95,19 +94,14 @@ func (s *Store) pruneCache(directory string, live map[string]bool) ([]string, in
 			}
 			continue
 		}
-		if directory == "rootfs-cache" {
-			if !f.IsDir() {
-				continue
-			}
-		} else if !strings.HasSuffix(name, ".ext4") {
+		if directory == "rootfs-cache" && !f.IsDir() || directory != "rootfs-cache" && !strings.HasSuffix(name, ".ext4") {
 			continue
 		}
 		size, err := removeImageEntry(path)
 		if err != nil {
 			return removed, freed, err
 		}
-		removed = append(removed, filepath.Join(directory, name))
-		freed += size
+		removed, freed = append(removed, filepath.Join(directory, name)), freed+size
 	}
 	return removed, freed, nil
 }

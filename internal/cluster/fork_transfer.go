@@ -21,12 +21,19 @@ type remoteForkView struct {
 	budget map[string]filetree.ArchiveUsage
 }
 
-func (v remoteForkView) fetch(ctx context.Context, part string, f *os.File) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.url+part, nil)
+func (v remoteForkView) doReq(ctx context.Context, method, part string, body io.Reader, rev string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, v.url+part, body)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	resp, err := v.client.Do(req)
+	if rev != "" {
+		req.Header.Set(rpc.BaseHeader, rev)
+	}
+	return v.client.Do(req)
+}
+
+func (v remoteForkView) fetch(ctx context.Context, part string, f *os.File) (string, error) {
+	resp, err := v.doReq(ctx, http.MethodGet, part, nil, "")
 	if err != nil {
 		return "", err
 	}
@@ -59,16 +66,13 @@ func (v remoteForkView) fetch(ctx context.Context, part string, f *os.File) (str
 	}
 	return resp.Header.Get(rpc.BaseHeader), err
 }
+
 func (v remoteForkView) Export(ctx context.Context, f *os.File) (string, error) {
 	return v.fetch(ctx, "workspace", f)
 }
+
 func (v remoteForkView) Install(ctx context.Context, f *os.File, rev string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, v.url+"workspace", struct{ io.Reader }{f})
-	if err != nil {
-		return err
-	}
-	req.Header.Set(rpc.BaseHeader, rev)
-	resp, err := v.client.Do(req)
+	resp, err := v.doReq(ctx, http.MethodPut, "workspace", struct{ io.Reader }{f}, rev)
 	if err != nil {
 		return err
 	}
@@ -84,16 +88,14 @@ func (v remoteForkView) Install(ctx context.Context, f *os.File, rev string) err
 
 const forkCapacity = 8 * filetree.DefaultArchiveBytes
 
-var forkScratch = semaphore.NewWeighted(forkCapacity)
-var errForkChanged = errors.New("fork workspace grew after sizing")
+var (
+	forkScratch    = semaphore.NewWeighted(forkCapacity)
+	errForkChanged = errors.New("fork workspace grew after sizing")
+)
 
 func (v remoteForkView) measure(ctx context.Context, part string) (filetree.ArchiveUsage, bool, error) {
 	var u filetree.ArchiveUsage
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, v.url+part, nil)
-	if err != nil {
-		return u, false, err
-	}
-	resp, err := v.client.Do(req)
+	resp, err := v.doReq(ctx, http.MethodHead, part, nil, "")
 	if err != nil {
 		return u, false, err
 	}
@@ -102,7 +104,7 @@ func (v remoteForkView) measure(ctx context.Context, part string) (filetree.Arch
 	case http.StatusConflict:
 		return u, false, problem(http.StatusConflict, "worker workspace unavailable for fork sizing")
 	case 404, 405, 501:
-		return u, false, nil // Workers preceding size negotiation.
+		return u, false, nil
 	case 200:
 	default:
 		return u, false, fmt.Errorf("size fork snapshot: %s", resp.Status)
@@ -110,12 +112,10 @@ func (v remoteForkView) measure(ctx context.Context, part string) (filetree.Arch
 	if resp.Header.Get("X-Basalt-Fork-Bytes") == "" {
 		return u, false, nil
 	}
-	u.Bytes, err = strconv.ParseInt(resp.Header.Get("X-Basalt-Fork-Bytes"), 10, 64)
-	if err != nil || u.Bytes <= 0 || u.Bytes > filetree.DefaultArchiveBytes {
+	if u.Bytes, err = strconv.ParseInt(resp.Header.Get("X-Basalt-Fork-Bytes"), 10, 64); err != nil || u.Bytes <= 0 || u.Bytes > filetree.DefaultArchiveBytes {
 		return u, false, filetree.ErrArchiveLimit
 	}
-	u.Paths, err = strconv.ParseInt(resp.Header.Get("X-Basalt-Fork-Paths"), 10, 64)
-	if err != nil || u.Paths < 0 || u.Paths > filetree.MaxArchiveEntries {
+	if u.Paths, err = strconv.ParseInt(resp.Header.Get("X-Basalt-Fork-Paths"), 10, 64); err != nil || u.Paths < 0 || u.Paths > filetree.MaxArchiveEntries {
 		return u, false, filetree.ErrArchiveLimit
 	}
 	v.budget[part] = u
@@ -141,8 +141,6 @@ func mergeScratch(ctx context.Context, c, p remoteForkView) (int64, error) {
 	}
 	tree := func(u filetree.ArchiveUsage) int64 { return u.Bytes + 8192*u.Paths }
 	base, child, parent := sizes[0], sizes[1], sizes[2]
-	// Materialization hardlinks regular files. Allow for new directories and
-	// links, plus a full output archive while the two source trees are live.
 	return (1 << 20) + max(base.Bytes+tree(base), child.Bytes+tree(child), tree(child)+parent.Bytes+tree(parent),
 		tree(child)+tree(parent)+8192*(child.Paths+parent.Paths)+filetree.DefaultArchiveBytes), nil
 }
@@ -151,7 +149,7 @@ func (s *server) mergeRemote(ctx context.Context, w http.ResponseWriter, parent,
 	view := func(t Task) remoteForkView {
 		return remoteForkView{url: s.cfg.Workers[t.Node] + "/internal/fork-files/" + t.Spec.backend() + "/" + t.ID + "/", client: s.clients[t.Node], budget: map[string]filetree.ArchiveUsage{}}
 	}
-	for attempt := 0; attempt < 2; attempt++ {
+	for range 2 {
 		c, p := view(child), view(parent)
 		scratch, err := mergeScratch(ctx, c, p)
 		if err != nil {
@@ -197,8 +195,6 @@ func transferMerge(ctx context.Context, w http.ResponseWriter, c, p remoteForkVi
 	return nil
 }
 
-// Only mTLS-authenticated controller requests reach this transport. The
-// controller holds both task gates throughout the three-way merge.
 func serveForkFiles(w http.ResponseWriter, r *http.Request, view workspace.View, baseFile string) {
 	switch r.PathValue("part") {
 	case "base":
@@ -216,7 +212,7 @@ func serveForkFiles(w http.ResponseWriter, r *http.Request, view workspace.View,
 			forkSizeReply(w, f)
 			return
 		}
-		if err = filetree.CopyLimited(w, f, filetree.DefaultArchiveBytes); err != nil {
+		if filetree.CopyLimited(w, f, filetree.DefaultArchiveBytes) != nil {
 			panic(http.ErrAbortHandler)
 		}
 	case "workspace":
@@ -239,14 +235,11 @@ func serveForkFiles(w http.ResponseWriter, r *http.Request, view workspace.View,
 				forkSizeReply(w, f)
 				return
 			}
-			if err == nil {
-				if err = filetree.CopyLimited(w, f, filetree.DefaultArchiveBytes); err != nil {
-					panic(http.ErrAbortHandler)
-				}
+			if err == nil && filetree.CopyLimited(w, f, filetree.DefaultArchiveBytes) != nil {
+				panic(http.ErrAbortHandler)
 			}
 		case http.MethodPut:
-			err = filetree.CopyLimited(f, r.Body, filetree.DefaultArchiveBytes)
-			if err == nil {
+			if err = filetree.CopyLimited(f, r.Body, filetree.DefaultArchiveBytes); err == nil {
 				_, err = f.Seek(0, 0)
 			}
 			if err == nil {
@@ -268,10 +261,7 @@ func serveForkFiles(w http.ResponseWriter, r *http.Request, view workspace.View,
 }
 
 func (w sessionWorker) forkFiles(out http.ResponseWriter, r *http.Request, id string) {
-	err := w.b.Manager.WithForkView(r.Context(), id, func(v workspace.View, base string) {
-		serveForkFiles(out, r, v, base)
-	})
-	if err != nil {
+	if err := w.b.Manager.WithForkView(r.Context(), id, func(v workspace.View, base string) { serveForkFiles(out, r, v, base) }); err != nil {
 		http.Error(out, err.Error(), 409)
 	}
 }

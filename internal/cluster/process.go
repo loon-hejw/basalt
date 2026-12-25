@@ -42,8 +42,8 @@ func (s *server) requireProcessSupport(ctx context.Context, t Task, op string) e
 		return problem(409, "worker does not offer interactive processes")
 	}
 	if op == rpc.OpProcessStart {
-		if forks, ok := s.store.(forkStore); ok {
-			pending, err := forks.pendingFork(ctx, t.ID)
+		if st, err := s.pgStore(); err == nil {
+			pending, err := st.pendingFork(ctx, t.ID)
 			if err != nil {
 				return err
 			}
@@ -52,7 +52,6 @@ func (s *server) requireProcessSupport(ctx context.Context, t Task, op string) e
 			}
 		}
 	}
-	// Guest templates can be upgraded independently of the worker executable.
 	if op == rpc.OpProcessStart || op == rpc.OpProcessList {
 		probe, err := s.rpc(ctx, t, opCall, rpc.Request{Op: rpc.OpProcessCapabilities})
 		if err != nil {
@@ -91,9 +90,10 @@ func outputOffset(r *http.Request) (int64, error) {
 func (s *server) processCommand(op string) authorizedHandler {
 	return func(w http.ResponseWriter, r *http.Request, p Principal) error {
 		req := rpc.Request{Op: op, ProcessID: r.PathValue("process_id")}
+		var err error
 		switch op {
 		case rpc.OpProcessStart:
-			var spec struct {
+			spec, e := decodeBody[struct {
 				Args       []string `json:"args"`
 				Env        []string `json:"env"`
 				WorkingDir string   `json:"working_dir"`
@@ -101,31 +101,30 @@ func (s *server) processCommand(op string) authorizedHandler {
 				PTY        bool     `json:"pty"`
 				Rows       uint16   `json:"rows"`
 				Cols       uint16   `json:"cols"`
-			}
-			if err := decode(http.MaxBytesReader(w, r.Body, 64<<10), &spec); err != nil {
-				return problem(400, "invalid process specification")
+			}](w, r, 64<<10, "invalid process specification")
+			if e != nil {
+				return e
 			}
 			req.Args, req.Env, req.WorkingDir, req.Timeout = spec.Args, spec.Env, spec.WorkingDir, spec.Timeout
 			req.PTY, req.Rows, req.Cols = spec.PTY, spec.Rows, spec.Cols
 		case rpc.OpProcessSignal:
-			var body struct {
+			body, e := decodeBody[struct {
 				Signal string `json:"signal"`
-			}
-			if err := decode(http.MaxBytesReader(w, r.Body, 1024), &body); err != nil {
-				return problem(400, "invalid process signal")
+			}](w, r, 1024, "invalid process signal")
+			if e != nil {
+				return e
 			}
 			req.Signal = body.Signal
 		case rpc.OpProcessResize:
-			var body struct {
+			body, e := decodeBody[struct {
 				Rows uint16 `json:"rows"`
 				Cols uint16 `json:"cols"`
-			}
-			if err := decode(http.MaxBytesReader(w, r.Body, 1024), &body); err != nil {
-				return problem(400, "invalid terminal size")
+			}](w, r, 1024, "invalid terminal size")
+			if e != nil {
+				return e
 			}
 			req.Rows, req.Cols = body.Rows, body.Cols
 		case rpc.OpProcessRead:
-			var err error
 			if req.Offset, err = outputOffset(r); err != nil {
 				return err
 			}
@@ -151,7 +150,6 @@ func (s *server) attachProcess(w http.ResponseWriter, r *http.Request, p Princip
 	if err != nil {
 		return err
 	}
-	// A non-browser client can omit Origin. A browser can attach from the controller only.
 	if origin := r.Header.Get("Origin"); origin != "" {
 		o, e := url.ParseRequestURI(origin)
 		if e != nil || o.Scheme != "https" || o.User != nil || o.Path != "" || o.RawQuery != "" || !strings.EqualFold(o.Host, r.Host) {
@@ -166,7 +164,6 @@ func (s *server) attachProcess(w http.ResponseWriter, r *http.Request, p Princip
 		req.ProcessID = pid
 		return s.call(ctx, p, sid, req)
 	}
-	// Interactive users may attach with execute permission even without read permission.
 	read := func(ctx context.Context, offset int64) (rpc.ProcessPage, error) {
 		var page rpc.ProcessPage
 		result, err := call(ctx, rpc.Request{Op: rpc.OpProcessRead, Offset: offset})
@@ -213,7 +210,7 @@ func (s *server) attachProcess(w http.ResponseWriter, r *http.Request, p Princip
 		first, previouslyTruncated := true, false
 		for {
 			ended := page.State == "exited" && page.Next >= page.End
-			if first || ended || page.Truncated && !previouslyTruncated || len(page.Frames) > 0 {
+			if first || ended || (page.Truncated && !previouslyTruncated) || len(page.Frames) > 0 {
 				if send(page) != nil || ended {
 					return
 				}
@@ -232,8 +229,7 @@ func (s *server) attachProcess(w http.ResponseWriter, r *http.Request, p Princip
 				case <-time.After(120 * time.Millisecond):
 				}
 			}
-			page, err = read(ctx, page.Next)
-			if err != nil {
+			if page, err = read(ctx, page.Next); err != nil {
 				if !errors.Is(err, context.Canceled) {
 					_ = send(map[string]string{"error": err.Error()})
 				}

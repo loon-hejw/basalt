@@ -12,9 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func ReadFile(root *os.Root, path string) ([]byte, error) {
-	return ReadFileChecked(root, path, nil)
-}
+func ReadFile(root *os.Root, path string) ([]byte, error) { return ReadFileChecked(root, path, nil) }
 
 func ReadFileChecked(root *os.Root, path string, allowed func(string) bool) ([]byte, error) {
 	f, err := OpenReadChecked(root, path, allowed)
@@ -39,11 +37,9 @@ func OpenReadChecked(root *os.Root, path string, allowed func(string) bool) (*os
 			f.Close()
 		}
 	}()
-	st, err := f.Stat()
-	if err != nil {
+	if st, err := f.Stat(); err != nil {
 		return nil, err
-	}
-	if !st.Mode().IsRegular() {
+	} else if !st.Mode().IsRegular() {
 		return nil, errors.New("expected a regular file")
 	}
 	if allowed != nil {
@@ -55,8 +51,7 @@ func OpenReadChecked(root *os.Root, path string, allowed func(string) bool) (*os
 		if err != nil {
 			return nil, err
 		}
-		base, err = filepath.Abs(base)
-		if err != nil {
+		if base, err = filepath.Abs(base); err != nil {
 			return nil, err
 		}
 		rel, err := filepath.Rel(base, actual)
@@ -81,9 +76,7 @@ func write(root *os.Root, path string, data []byte, mode os.FileMode, preserveMo
 	if err := root.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-
-	old, err := root.Lstat(path)
-	if err == nil {
+	if old, err := root.Lstat(path); err == nil {
 		if !old.Mode().IsRegular() && (preserveMode || old.Mode()&os.ModeSymlink == 0) {
 			return errors.New("expected a regular file")
 		}
@@ -99,11 +92,10 @@ func write(root *os.Root, path string, data []byte, mode os.FileMode, preserveMo
 		return err
 	}
 	defer root.Remove(tmp)
-	if err = f.Chmod(mode); err != nil {
-		return errors.Join(err, f.Close())
-	}
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
+	if err = f.Chmod(mode); err == nil {
+		if _, err = f.Write(data); err == nil {
+			err = f.Sync()
+		}
 	}
 	if err = errors.Join(err, f.Close()); err != nil {
 		return err
@@ -119,7 +111,6 @@ func write(root *os.Root, path string, data []byte, mode os.FileMode, preserveMo
 	return parent.Sync()
 }
 
-// WriteJSON commits private task metadata and syncs the containing directory.
 func WriteJSON(dir, name string, value any) error {
 	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {

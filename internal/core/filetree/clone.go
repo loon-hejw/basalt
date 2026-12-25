@@ -8,27 +8,18 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
-	"time"
 )
 
 // CloneTree makes a separately writable tree and preserves symbolic links as links.
 func CloneTree(ctx context.Context, src, dst string) error {
-	type directory struct {
-		name  string
-		mode  fs.FileMode
-		mtime time.Time
-	}
-	var dirs []directory
-	// Keep package-manager hard links within the copy without linking back to the parent.
+	var dirs []dirMeta
 	type inode struct{ device, number uint64 }
 	links := make(map[inode]string)
 	err := filepath.WalkDir(src, func(from string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if err = ctx.Err(); err != nil {
-			return err
+		if err != nil || ctx.Err() != nil {
+			return errors.Join(err, ctx.Err())
 		}
 		rel, err := filepath.Rel(src, from)
 		if err != nil {
@@ -44,7 +35,7 @@ func CloneTree(ctx context.Context, src, dst string) error {
 			if err = os.Mkdir(to, 0700); err != nil {
 				return err
 			}
-			dirs = append(dirs, directory{to, info.Mode().Perm(), info.ModTime()})
+			dirs = append(dirs, dirMeta{to, info.Mode().Perm(), info.ModTime()})
 			return nil
 		case info.Mode()&os.ModeSymlink != 0:
 			target, err := os.Readlink(from)
@@ -53,8 +44,7 @@ func CloneTree(ctx context.Context, src, dst string) error {
 			}
 			return os.Symlink(target, to)
 		case info.Mode().IsRegular():
-			st := info.Sys().(*syscall.Stat_t)
-			if st.Nlink > 1 {
+			if st := info.Sys().(*syscall.Stat_t); st.Nlink > 1 {
 				key := inode{uint64(st.Dev), uint64(st.Ino)}
 				if copied, ok := links[key]; ok {
 					return os.Link(copied, to)
@@ -69,12 +59,8 @@ func CloneTree(ctx context.Context, src, dst string) error {
 	if err != nil {
 		return err
 	}
-	for i := len(dirs) - 1; i >= 0; i-- {
-		d := dirs[i]
-		if err = os.Chtimes(d.name, d.mtime, d.mtime); err != nil {
-			return err
-		}
-		if err = os.Chmod(d.name, d.mode); err != nil {
+	for _, d := range slices.Backward(dirs) {
+		if err = errors.Join(os.Chtimes(d.name, d.mtime, d.mtime), os.Chmod(d.name, d.mode)); err != nil {
 			return err
 		}
 	}
@@ -102,8 +88,21 @@ func CloneFile(from, to string) error {
 	if err = errors.Join(err, out.Close()); err != nil {
 		return err
 	}
-	if err = os.Chmod(to, info.Mode().Perm()); err != nil {
+	return errors.Join(os.Chmod(to, info.Mode().Perm()), os.Chtimes(to, info.ModTime(), info.ModTime()))
+}
+
+// Installed packages can leave read-only directories in a workspace.
+func RemoveTree(dir string) error {
+	if err := os.RemoveAll(dir); !errors.Is(err, fs.ErrPermission) {
 		return err
 	}
-	return os.Chtimes(to, info.ModTime(), info.ModTime())
+	if err := filepath.WalkDir(dir, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.IsDir() {
+			return err
+		}
+		return os.Chmod(name, 0700)
+	}); err != nil {
+		return err
+	}
+	return os.RemoveAll(dir)
 }

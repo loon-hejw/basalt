@@ -1,10 +1,13 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/netip"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -14,15 +17,8 @@ import (
 )
 
 var validDrivers = []string{
-	"auto",
-	"flannel-vxlan",
-	"flannel-hostgw",
-	"calico-vxlan",
-	"calico-ipip",
-	"bgp-bird",
-	"cilium-external",
-	"kubeovn-gateway",
-	"wireguard",
+	"auto", "flannel-vxlan", "flannel-hostgw", "calico-vxlan", "calico-ipip",
+	"bgp-bird", "cilium-external", "kubeovn-gateway", "wireguard",
 }
 
 type Config struct {
@@ -148,75 +144,54 @@ func Parse(raw []byte) (*Config, error) {
 		return nil, fmt.Errorf("parse config yaml: %w", err)
 	}
 	cfg.ApplyDefaults()
-	if err := cfg.Validate(); err != nil {
-		return nil, err
+	return &cfg, cfg.Validate()
+}
+
+func posOr[T ~int | ~int64](v, def T) T {
+	if v <= 0 {
+		return def
 	}
-	return &cfg, nil
+	return v
 }
 
 func (c *Config) ApplyDefaults() {
-	if c.Cluster.ResyncPeriod <= 0 {
-		c.Cluster.ResyncPeriod = 30 * time.Second
+	c.Cluster.ResyncPeriod = posOr(c.Cluster.ResyncPeriod, 30*time.Second)
+	c.VirtualNode.HeartbeatInterval = posOr(c.VirtualNode.HeartbeatInterval, 30*time.Second)
+	c.CNI.Driver = cmp.Or(c.CNI.Driver, "auto")
+	c.CNI.VXLAN.MTU = posOr(c.CNI.VXLAN.MTU, 1450)
+	c.CNI.IPIP.Interface = cmp.Or(c.CNI.IPIP.Interface, "tunl0")
+	c.CNI.IPIP.MTU = posOr(c.CNI.IPIP.MTU, 1480)
+	c.CNI.BGP.HoldTime = posOr(c.CNI.BGP.HoldTime, 9)
+	c.CNI.BGP.KeepaliveTime = posOr(c.CNI.BGP.KeepaliveTime, 3)
+	c.CNI.BGP.BirdConfigPath = cmp.Or(c.CNI.BGP.BirdConfigPath, "/etc/bird.conf")
+	c.CNI.BGP.BirdReloadCmd = cmp.Or(c.CNI.BGP.BirdReloadCmd, "birdc configure")
+	c.CNI.WireGuard.Interface = cmp.Or(c.CNI.WireGuard.Interface, "wg-basalt0")
+	c.CNI.WireGuard.MTU = posOr(c.CNI.WireGuard.MTU, 1420)
+	c.ServicePlane.IPVS.DummyInterface = cmp.Or(c.ServicePlane.IPVS.DummyInterface, "kube-ipvs0")
+	c.ServicePlane.IPVS.Scheduler = cmp.Or(c.ServicePlane.IPVS.Scheduler, "rr")
+	c.ServicePlane.DNSForward.ClusterDomain = cmp.Or(c.ServicePlane.DNSForward.ClusterDomain, "cluster.local")
+	c.ServicePlane.DNSForward.ListenAddr = cmp.Or(c.ServicePlane.DNSForward.ListenAddr, "127.0.0.54:53")
+	c.Health.ListenAddr = cmp.Or(c.Health.ListenAddr, "127.0.0.1:19090")
+	c.Scope.RouteProtocol = cmp.Or(c.Scope.RouteProtocol, 188)
+}
+
+func ParseCIDRs(label string, raw []string) ([]netip.Prefix, error) {
+	out := make([]netip.Prefix, 0, len(raw))
+	for _, s := range raw {
+		p, err := netip.ParsePrefix(strings.TrimSpace(s))
+		if err != nil || p.Bits() == 0 {
+			return nil, fmt.Errorf("invalid non-default %s %q", label, s)
+		}
+		out = append(out, p.Masked())
 	}
-	if c.VirtualNode.HeartbeatInterval <= 0 {
-		c.VirtualNode.HeartbeatInterval = 30 * time.Second
-	}
-	if c.CNI.Driver == "" {
-		c.CNI.Driver = "auto"
-	}
-	if c.CNI.VXLAN.MTU <= 0 {
-		c.CNI.VXLAN.MTU = 1450
-	}
-	if c.CNI.IPIP.Interface == "" {
-		c.CNI.IPIP.Interface = "tunl0"
-	}
-	if c.CNI.IPIP.MTU <= 0 {
-		c.CNI.IPIP.MTU = 1480
-	}
-	if c.CNI.BGP.HoldTime <= 0 {
-		c.CNI.BGP.HoldTime = 9
-	}
-	if c.CNI.BGP.KeepaliveTime <= 0 {
-		c.CNI.BGP.KeepaliveTime = 3
-	}
-	if c.CNI.BGP.BirdConfigPath == "" {
-		c.CNI.BGP.BirdConfigPath = "/etc/bird.conf"
-	}
-	if c.CNI.BGP.BirdReloadCmd == "" {
-		c.CNI.BGP.BirdReloadCmd = "birdc configure"
-	}
-	if c.CNI.WireGuard.Interface == "" {
-		c.CNI.WireGuard.Interface = "wg-basalt0"
-	}
-	if c.CNI.WireGuard.MTU <= 0 {
-		c.CNI.WireGuard.MTU = 1420
-	}
-	if c.ServicePlane.IPVS.DummyInterface == "" {
-		c.ServicePlane.IPVS.DummyInterface = "kube-ipvs0"
-	}
-	if c.ServicePlane.IPVS.Scheduler == "" {
-		c.ServicePlane.IPVS.Scheduler = "rr"
-	}
-	if c.ServicePlane.DNSForward.ClusterDomain == "" {
-		c.ServicePlane.DNSForward.ClusterDomain = "cluster.local"
-	}
-	if c.ServicePlane.DNSForward.ListenAddr == "" {
-		c.ServicePlane.DNSForward.ListenAddr = "127.0.0.54:53"
-	}
-	if c.Health.ListenAddr == "" {
-		c.Health.ListenAddr = "127.0.0.1:19090"
-	}
-	if c.Scope.RouteProtocol == 0 {
-		c.Scope.RouteProtocol = 188
-	}
+	return out, nil
 }
 
 func (c *Config) Validate() error {
 	if strings.TrimSpace(c.VirtualNode.Name) == "" {
 		return errors.New("virtualNode.name is required")
 	}
-	pub, err := netip.ParseAddr(strings.TrimSpace(c.VirtualNode.PublicIP))
-	if err != nil || !pub.Is4() {
+	if pub, err := netip.ParseAddr(strings.TrimSpace(c.VirtualNode.PublicIP)); err != nil || !pub.Is4() {
 		return fmt.Errorf("virtualNode.publicIP must be a valid IPv4 address: %q", c.VirtualNode.PublicIP)
 	}
 	if !slices.Contains(validDrivers, c.CNI.Driver) {
@@ -227,22 +202,15 @@ func (c *Config) Validate() error {
 		if err != nil || !retPrefix.Addr().Is4() || retPrefix.Bits() == 0 {
 			return fmt.Errorf("virtualNode.returnCIDR must be a valid non-default IPv4 CIDR: %q", c.VirtualNode.ReturnCIDR)
 		}
-		retIP, err := netip.ParseAddr(strings.TrimSpace(c.VirtualNode.ReturnIP))
-		if err != nil || !retIP.Is4() || !retPrefix.Contains(retIP) {
+		if retIP, err := netip.ParseAddr(strings.TrimSpace(c.VirtualNode.ReturnIP)); err != nil || !retIP.Is4() || !retPrefix.Contains(retIP) {
 			return fmt.Errorf("virtualNode.returnIP %q must be an IPv4 address within returnCIDR %q", c.VirtualNode.ReturnIP, c.VirtualNode.ReturnCIDR)
 		}
 	}
 	if len(c.Scope.AllowedPodCIDRs) == 0 && len(c.Scope.AllowedServiceCIDRs) == 0 {
 		return errors.New("scope must define at least one allowedPodCIDRs or allowedServiceCIDRs entry")
 	}
-	for _, raw := range append(slices.Clone(c.Scope.AllowedPodCIDRs), c.Scope.AllowedServiceCIDRs...) {
-		p, err := netip.ParsePrefix(strings.TrimSpace(raw))
-		if err != nil {
-			return fmt.Errorf("invalid scope CIDR %q: %w", raw, err)
-		}
-		if p.Bits() == 0 {
-			return fmt.Errorf("scope CIDR %q cannot be a default route", raw)
-		}
+	if _, err := ParseCIDRs("scope CIDR", slices.Concat(c.Scope.AllowedPodCIDRs, c.Scope.AllowedServiceCIDRs)); err != nil {
+		return err
 	}
 	if c.Scope.RouteProtocol < 16 || c.Scope.RouteProtocol > 253 {
 		return fmt.Errorf("scope.routeProtocol must be between 16 and 253, got %d", c.Scope.RouteProtocol)
@@ -261,10 +229,44 @@ func (c *Config) Validate() error {
 		}
 	}
 	if c.ServicePlane.DNSForward.Enabled {
-		ip, err := netip.ParseAddr(strings.TrimSpace(c.ServicePlane.DNSForward.CoreDNSClusterIP))
-		if err != nil || !ip.Is4() {
+		if ip, err := netip.ParseAddr(strings.TrimSpace(c.ServicePlane.DNSForward.CoreDNSClusterIP)); err != nil || !ip.Is4() {
 			return fmt.Errorf("invalid servicePlane.dnsForward.coreDNSClusterIP %q", c.ServicePlane.DNSForward.CoreDNSClusterIP)
 		}
+	}
+	return nil
+}
+
+// WriteAndReload atomically writes content to path if changed and invokes reloadFn.
+func WriteAndReload(path, content, reloadCmd string, last *string, reloadFn func(string) error) error {
+	if content == *last {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(content), 0644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	*last = content
+	if reloadFn != nil {
+		return reloadFn(reloadCmd)
+	}
+	return nil
+}
+
+// ExecReload runs a whitespace-split reload command and returns a contextual error.
+func ExecReload(label, cmdline string) error {
+	fields := strings.Fields(cmdline)
+	if len(fields) == 0 {
+		return nil
+	}
+	if out, err := exec.Command(fields[0], fields[1:]...).CombinedOutput(); err != nil {
+		return fmt.Errorf("reload %s (%s): %w: %s", label, cmdline, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

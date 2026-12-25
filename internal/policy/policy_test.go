@@ -2,8 +2,25 @@ package policy
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
+
+func TestNormalizeCapabilities(t *testing.T) {
+	if got, err := NormalizeCapabilities(nil); err != nil || got != nil {
+		t.Fatalf("empty: got=%v err=%v", got, err)
+	}
+	got, err := NormalizeCapabilities([]string{"net_admin", "CAP_NET_RAW,net_bind_service", "NET_ADMIN", "setuid,setgid", "KILL"})
+	want := []string{"CAP_KILL", "CAP_NET_ADMIN", "CAP_NET_BIND_SERVICE", "CAP_NET_RAW", "CAP_SETGID", "CAP_SETUID"}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("got %v (%v), want %v", got, err, want)
+	}
+	for _, bad := range [][]string{{"ALL"}, {"CAP_SYS_ADMIN"}, {"SYS_PTRACE"}, {"CAP_DAC_OVERRIDE"}, {""}, {"NET_ADMIN,"}, {"NET_ADMIN,CAP_SYS_MODULE"}} {
+		if _, err := NormalizeCapabilities(bad); err == nil {
+			t.Errorf("expected error for %v", bad)
+		}
+	}
+}
 
 func TestCredentialCeilingSurvivesRoundTrip(t *testing.T) {
 	request := &Policy{Version: 1, AllowDomains: []string{"api.example.org"}, Secrets: []string{"BUILD_TOKEN"}}
@@ -39,8 +56,7 @@ func TestMasksRequireStableAncestors(t *testing.T) {
 		{"/etc/config/value", false, true}, {"/etc/config/value", true, false},
 		{"/dev", false, false}, {"/proc", false, false}, {"/proc/self/fd", false, false}, {"/proc/1/fd", false, false},
 	} {
-		p := Policy{DenyRead: []string{tc.path}}
-		if got := p.ValidateMasks(tc.writable, "/project", []string{"/cache"}); (got == nil) != tc.ok {
+		if got := (&Policy{DenyRead: []string{tc.path}}).ValidateMasks(tc.writable, "/project", []string{"/cache"}); (got == nil) != tc.ok {
 			t.Errorf("%s writable=%t: %v", tc.path, tc.writable, got)
 		}
 	}
@@ -71,7 +87,6 @@ func TestCanonicalDomainSuffixAndResourceLimits(t *testing.T) {
 	}
 }
 
-// A ceiling grants no preview by itself. Both policies must allow the exact port.
 func TestPreviewPortCeiling(t *testing.T) {
 	ceiling := &Policy{Version: 1, AllowPreviewPorts: []int{443, 8080}}
 	for _, tc := range []struct {
@@ -81,11 +96,8 @@ func TestPreviewPortCeiling(t *testing.T) {
 		{nil, false}, {&Policy{Version: 1}, false}, {&Policy{Version: 1, AllowPreviewPorts: []int{9090, 8080, 8080}}, true},
 	} {
 		got, err := Restrict(tc.request, ceiling)
-		if err != nil || got.PermitsPreview(8080) != tc.want || got.PermitsPreview(9090) || got.PermitsPreview(443) {
+		if err != nil || got.PermitsPreview(8080) != tc.want || got.PermitsPreview(9090) || got.PermitsPreview(443) || (tc.want && len(got.AllowPreviewPorts) != 1) {
 			t.Fatalf("unexpected effective preview ports: %+v %v", got, err)
-		}
-		if tc.want && len(got.AllowPreviewPorts) != 1 {
-			t.Fatal(got.AllowPreviewPorts)
 		}
 	}
 	for _, port := range []int{-1, 0, 3128, 65536} {

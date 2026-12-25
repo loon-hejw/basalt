@@ -16,10 +16,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var ErrCacheCapacity = errors.New("node or tenant cache budget exhausted")
-var ErrCacheBusy = errors.New("cache capacity reserved by another operation")
+var (
+	ErrCacheCapacity = errors.New("node or tenant cache budget exhausted")
+	ErrCacheBusy     = errors.New("cache capacity reserved by another operation")
+)
 
-// CacheBudget accounts for committed generations and the maximum growth of active writers.
 type CacheBudget struct {
 	Root                     string
 	Node, Tenant, EntryLimit int64
@@ -51,7 +52,6 @@ func ByteLimit(env string, fallback int64) (int64, error) {
 func (h *CacheHold) ReleaseLock() error { return h.lock.Close() }
 
 func (h *CacheHold) Close() error {
-	// A collector can hold .budget while probing a reservation nonblockingly.
 	guard, err := Lock(filepath.Join(filepath.Dir(h.Dir), ".budget"), false, 0700)
 	if err != nil {
 		return errors.Join(err, h.lock.Close())
@@ -60,7 +60,6 @@ func (h *CacheHold) Close() error {
 	return errors.Join(filetree.RemoveTree(h.Dir), h.lock.Close())
 }
 
-// Sweep also reclaims expired scopes on workers receiving no new uploads.
 func (b CacheBudget) Sweep() error {
 	guard, err := Lock(filepath.Join(b.Root, ".budget"), false, 0700)
 	if err != nil {
@@ -87,11 +86,10 @@ func (b CacheBudget) Reserve(tenant string, keys []string, n int64) (*CacheHold,
 	if err != nil {
 		return nil, errors.Join(err, filetree.RemoveTree(dir))
 	}
-	h := &CacheHold{dir, lock}
 	if err = WriteJSON(filepath.Join(dir, "reservation"), reservation{tenant, keys, n}, 0700, 0600); err != nil {
 		return nil, errors.Join(err, filetree.RemoveTree(dir), lock.Close())
 	}
-	return h, nil
+	return &CacheHold{dir, lock}, nil
 }
 
 type cacheItem struct {
@@ -105,13 +103,18 @@ func (b CacheBudget) collect(tenant string, keys []string, request int64) error 
 	if err != nil {
 		return err
 	}
-	active := map[string]bool{}
+	active, held := map[string]bool{}, map[string]bool{}
 	for _, k := range keys {
 		active[k] = true
 	}
 	var releasableNode, releasableTenant int64
-	held := map[string]bool{}
 	nodeBytes, tenantBytes := request, request
+	addBytes := func(itemTenant string, delta int64, n, tn *int64) {
+		*n += delta
+		if itemTenant == tenant {
+			*tn += delta
+		}
+	}
 	for _, e := range entries {
 		if !strings.HasPrefix(e.Name(), ".hold-") {
 			continue
@@ -143,22 +146,15 @@ func (b CacheBudget) collect(tenant string, keys []string, request int64) error 
 			return err
 		}
 		var r reservation
-		err = ReadJSON(filepath.Join(dir, "reservation"), &r)
-		if errors.Is(err, os.ErrNotExist) {
+		if err = ReadJSON(filepath.Join(dir, "reservation"), &r); errors.Is(err, os.ErrNotExist) {
 			continue
-		}
-		if err != nil {
+		} else if err != nil {
 			return err
 		}
-		releasableNode += r.Bytes
-		nodeBytes += r.Bytes
-		if r.Tenant == tenant {
-			tenantBytes += r.Bytes
-			releasableTenant += r.Bytes
-		}
+		addBytes(r.Tenant, r.Bytes, &nodeBytes, &tenantBytes)
+		addBytes(r.Tenant, r.Bytes, &releasableNode, &releasableTenant)
 		for _, k := range r.Keys {
-			held[k] = true
-			active[k] = true
+			held[k], active[k] = true, true
 		}
 	}
 	var idle []cacheItem
@@ -166,7 +162,6 @@ func (b CacheBudget) collect(tenant string, keys []string, request int64) error 
 		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
-		dir := filepath.Join(b.Root, e.Name())
 		info, err := e.Info()
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -176,7 +171,7 @@ func (b CacheBudget) collect(tenant string, keys []string, request int64) error 
 		}
 		owner, _, _ := strings.Cut(e.Name(), "-")
 		item := cacheItem{name: e.Name(), tenant: owner, used: info.ModTime()}
-		err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		err = filepath.WalkDir(filepath.Join(b.Root, e.Name()), func(_ string, d fs.DirEntry, err error) error {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil
 			}
@@ -190,27 +185,19 @@ func (b CacheBudget) collect(tenant string, keys []string, request int64) error 
 			if err != nil {
 				return err
 			}
-			size := st.Sys().(*syscall.Stat_t).Blocks * 512
-			item.size += max(4096, size)
+			item.size += max(4096, st.Sys().(*syscall.Stat_t).Blocks*512)
 			return nil
 		})
 		if err != nil {
 			return err
 		}
-		nodeBytes += item.size
-		if item.tenant == tenant {
-			tenantBytes += item.size
-		}
+		addBytes(item.tenant, item.size, &nodeBytes, &tenantBytes)
 		ours := slices.Contains(keys, item.name)
 		exceedsEntry := b.EntryLimit > 0 && item.size > b.EntryLimit+65536
 		if held[item.name] && (!ours || exceedsEntry) {
-			releasableNode += item.size
-			if item.tenant == tenant {
-				releasableTenant += item.size
-			}
+			addBytes(item.tenant, item.size, &releasableNode, &releasableTenant)
 		}
-		oversized := ours && !held[item.name] && exceedsEntry
-		if (!active[item.name] || oversized) && !strings.HasPrefix(item.name, "checkout-") {
+		if (!active[item.name] || (ours && !held[item.name] && exceedsEntry)) && !strings.HasPrefix(item.name, "checkout-") {
 			idle = append(idle, item)
 		}
 	}
@@ -221,15 +208,12 @@ func (b CacheBudget) collect(tenant string, keys []string, request int64) error 
 			continue
 		}
 		path := filepath.Join(b.Root, i.name)
-		// Older dependency generations used a per-key flock.
 		lock, err := os.Open(filepath.Join(path, "lock"))
 		if err == nil {
-			err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-			if errors.Is(err, unix.EWOULDBLOCK) {
+			if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); errors.Is(err, unix.EWOULDBLOCK) {
 				lock.Close()
 				continue
-			}
-			if err != nil {
+			} else if err != nil {
 				lock.Close()
 				return err
 			}
@@ -243,10 +227,7 @@ func (b CacheBudget) collect(tenant string, keys []string, request int64) error 
 		if err != nil {
 			return err
 		}
-		nodeBytes -= i.size
-		if i.tenant == tenant {
-			tenantBytes -= i.size
-		}
+		addBytes(i.tenant, -i.size, &nodeBytes, &tenantBytes)
 	}
 	if nodeBytes > b.Node || tenantBytes > b.Tenant {
 		if nodeBytes-releasableNode <= b.Node && tenantBytes-releasableTenant <= b.Tenant {

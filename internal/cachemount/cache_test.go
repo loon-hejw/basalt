@@ -11,33 +11,26 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestGenerationsScopeAndWriterLock(t *testing.T) {
 	base, ws := t.TempDir(), t.TempDir()
-	write := func(path, value string) {
-		t.Helper()
-		if err := os.WriteFile(path, []byte(value), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	write := func(path, value string) { t.Helper(); must(t, os.WriteFile(path, []byte(value), 0600)) }
 	lockfile := filepath.Join(ws, "requirements.txt")
 	write(lockfile, "first")
-	scope := Scope{Tenant: "red", Owner: "alice", Project: "sample", Runtime: "python3"}
-	mount := Mount{Tool: "pip", Mode: "locked", Lockfile: "requirements.txt"}
-	acquire := func(ctx context.Context, scope Scope, m Mount) (*Set, error) {
-		return Acquire(ctx, base, scope, []Mount{m}, FileDigest(t.Context(), ws, nil))
+	scope := Scope{"red", "alice", "sample", "python3"}
+	mount := Mount{"pip", "locked", "requirements.txt"}
+	acquire := func(ctx context.Context, sc Scope, m Mount) (*Set, error) {
+		return Acquire(ctx, base, sc, []Mount{m}, FileDigest(t.Context(), ws, nil))
 	}
-	open := func(scope Scope, m Mount) *Set {
-		t.Helper()
-		s, err := acquire(t.Context(), scope, m)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s
-	}
-	read := func(s *Set) (string, error) {
-		b, e := os.ReadFile(filepath.Join(s.Entries[0].Dir, "wheel"))
-		return string(b), e
-	}
+	open := func(sc Scope, m Mount) *Set { t.Helper(); s, err := acquire(t.Context(), sc, m); must(t, err); return s }
+	read := func(s *Set) (string, error) { b, e := os.ReadFile(filepath.Join(s.Entries[0].Dir, "wheel")); return string(b), e }
+
 	s := open(scope, mount)
 	write(filepath.Join(s.Entries[0].Dir, "wheel"), "old")
 	ctx, cancel := context.WithTimeout(t.Context(), 75*time.Millisecond)
@@ -45,22 +38,18 @@ func TestGenerationsScopeAndWriterLock(t *testing.T) {
 	if _, err := acquire(ctx, scope, mount); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
-	if err := s.Publish(); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	must(t, s.Publish())
+	must(t, s.Close())
+
 	s = open(scope, mount)
 	write(filepath.Join(s.Entries[0].Dir, "wheel"), "aborted")
 	write(lockfile, "changed")
-	if err := s.Publish(); err == nil {
+	if s.Publish() == nil {
 		t.Fatal("cache published with a different lockfile")
 	}
 	write(lockfile, "first")
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	must(t, s.Close())
+
 	mount.Mode = "readonly"
 	s = open(scope, mount)
 	if v, err := read(s); err != nil || v != "old" {
@@ -84,27 +73,16 @@ func TestGenerationsScopeAndWriterLock(t *testing.T) {
 
 func TestOverwrittenGenerationAndCleanup(t *testing.T) {
 	base, ws := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(ws, "go.sum"), []byte("lock"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(filepath.Join(ws, "go.sum"), []byte("lock"), 0600))
 	for _, value := range []string{"a", "b"} {
-		s, err := Acquire(t.Context(), base, Scope{Project: "p"}, []Mount{{Tool: "gomod", Mode: "locked", Lockfile: "go.sum"}}, FileDigest(t.Context(), ws, nil))
-		if err != nil {
-			t.Fatal(err)
-		}
+		s, err := Acquire(t.Context(), base, Scope{Project: "p"}, []Mount{{"gomod", "locked", "go.sum"}}, FileDigest(t.Context(), ws, nil))
+		must(t, err)
 		e := s.Entries[0]
-		if err = os.WriteFile(filepath.Join(e.Dir, "module"), []byte(value), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err = s.Publish(); err != nil {
-			t.Fatal(err)
-		}
-		if err = s.Close(); err != nil {
-			t.Fatal(err)
-		}
-		generations, err := filepath.Glob(filepath.Join(e.key, "*.tar.gz"))
-		if err != nil || len(generations) != 1 {
-			t.Fatal(generations, err)
+		must(t, os.WriteFile(filepath.Join(e.Dir, "module"), []byte(value), 0600))
+		must(t, s.Publish())
+		must(t, s.Close())
+		if gens, err := filepath.Glob(filepath.Join(e.key, "*.tar.gz")); err != nil || len(gens) != 1 {
+			t.Fatal(gens, err)
 		}
 		if _, err = os.Stat(e.Dir); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
@@ -117,49 +95,36 @@ func TestFailedBatchKeepsBothHeads(t *testing.T) {
 		t.Run(failure, func(t *testing.T) {
 			s := &Set{EntryBytes: 1 << 20, digest: func(string) (string, error) { return "lock", nil }}
 			for _, tool := range []string{"npm", "pip"} {
-				e := Lease{Mount: Mount{Tool: tool, Mode: "locked", Lockfile: tool}, key: t.TempDir(), Dir: t.TempDir(), digest: "lock"}
-				s.Entries = append(s.Entries, e)
+				s.Entries = append(s.Entries, Lease{Mount: Mount{tool, "locked", tool}, key: t.TempDir(), Dir: t.TempDir(), digest: "lock"})
 			}
-			if err := s.Publish(); err != nil {
-				t.Fatal(err)
-			}
+			must(t, s.Publish())
 			var heads []string
 			for _, e := range s.Entries {
 				b, err := os.ReadFile(filepath.Join(e.key, "head"))
-				if err != nil {
-					t.Fatal(err)
-				}
+				must(t, err)
 				heads = append(heads, string(b))
-				if err = os.WriteFile(filepath.Join(e.Dir, "package"), []byte("changed"), 0600); err != nil {
-					t.Fatal(err)
-				}
+				must(t, os.WriteFile(filepath.Join(e.Dir, "package"), []byte("changed"), 0600))
 			}
 			second := s.Entries[1]
 			if failure == "pack" {
-				if err := os.Truncate(filepath.Join(second.Dir, "package"), s.EntryBytes+1); err != nil {
-					t.Fatal(err)
-				}
+				must(t, os.Truncate(filepath.Join(second.Dir, "package"), s.EntryBytes+1))
 			} else {
-				// Inject a failed second rename after preparation and the final digest check.
 				s.digest = func(name string) (string, error) {
 					if name == second.Lockfile {
-						files, err := filepath.Glob(filepath.Join(second.key, ".publish-*", "next"))
-						if err != nil {
+						if files, err := filepath.Glob(filepath.Join(second.key, ".publish-*", "next")); err != nil {
 							return "", err
-						}
-						if len(files) == 1 {
+						} else if len(files) == 1 {
 							return "lock", os.Remove(files[0])
 						}
 					}
 					return "lock", nil
 				}
 			}
-			if err := s.Publish(); err == nil {
+			if s.Publish() == nil {
 				t.Fatal("expected publication error")
 			}
 			for i, e := range s.Entries {
-				b, err := os.ReadFile(filepath.Join(e.key, "head"))
-				if err != nil || string(b) != heads[i] {
+				if b, err := os.ReadFile(filepath.Join(e.key, "head")); err != nil || string(b) != heads[i] {
 					t.Fatalf("%s head changed: %s %v", e.Tool, b, err)
 				}
 			}
@@ -174,27 +139,18 @@ func TestMountedCacheCapacity(t *testing.T) {
 	const budget = int64(64 << 20)
 	dir := t.TempDir()
 	tree := filepath.Join(dir, "tree")
-	if err := os.Mkdir(tree, 0700); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.Mkdir(tree, 0700))
 	detach, err := mountScratch(t.Context(), dir, tree, DiskPlan{ImageBytes: budget, DataBytes: 48 << 20, Inodes: 4096})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(func() {
 		if err := detach(); err != nil {
 			t.Error(err)
 		}
 	})
-	if err := os.WriteFile(filepath.Join(tree, "lock"), []byte("fixture"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(filepath.Join(tree, "lock"), []byte("fixture"), 0600))
 	var fs unix.Statfs_t
-	if err := unix.Statfs(tree, &fs); err != nil {
-		t.Fatal(err)
-	}
-	size := int64(fs.Blocks) * int64(fs.Bsize)
-	if size <= 0 || size > budget {
+	must(t, unix.Statfs(tree, &fs))
+	if size := int64(fs.Blocks) * int64(fs.Bsize); size <= 0 || size > budget {
 		t.Fatalf("filesystem capacity %d exceeds budget %d", size, budget)
 	}
 }
@@ -210,9 +166,7 @@ func TestMultiMountBudgetFitsWarmGenerations(t *testing.T) {
 			}
 		}
 		p, err := Plan(mounts)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		n := int64(len(mounts))
 		committed := n * (p.EntryBytes + 65536)
 		if p.ReserveBytes+committed > min(p.Node, p.Tenant) || p.DataBytes != n*p.EntryBytes || p.Inodes < n*100000 || p.ReserveBytes-p.ImageBytes-writers*p.EntryBytes > 1<<20 {
@@ -224,22 +178,15 @@ func TestMultiMountBudgetFitsWarmGenerations(t *testing.T) {
 func TestFileDigestLimitsAndCancellation(t *testing.T) {
 	ws := t.TempDir()
 	f, err := os.Create(filepath.Join(ws, "lock"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer f.Close()
-	if err = f.Truncate((8 << 20) + 1); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.Truncate((8<<20)+1))
 	if _, err = FileDigest(t.Context(), ws, nil)("lock"); err == nil {
 		t.Fatal("accepted oversized lockfile")
 	}
-	if err = f.Truncate(8 << 20); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = FileDigest(t.Context(), ws, nil)("lock"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, f.Truncate(8 << 20))
+	_, err = FileDigest(t.Context(), ws, nil)("lock")
+	must(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err = FileDigest(ctx, ws, nil)("lock"); !errors.Is(err, context.Canceled) {

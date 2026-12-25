@@ -19,37 +19,35 @@ import (
 	"github.com/hejw/basalt/internal/workspace"
 )
 
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func workingCopy(t *testing.T) workspace.Slot {
 	t.Helper()
 	dir := t.TempDir()
 	work := filepath.Join(dir, "workspace")
-	if err := os.Mkdir(work, 0700); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.Mkdir(work, 0700))
 	slot := workspace.Slot(filepath.Join(dir, "view"))
-	if err := slot.Adopt(work); err != nil {
-		t.Fatal(err)
-	}
+	must(t, slot.Adopt(work))
 	return slot
 }
 
 func put(t *testing.T, s workspace.Slot, name, value string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(s.Work(), name), []byte(value), 0644); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(filepath.Join(s.Work(), name), []byte(value), 0644))
 }
 
 func content(t *testing.T, s workspace.Slot, name, want string) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(s.Work(), name))
-	if err != nil || string(data) != want {
+	if data, err := os.ReadFile(filepath.Join(s.Work(), name)); err != nil || string(data) != want {
 		t.Fatalf("%s: got %q, want %q (%v)", name, data, want, err)
 	}
 }
 
-// The fixture can interrupt an upload after receiving its body or turn down
-// a pointer update after the immutable revision has already been uploaded.
 type objectFixture struct {
 	mu      sync.Mutex
 	objects map[string][]byte
@@ -102,56 +100,47 @@ func (f *objectFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func openStore(t *testing.T, p snapshot.Profile) snapshot.Backend {
+	t.Helper()
+	s, err := p.Open(t.Context())
+	must(t, err)
+	return s
+}
+
+func openS3Fixture(t *testing.T, fail string) (snapshot.Backend, *objectFixture) {
+	t.Helper()
+	f := &objectFixture{objects: map[string][]byte{}, fail: fail}
+	server := httptest.NewServer(f)
+	t.Cleanup(server.Close)
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "fixture-test")
+	return openStore(t, snapshot.Profile{Bucket: "tasks", Region: "us-east-1", Endpoint: server.URL}), f
+}
+
 func TestFailedPublishPreservesDraftAndHead(t *testing.T) {
 	for _, kind := range []string{"directory", "s3-archive", "s3-head"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := context.Background()
-			var cfg snapshot.Profile
 			var p snapshot.Backend
 			var fail, repair func()
 			if kind == "directory" {
-				cfg.Directory = t.TempDir()
-				lock := filepath.Join(cfg.Directory, "HEAD.lock")
-				fail = func() {
-					if err := os.Rename(lock, lock+".saved"); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Mkdir(lock, 0700); err != nil {
-						t.Fatal(err)
-					}
-				}
-				repair = func() {
-					if err := os.Remove(lock); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Rename(lock+".saved", lock); err != nil {
-						t.Fatal(err)
-					}
-				}
+				dir := t.TempDir()
+				lock := filepath.Join(dir, "HEAD.lock")
+				p = openStore(t, snapshot.Profile{Directory: dir})
+				fail = func() { must(t, os.Rename(lock, lock+".saved")); must(t, os.Mkdir(lock, 0700)) }
+				repair = func() { must(t, os.Remove(lock)); must(t, os.Rename(lock+".saved", lock)) }
 			} else {
-				f := &objectFixture{objects: map[string][]byte{}}
-				server := httptest.NewServer(f)
-				defer server.Close()
-				t.Setenv("AWS_ACCESS_KEY_ID", "test")
-				t.Setenv("AWS_SECRET_ACCESS_KEY", "fixture-test")
-				cfg = snapshot.Profile{Bucket: "tasks", Region: "us-east-1", Endpoint: server.URL}
-				p = openStore(t, cfg)
-				if err := p.CheckConditions(ctx); err != nil {
-					t.Fatal(err)
-				}
-				fail = func() { f.mu.Lock(); defer f.mu.Unlock(); f.fail = strings.TrimPrefix(kind, "s3-") }
-				repair = func() { f.mu.Lock(); defer f.mu.Unlock(); f.fail = "" }
+				var f *objectFixture
+				p, f = openS3Fixture(t, "")
+				must(t, p.CheckConditions(ctx))
+				fail = func() { f.mu.Lock(); f.fail = strings.TrimPrefix(kind, "s3-"); f.mu.Unlock() }
+				repair = func() { f.mu.Lock(); f.fail = ""; f.mu.Unlock() }
 			}
-			if p == nil {
-				p = openStore(t, cfg)
-			}
-			save := rpc.Request{Op: rpc.WorkspaceSave}
+			save, syncReq := rpc.Request{Op: rpc.WorkspaceSave}, rpc.Request{Op: rpc.WorkspaceSync}
 			a, b := workingCopy(t), workingCopy(t)
 			put(t, a, "a", "complete")
 			initial, err := rpc.UpdateWorkspace(ctx, p, a, save)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			put(t, a, "a", "pending")
 			put(t, a, "b", "in same batch")
 			fail()
@@ -162,24 +151,20 @@ func TestFailedPublishPreservesDraftAndHead(t *testing.T) {
 				t.Fatalf("base changed: %q %v", base, err)
 			}
 			content(t, a, "a", "pending")
-			if _, err = rpc.UpdateWorkspace(ctx, p, b, rpc.Request{Op: rpc.WorkspaceSync}); err != nil {
-				t.Fatal(err)
-			}
+			_, err = rpc.UpdateWorkspace(ctx, p, b, syncReq)
+			must(t, err)
 			content(t, b, "a", "complete")
 			if _, err = os.Stat(filepath.Join(b.Work(), "b")); !os.IsNotExist(err) {
 				t.Fatalf("partial batch visible: %v", err)
 			}
 			repair()
 			final, err := rpc.UpdateWorkspace(ctx, p, a, save)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			if final.Workspace.Revision == initial.Workspace.Revision {
 				t.Fatal("retry failed to advance")
 			}
-			if _, err = rpc.UpdateWorkspace(ctx, p, b, rpc.Request{Op: rpc.WorkspaceSync}); err != nil {
-				t.Fatal(err)
-			}
+			_, err = rpc.UpdateWorkspace(ctx, p, b, syncReq)
+			must(t, err)
 			content(t, b, "b", "in same batch")
 		})
 	}
@@ -189,29 +174,20 @@ func TestCorruptAndIncompleteCheckoutPreserveView(t *testing.T) {
 	s := workingCopy(t)
 	put(t, s, "draft", "private")
 	data, err := os.CreateTemp(t.TempDir(), "bad")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer data.Close()
-	if _, err = data.Write(bytes.Repeat([]byte{0}, 32)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = data.Seek(0, 0); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.Install(context.Background(), data, ""); err == nil {
+	_, err = data.Write(bytes.Repeat([]byte{0}, 32))
+	must(t, err)
+	_, err = data.Seek(0, 0)
+	must(t, err)
+	if s.Install(context.Background(), data, "") == nil {
 		t.Fatal("accepted incomplete archive")
 	}
 	content(t, s, "draft", "private")
 }
 
 func TestLostS3CommitResponseLeavesReadableRevision(t *testing.T) {
-	f := &objectFixture{objects: map[string][]byte{}, fail: "lost-ack"}
-	server := httptest.NewServer(f)
-	defer server.Close()
-	t.Setenv("AWS_ACCESS_KEY_ID", "test")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "fixture-test")
-	p := openStore(t, snapshot.Profile{Bucket: "tasks", Region: "us-east-1", Endpoint: server.URL})
+	p, _ := openS3Fixture(t, "lost-ack")
 	a, b := workingCopy(t), workingCopy(t)
 	put(t, a, "report", "complete")
 	ctx := context.Background()
@@ -219,12 +195,9 @@ func TestLostS3CommitResponseLeavesReadableRevision(t *testing.T) {
 		t.Fatal("expected lost response")
 	}
 	out, err := rpc.UpdateWorkspace(ctx, p, b, rpc.Request{Op: rpc.WorkspaceSync})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	content(t, b, "report", "complete")
-	retry, err := rpc.UpdateWorkspace(ctx, p, a, rpc.Request{Op: rpc.WorkspaceSave})
-	if err != nil || retry.Workspace.Revision != out.Workspace.Revision {
+	if retry, err := rpc.UpdateWorkspace(ctx, p, a, rpc.Request{Op: rpc.WorkspaceSave}); err != nil || retry.Workspace.Revision != out.Workspace.Revision {
 		t.Fatalf("retry: %+v %v", retry, err)
 	}
 }
@@ -232,65 +205,38 @@ func TestLostS3CommitResponseLeavesReadableRevision(t *testing.T) {
 func TestDirectoryDeletionConflictsWithNewChild(t *testing.T) {
 	p := openStore(t, snapshot.Profile{Directory: t.TempDir()})
 	a, b := workingCopy(t), workingCopy(t)
-	if err := os.Mkdir(filepath.Join(a.Work(), "d"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.Mkdir(filepath.Join(a.Work(), "d"), 0755))
 	put(t, a, "d/old", "old")
 	update := func(slot workspace.Slot, save bool) *workspace.Report {
 		r, err := workspace.Update(t.Context(), p, slot, workspace.Change{Save: save})
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		return r
 	}
 	update(a, true)
 	update(b, false)
-	if err := os.RemoveAll(filepath.Join(a.Work(), "d")); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.RemoveAll(filepath.Join(a.Work(), "d")))
 	update(a, true)
 	put(t, b, "d/new", "new")
-	r := update(b, true)
-	if r.Status != "conflict" || len(r.Conflicts) != 1 || r.Conflicts[0] != "d" {
+	if r := update(b, true); r.Status != "conflict" || len(r.Conflicts) != 1 || r.Conflicts[0] != "d" {
 		t.Fatalf("directory conflict: %+v", r)
 	}
 	content(t, b, "d/new", "new")
 }
 
-func openStore(t *testing.T, p snapshot.Profile) snapshot.Backend {
-	t.Helper()
-	s, err := p.Open(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
-}
-
 func TestCheckoutKeepsPrivateDirectorySymlinks(t *testing.T) {
 	slot := workingCopy(t)
 	deps := filepath.Join(slot.Work(), "node_modules")
-	if err := os.MkdirAll(filepath.Join(deps, "lib"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("lib", filepath.Join(deps, "alias")); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.MkdirAll(filepath.Join(deps, "lib"), 0700))
+	must(t, os.Symlink("lib", filepath.Join(deps, "alias")))
 	f, err := os.CreateTemp(t.TempDir(), "view")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer f.Close()
-	if _, err = slot.Export(t.Context(), f); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = f.Seek(0, 0); err != nil {
-		t.Fatal(err)
-	}
-	if err = slot.Install(t.Context(), f, ""); err != nil {
-		t.Fatal(err)
-	}
-	link, err := os.Readlink(filepath.Join(deps, "alias"))
-	if err != nil || link != "lib" {
+	_, err = slot.Export(t.Context(), f)
+	must(t, err)
+	_, err = f.Seek(0, 0)
+	must(t, err)
+	must(t, slot.Install(t.Context(), f, ""))
+	if link, err := os.Readlink(filepath.Join(deps, "alias")); err != nil || link != "lib" {
 		t.Fatalf("private directory link: %q %v", link, err)
 	}
 }

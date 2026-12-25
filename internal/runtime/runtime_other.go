@@ -18,8 +18,6 @@ func InitMain() error { return ErrRequiresLinux }
 
 func Run(ContainerSpec) (string, error) { return "", ErrRequiresLinux }
 
-func ExecInContainer(*state.Store, string, []string) error { return ErrRequiresLinux }
-
 func StopContainer(*state.Store, string) error { return ErrRequiresLinux }
 
 func RemoveContainer(*state.Store, string, bool) error { return ErrRequiresLinux }

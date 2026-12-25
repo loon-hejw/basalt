@@ -9,10 +9,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,13 +42,10 @@ type Member struct {
 func (s *Store) memberPath(id string) string {
 	return filepath.Join(s.Root, "layers", "metadata", layerHex(id)+".json")
 }
-
 func (s *Store) nativePath(id string) string {
 	return filepath.Join(s.Root, "layers", "overlay-v1", layerHex(id))
 }
-
-func (s *Store) HasMetadata(id string) bool { _, err := os.Stat(s.memberPath(id)); return err == nil }
-
+func (s *Store) HasMetadata(id string) bool              { _, err := os.Stat(s.memberPath(id)); return err == nil }
 func (s *Store) IndexLayer(id string, r io.Reader) error { _, err := s.extractLayer(id, r); return err }
 
 type View struct {
@@ -58,22 +56,17 @@ type View struct {
 }
 
 func (s *Store) layerMembers(id string) (map[string]Member, error) {
-	if !digestPattern.MatchString(id) {
+	if !validDigest(id) {
 		return nil, fmt.Errorf("invalid layer digest %q", id)
 	}
 	members := map[string]Member{}
-	err := storage.ReadJSON(s.memberPath(id), &members)
-	if !errors.Is(err, fs.ErrNotExist) {
+	if err := storage.ReadJSON(s.memberPath(id), &members); !errors.Is(err, fs.ErrNotExist) {
 		return members, err
 	}
-	// Locally imported layers from older stores have only their on-disk metadata.
 	root := s.LayerPath(id)
-	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || p == root {
 			return err
-		}
-		if p == root {
-			return nil
 		}
 		st, err := d.Info()
 		if err != nil {
@@ -81,8 +74,7 @@ func (s *Store) layerMembers(id string) (map[string]Member, error) {
 		}
 		var link string
 		if st.Mode()&os.ModeSymlink != 0 {
-			link, err = os.Readlink(p)
-			if err != nil {
+			if link, err = os.Readlink(p); err != nil {
 				return err
 			}
 		}
@@ -115,14 +107,12 @@ func (v *View) remove(path string, childrenOnly bool) {
 	}
 }
 
-// imagePath resolves parent links in the virtual image namespace only.
 func (v *View) imagePath(name string) (string, error) {
 	if !filepath.IsLocal(name) {
 		return "", fmt.Errorf("invalid image path %q", name)
 	}
 	var parents []string
-	pending := strings.Split(filepath.Dir(name), "/")
-	links := 0
+	pending, links := strings.Split(filepath.Dir(name), "/"), 0
 	for len(pending) > 0 {
 		part := pending[0]
 		pending = pending[1:]
@@ -137,10 +127,8 @@ func (v *View) imagePath(name string) (string, error) {
 			continue
 		}
 		parent := strings.Join(append(parents, part), "/")
-		e, exists := v.Files[parent]
-		if exists && e.Type == tar.TypeSymlink {
-			links++
-			if links > 40 || e.Link == "" {
+		if e, exists := v.Files[parent]; exists && e.Type == tar.TypeSymlink {
+			if links++; links > 40 || e.Link == "" {
 				return "", fmt.Errorf("invalid image link at %s", parent)
 			}
 			if filepath.IsAbs(e.Link) {
@@ -148,8 +136,7 @@ func (v *View) imagePath(name string) (string, error) {
 			}
 			pending = append(strings.Split(e.Link, "/"), pending...)
 			continue
-		}
-		if exists && e.Type != tar.TypeDir {
+		} else if exists && e.Type != tar.TypeDir {
 			return "", fmt.Errorf("non-directory image parent %s", parent)
 		}
 		parents = append(parents, part)
@@ -158,7 +145,6 @@ func (v *View) imagePath(name string) (string, error) {
 }
 
 func viewKey(m ImageManifest) (string, error) {
-	// Tags and pull timestamps do not participate in the content identity.
 	target := m.Platform
 	if target == "" || target == "local" {
 		target = "linux/" + runtime.GOARCH
@@ -200,7 +186,8 @@ func (v *View) applyLayer(root string, members map[string]Member) error {
 		if !filepath.IsLocal(name) {
 			return fmt.Errorf("invalid layer member %q", name)
 		}
-		if strings.HasPrefix(filepath.Base(name), ".wh.") {
+		isWh := strings.HasPrefix(filepath.Base(name), ".wh.")
+		if isWh {
 			dest, err := v.imagePath(name)
 			if err != nil {
 				return err
@@ -212,18 +199,12 @@ func (v *View) applyLayer(root string, members map[string]Member) error {
 		} else if name != "." {
 			names = append(names, name)
 		}
-		// OverlayFS takes directory attributes from the highest physical
-		// directory. An implicit tar parent instead inherits the previous
-		// layer's attributes (and may even resolve through a symlink).
 		for p := filepath.Dir(name); p != "." && v.direct; p = filepath.Dir(p) {
 			if _, explicit := members[p]; explicit {
 				break
 			}
 			prior, exists := v.Files[p]
-			if exists && (prior.Type != tar.TypeDir || prior.Mode != 0755 || prior.UID != 0 || prior.GID != 0 || !prior.ModTime.IsZero()) {
-				v.direct = false
-			}
-			if !exists && strings.HasPrefix(filepath.Base(name), ".wh.") {
+			if exists && (prior.Type != tar.TypeDir || prior.Mode != 0755 || prior.UID != 0 || prior.GID != 0 || !prior.ModTime.IsZero()) || !exists && isWh {
 				v.direct = false
 			}
 		}
@@ -236,7 +217,7 @@ func (v *View) applyLayer(root string, members map[string]Member) error {
 			v.remove(filepath.Join(dir, strings.TrimPrefix(base, ".wh.")), false)
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	var hardlinks []string
 	for _, rawName := range names {
 		name, err := v.imagePath(rawName)
@@ -255,14 +236,10 @@ func (v *View) applyLayer(root string, members map[string]Member) error {
 		case tar.TypeLink:
 			hardlinks = append(hardlinks, name)
 		case tar.TypeReg, tar.TypeRegA:
-			entry.Type = tar.TypeReg
-			entry.layerRoot = root
-			entry.Source = filepath.Join(entry.layerRoot, rawName)
+			entry.Type, entry.layerRoot, entry.Source = tar.TypeReg, root, filepath.Join(root, rawName)
 		default:
 			continue
 		}
-		// Tar entries may omit their parent directory headers. Record them in
-		// this layer so that a later replacement can remove the entire subtree.
 		for parent := filepath.Dir(name); parent != "."; parent = filepath.Dir(parent) {
 			if _, exists := v.Files[parent]; exists {
 				break
@@ -284,8 +261,7 @@ func (v *View) applyLayer(root string, members map[string]Member) error {
 			}
 			seen[dest] = true
 			var ok bool
-			e, ok = v.Files[dest]
-			if !ok {
+			if e, ok = v.Files[dest]; !ok {
 				return fmt.Errorf("missing hardlink target for %s", name)
 			}
 		}
@@ -297,17 +273,8 @@ func (v *View) applyLayer(root string, members map[string]Member) error {
 	return nil
 }
 
-func (v *View) Names() []string {
-	names := make([]string, 0, len(v.Files))
-	for name := range v.Files {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
-}
+func (v *View) Names() []string { return slices.Sorted(maps.Keys(v.Files)) }
 
-// MaterializeRoot publishes an immutable lower directory for OverlayFS. The ext4
-// builder reads the same view's original numeric owners and modes from the layer headers.
 func (s *Store) MaterializeRoot(ctx context.Context, v *View) (string, error) {
 	return s.materialize(ctx, v, "", nil, nil)
 }
@@ -316,26 +283,23 @@ func (s *Store) MaterializeSandboxRoot(ctx context.Context, v *View) (string, er
 	return s.materialize(ctx, v, "/sandbox-ids-v1", userns.HostOwner, userns.HostOwner)
 }
 
-// SandboxRoot selects the native layer stack when the actual mount succeeds.
-// The rootfs-cache path supplies the same snapshot/cache identity across
-// workers and points at a directory for the single-lower fallback format.
 func (s *Store) SandboxRoot(ctx context.Context, v *View, writable bool) (string, []string, error) {
 	lowers, err := s.sandboxLowers(ctx, v, writable)
 	if err != nil {
 		return "", nil, err
 	}
 	if len(lowers) > 0 {
-		var variant string
+		variant := ""
 		if writable {
 			variant = "/sandbox-ids-v1"
 		}
 		return s.viewPath(v.Key, variant), lowers, nil
 	}
-	materialize := s.MaterializeRoot
 	if writable {
-		materialize = s.MaterializeSandboxRoot
+		root, err := s.MaterializeSandboxRoot(ctx, v)
+		return root, nil, err
 	}
-	root, err := materialize(ctx, v)
+	root, err := s.MaterializeRoot(ctx, v)
 	return root, nil, err
 }
 
@@ -351,7 +315,6 @@ func (s *Store) MaterializeServiceRoot(ctx context.Context, v *View, uid, gid in
 	return s.materialize(ctx, v, fmt.Sprintf("/service-v2/%d/%d", uid, gid), owner(uid), owner(gid))
 }
 
-// MaterializeSingleID is used when the invoking user has no subordinate IDs.
 func (s *Store) MaterializeSingleID(ctx context.Context, v *View) (string, error) {
 	flatten := func(int, int) (int, error) { return 0, nil }
 	return s.materialize(ctx, v, "/rootless-single-id", flatten, flatten)
@@ -388,17 +351,14 @@ func (s *Store) materialize(ctx context.Context, v *View, variant string, owner,
 	return dest, os.Rename(tmp, dest)
 }
 
-// writeTree installs the final directory attributes after publishing all children.
 func (v *View) writeTree(ctx context.Context, tmp string, owner, group func(int, int) (int, error), payload func(Member, string) error, markers func() error) error {
-	var err error
-	names := v.Names()
-	links := map[string]string{}
+	names, links := v.Names(), map[string]string{}
 	for _, name := range names {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		e := v.Files[name]
-		path := filepath.Join(tmp, name)
+		e, path := v.Files[name], filepath.Join(tmp, name)
+		var err error
 		switch e.Type {
 		case tar.TypeDir:
 			err = os.Mkdir(path, 0700)
@@ -417,24 +377,19 @@ func (v *View) writeTree(ctx context.Context, tmp string, owner, group func(int,
 		}
 	}
 	if markers != nil {
-		if err = markers(); err != nil {
+		if err := markers(); err != nil {
 			return err
 		}
 	}
-	// Apply directory modes after writing children. A cached image never needs
-	// host set-id executables; the guest receives the original mode via its tar header.
-	for i := len(names) - 1; i >= 0; i-- {
-		name := names[i]
-		e := v.Files[name]
-		path := filepath.Join(tmp, name)
+	for _, name := range slices.Backward(names) {
+		e, path := v.Files[name], filepath.Join(tmp, name)
 		if os.Geteuid() == 0 {
 			uid, gid := e.UID, e.GID
+			var err error
 			if owner != nil {
-				uid, err = owner(uid, os.Geteuid())
-				if err != nil {
-					return err
+				if uid, err = owner(uid, os.Geteuid()); err == nil {
+					gid, err = group(gid, os.Getegid())
 				}
-				gid, err = group(gid, os.Getegid())
 				if err != nil {
 					return err
 				}
@@ -448,11 +403,11 @@ func (v *View) writeTree(ctx context.Context, tmp string, owner, group func(int,
 			if e.Mode&01000 != 0 {
 				perm |= os.ModeSticky
 			}
-			if err = os.Chmod(path, perm); err != nil {
+			if err := os.Chmod(path, perm); err != nil {
 				return err
 			}
 			if !e.ModTime.IsZero() {
-				if err = os.Chtimes(path, e.ModTime, e.ModTime); err != nil {
+				if err := os.Chtimes(path, e.ModTime, e.ModTime); err != nil {
 					return err
 				}
 			}
@@ -461,17 +416,51 @@ func (v *View) writeTree(ctx context.Context, tmp string, owner, group func(int,
 	if owner != nil && os.Geteuid() == 0 {
 		rootUID, _ := owner(0, os.Geteuid())
 		rootGID, _ := group(0, os.Getegid())
-		if err = os.Chown(tmp, rootUID, rootGID); err != nil {
+		if err := os.Chown(tmp, rootUID, rootGID); err != nil {
 			return err
 		}
 	}
-	if err = os.Chmod(tmp, 0755); err != nil {
-		return err
-	}
-	return nil
+	return os.Chmod(tmp, 0755)
 }
 
-// OpenRegular opens a layer payload beneath its verified layer root.
+// WriteTar writes a tar entry (and payload if regular) to tw. If links is non-nil,
+// duplicate regular-file sources are deduplicated as hard links.
+func (m Member) WriteTar(tw *tar.Writer, name string, links map[string]string) error {
+	if strings.IndexByte(name, 0) >= 0 {
+		return errors.New("invalid image member name")
+	}
+	var pax map[string]string
+	if len(m.Xattrs) > 0 {
+		pax = make(map[string]string, len(m.Xattrs))
+		for k, v := range m.Xattrs {
+			pax["SCHILY.xattr."+k] = v
+		}
+	}
+	h := &tar.Header{Name: name, Typeflag: m.Type, Mode: m.Mode, Uid: m.UID, Gid: m.GID, ModTime: m.ModTime, Linkname: m.Link, Size: m.Size, Devmajor: m.DevMajor, Devminor: m.DevMinor, PAXRecords: pax, Format: tar.FormatPAX}
+	isReg := m.Type == tar.TypeReg || m.Type == tar.TypeRegA
+	if isReg && links != nil {
+		if prev, ok := links[m.Source]; ok {
+			h.Typeflag, h.Linkname, h.Size = tar.TypeLink, prev, 0
+			isReg = false
+		} else {
+			h.Linkname = ""
+			links[m.Source] = name
+		}
+	}
+	if err := tw.WriteHeader(h); err != nil {
+		return err
+	}
+	if !isReg {
+		return nil
+	}
+	f, err := m.OpenRegular()
+	if err != nil {
+		return err
+	}
+	_, err = io.CopyN(tw, f, h.Size)
+	return errors.Join(err, f.Close())
+}
+
 func (m Member) OpenRegular() (*os.File, error) {
 	rel, err := filepath.Rel(m.layerRoot, m.Source)
 	if err != nil || !filepath.IsLocal(rel) {
@@ -487,19 +476,16 @@ func (m Member) OpenRegular() (*os.File, error) {
 		return nil, err
 	}
 	defer parent.Close()
-	// os.Root resolves symlinks within its root. Pin the parent and let the
-	// kernel enforce O_NOFOLLOW specifically on the payload's final component.
 	fd, err := unix.Openat(int(parent.Fd()), filepath.Base(rel), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
 	f := os.NewFile(uintptr(fd), m.Source)
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() {
+	if st, err := f.Stat(); err != nil {
 		f.Close()
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
+	} else if !st.Mode().IsRegular() {
+		f.Close()
 		return nil, fmt.Errorf("invalid layer file %s", m.Source)
 	}
 	return f, nil

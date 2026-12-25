@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -10,13 +9,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/hejw/basalt/internal/core/safefs"
 	"github.com/hejw/basalt/internal/state"
 	"github.com/hejw/basalt/internal/volume"
 	"golang.org/x/sys/unix"
 )
 
-// The same store lock covers mount preparation through publishing the Running
-// record. Older containers are checked by their recorded physical source.
 func MigrateVolume(ctx context.Context, root, name string, nobody bool) error {
 	if os.Geteuid() != 0 {
 		return errors.New("volume migration requires root")
@@ -86,14 +84,11 @@ func unusedVolume(ctx context.Context, vs *volume.Store, name string) error {
 		}
 	}
 	for _, source := range []string{legacy, vs.Path(name)} {
-		if _, err := os.Lstat(source); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(source); errors.Is(err, os.ErrNotExist) || rootlessService() {
 			continue
 		} else if err != nil {
 			return err
 		}
-		if rootlessService() {
-			continue
-		} // Other users' mount tables are private. Running attachments were checked under the store lock.
 		if err := checkVolumeMounts(ctx, source); err != nil {
 			return err
 		}
@@ -101,35 +96,29 @@ func unusedVolume(ctx context.Context, vs *volume.Store, name string) error {
 	return nil
 }
 
-// Compare filesystem-relative mount roots, including mounts held in another
-// container's namespace or attached via an alternate state directory.
 func checkVolumeMounts(ctx context.Context, path string) error {
 	var st unix.Statx_t
 	if err := unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MNT_ID, &st); err != nil {
 		return err
 	}
-	dev := fmt.Sprintf("%d:%d", st.Dev_major, st.Dev_minor)
-	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, "\\")
+	dev, mntID := fmt.Sprintf("%d:%d", st.Dev_major, st.Dev_minor), strconv.FormatUint(st.Mnt_id, 10)
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return err
 	}
-	mounts, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		return err
-	}
 	var root string
-	for line := range strings.SplitSeq(string(mounts), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 5 || fields[0] != strconv.FormatUint(st.Mnt_id, 10) {
-			continue
+	if err := safefs.ScanMountInfo("/proc/self/mountinfo", func(fields []string) error {
+		if root != "" || fields[0] != mntID {
+			return nil
 		}
-		rel, e := filepath.Rel(unescape.Replace(fields[4]), real)
+		rel, e := filepath.Rel(safefs.UnescapeMountInfo(fields[4]), real)
 		if e != nil {
 			return e
 		}
-		root = filepath.Join(unescape.Replace(fields[3]), rel)
-		break
+		root = filepath.Join(safefs.UnescapeMountInfo(fields[3]), rel)
+		return nil
+	}); err != nil {
+		return err
 	}
 	if root == "" {
 		return errors.New("could not identify volume filesystem")
@@ -157,27 +146,15 @@ func checkVolumeMounts(ctx context.Context, path string) error {
 		if seen[ns] {
 			continue
 		}
-		f, e := os.Open(filepath.Join(dir, "mountinfo"))
-		if errors.Is(e, os.ErrNotExist) || errors.Is(e, unix.ESRCH) {
-			continue
-		}
-		if e != nil {
-			return e
-		}
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 4096), 1<<20)
-		for sc.Scan() {
-			fields := strings.Fields(sc.Text())
+		e = safefs.ScanMountInfo(filepath.Join(dir, "mountinfo"), func(fields []string) error {
 			if len(fields) < 6 || fields[2] != dev {
-				continue
+				return nil
 			}
-			target := unescape.Replace(fields[3])
-			if target == root || strings.HasPrefix(target, root+"/") {
-				f.Close()
+			if target := safefs.UnescapeMountInfo(fields[3]); target == root || strings.HasPrefix(target, root+"/") {
 				return fmt.Errorf("volume still mounted in %s", ns)
 			}
-		}
-		e = errors.Join(sc.Err(), f.Close())
+			return nil
+		})
 		if errors.Is(e, unix.ESRCH) || errors.Is(e, os.ErrNotExist) {
 			continue
 		}

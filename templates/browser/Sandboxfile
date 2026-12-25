@@ -9,6 +9,7 @@ resources:
   disk_gib: 8
 preview_ports:
   - 9222
+  - 6080
 policy:
   version: 1
   network: egress
