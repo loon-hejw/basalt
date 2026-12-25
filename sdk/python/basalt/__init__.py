@@ -103,9 +103,15 @@ class Client:
             sock_path = address.path if address.scheme == "unix" and address.path else _default_local_socket()
             self._base, self._http = "http://localhost/v1", request.build_opener(_NoRedirect(), _UnixHTTPHandler(sock_path))
             return
+        if address.scheme == "http" and address.hostname in ("127.0.0.1", "localhost", "::1") and address.username is None and not address.query and not address.fragment:
+            self._base, self._http = url.rstrip("/") + "/v1", request.build_opener(_NoRedirect(), request.HTTPHandler())
+            return
         if address.scheme != "https" or not address.hostname or address.username is not None or address.query or address.fragment:
-            raise ValueError("controller URL must be HTTPS or local:///unix://")
+            raise ValueError("controller URL must be HTTPS, loopback HTTP, or local:///unix://")
         self._base, self._http = url.rstrip("/") + "/v1", request.build_opener(_NoRedirect(), request.HTTPSHandler(context=tls))
+
+    @property
+    def token(self) -> str: return self._token
 
     @classmethod
     def local(cls, socket_path: str = None, *, timeout=660):
@@ -122,8 +128,13 @@ class Client:
         try:
             with self._http.open(req, timeout=self._timeout if timeout is None else timeout) as resp:
                 if on_output is not None: return self._frames(resp, on_output)
+                if getattr(resp, "status", 200) == 204:
+                    return None
+                raw = resp.read()
+                if not raw:
+                    return None
                 try:
-                    result = json.load(resp)
+                    result = json.loads(raw.decode("utf-8"))
                 except (ValueError, UnicodeDecodeError) as exc:
                     if method == "POST" and path.endswith("/processes"):
                         raise APIError(502, "process start response is incomplete", True) from exc
@@ -149,6 +160,7 @@ class Client:
     def _task(self, sid): return "/sandboxes/" + self._id(sid)
     def _process(self, sid, pid): return self._task(sid) + "/processes/" + self._id(pid)
     def _call(self, sid, body, **kw): return self._request("POST", self._task(sid) + "/call", body, **kw)
+    def call(self, sandbox_id: str, body: dict, **kw): return self._call(sandbox_id, body, **kw)
     def _post(self, sid, suffix, body=None, key=None): return self._request("POST", self._task(sid) + suffix, body, key)
     def create(self, spec: dict, *, idempotency_key=None): return self._request("POST", "/sandboxes", spec, idempotency_key or uuid.uuid4().hex)
     def claim(self, template: str, *, workspace=None, idempotency_key=None): return self.claim_with_info(template, workspace=workspace, idempotency_key=idempotency_key)["task"]
@@ -194,9 +206,10 @@ class Client:
         conn = connect(uri, ssl=self._tls, additional_headers={"Authorization": "Bearer " + self._token},
                        open_timeout=self._timeout, close_timeout=2, compression=None, max_size=256 << 10)
         return ProcessAttachment(self, sandbox_id, process_id, offset, conn)
-    def preview_url(self, sandbox_id, port):
+    def preview(self, sandbox_id: str, port: int):
         if type(port) is not int or not 1 <= port <= 65535: raise ValueError("invalid preview port")
-        return self._post(sandbox_id, f"/preview/{port}")["url"]
+        return self._post(sandbox_id, f"/preview/{port}")
+    def preview_url(self, sandbox_id, port): return self.preview(sandbox_id, port)["url"]
     def list_nodes(self): return self._request("GET", "/nodes")
     def _resource(self, sid, op, **fields): return json.loads(base64.b64decode(self._call(sid, {"op": op, **fields})["data"], validate=True))
     def workspace_tree(self, sandbox_id, path=".", *, cursor=""): return self._resource(sandbox_id, "workspace_tree", path=path, cursor=cursor)
@@ -258,5 +271,4 @@ class Client:
 
 
 from .browser import BrowserSession
-from .gui import DesktopClient, MobileClient
 from .rl import RolloutPool, clone_checkpoint, publish_checkpoint

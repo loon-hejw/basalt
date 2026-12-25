@@ -128,3 +128,43 @@ class ClientTests(unittest.TestCase):
         self.client.run_code(self.key, "print(1+1)", language="python", timeout_seconds=15)
         self.assertEqual(seen[-1][2], {"op": "exec", "args": ["python3", "-c", "print(1+1)"], "timeout_seconds": 15})
         with self.assertRaises(ValueError): self.client.run_code(self.key, "1", language="ruby")
+
+    def test_browser_session_rollout_pool_and_loopback_http(self):
+        from basalt import BrowserSession, RolloutPool, clone_checkpoint, publish_checkpoint
+        # Loopback HTTP allowed for `basalt-sandbox up`, remote cleartext HTTP still rejected
+        local_http = Client("http://127.0.0.1:8080")
+        self.assertEqual(local_http._base, "http://127.0.0.1:8080/v1")
+        with self.assertRaises(ValueError):
+            Client("http://example.com")
+
+        cp, batch = "111111111111111111111111", "222222222222222222222222"
+        def handle(req, _):
+            if req.full_url.endswith("/preview/9222"):
+                return _json_resp({"url": "https://ctl/p/9222/", "cdp_http_url": "https://cdp.test", "cdp_ws_url": "wss://cdp.test"})
+            if req.full_url.endswith("/preview/6080"):
+                return _json_resp({"url": "https://ctl/p/6080/"})
+            if req.full_url.endswith("/publish"):
+                return _json_resp({"checkpoint_id": cp, "published": True})
+            if req.full_url.endswith("/clone"):
+                return _json_resp({"id": batch, "children": [self.key]})
+            if req.full_url.endswith("/exec"):
+                return _json_resp({"batch_id": batch, "results": {self.key: {"exit_code": 0, "stdout": "ok\n"}}})
+            if req.method == "DELETE" and req.full_url.endswith("/rollouts/" + batch):
+                resp = _json_resp({})
+                resp.status = 204
+                return resp
+            return _json_resp({"id": batch, "state": "ready", "children": [self.key]})
+
+        seen, self.client._http.open = _recording_transport(handle)
+        bs = BrowserSession(self.client, self.key)
+        self.assertEqual(bs.cdp_url(), "https://cdp.test")
+        self.assertEqual(bs.cdp_ws_url(), "wss://cdp.test")
+        self.assertEqual(bs.connect_options()["headers"]["Authorization"], "Bearer test")
+        self.assertEqual(bs.live_view_url(), "https://ctl/p/6080/")
+
+        self.assertTrue(publish_checkpoint(self.client, cp)["published"])
+        with clone_checkpoint(self.client, cp, count=1, ttl_seconds=60, idempotency_key="rk1") as pool:
+            self.assertIsInstance(pool, RolloutPool)
+            self.assertEqual(pool.status()["state"], "ready")
+            self.assertEqual(pool.exec_batch(args=["echo", "ok"])["results"][self.key]["exit_code"], 0)
+        self.assertEqual(seen[-1][:2], ("DELETE", f"https://controller.test/v1/rollouts/{batch}"))

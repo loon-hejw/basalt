@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Basalt Sandbox Console</title>
+  <link rel="stylesheet" href="/console/app.css">
+</head>
+<body>
+  <div id="auth-gate" class="auth-gate hidden">
+    <div class="auth-card">
+      <div class="brand-row">
+        <span class="brand-mark">B</span>
+        <div>
+          <h1>Basalt Sandbox</h1>
+          <p class="muted">Enter a controller Bearer token to connect to this cluster.</p>
+        </div>
+      </div>
+      <form id="auth-form">
+        <label class="field">
+          <span>Bearer Token</span>
+          <input id="auth-token" type="password" autocomplete="off" placeholder="Paste API token" required>
+        </label>
+        <div id="auth-error" class="inline-error hidden"></div>
+        <button type="submit" class="btn btn-primary full">Connect</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="app" class="shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <span class="brand-mark">B</span>
+        <div>
+          <div class="brand-title">Basalt Sandbox</div>
+          <div id="mode-pill" class="muted small">connecting…</div>
+        </div>
+      </div>
+      <nav class="nav">
+        <button class="nav-item active" data-view="overview">Overview</button>
+        <button class="nav-item" data-view="sandboxes">Sandboxes</button>
+        <button class="nav-item" data-view="rollouts">Rollouts</button>
+        <button class="nav-item" data-view="nodes">Nodes &amp; Usage</button>
+        <button class="nav-item" data-view="connect">Connect (SDK / MCP)</button>
+      </nav>
+      <div class="sidebar-foot">
+        <div id="meta-version" class="muted small"></div>
+        <button id="btn-logout" class="btn btn-ghost small hidden">Sign out</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h2 id="view-title">Overview</h2>
+          <p id="view-subtitle" class="muted small">AI Agent Sandbox control plane</p>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-refresh" class="btn btn-ghost">Refresh</button>
+          <button id="btn-open-create" class="btn btn-primary">+ New Sandbox</button>
+        </div>
+      </header>
+
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- Overview -->
+      <section id="view-overview" class="view">
+        <div class="stats-grid">
+          <div class="card stat">
+            <div class="muted small">Running</div>
+            <div id="stat-running" class="stat-val accent">0</div>
+          </div>
+          <div class="card stat">
+            <div class="muted small">Paused</div>
+            <div id="stat-paused" class="stat-val warn">0</div>
+          </div>
+          <div class="card stat">
+            <div class="muted small">Stopped / Other</div>
+            <div id="stat-stopped" class="stat-val">0</div>
+          </div>
+          <div class="card stat">
+            <div class="muted small">Nodes</div>
+            <div id="stat-nodes" class="stat-val">0</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>Recent Sandboxes</h3>
+            <span class="muted small">Click any sandbox to open Exec, Files, Checkpoints &amp; Preview</span>
+          </div>
+          <div id="overview-table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- Sandboxes -->
+      <section id="view-sandboxes" class="view hidden">
+        <div class="split">
+          <div class="card list-pane">
+            <div class="card-head">
+              <input id="sb-filter" class="input" placeholder="Filter by ID, state, driver or image…">
+            </div>
+            <div id="sb-list" class="sb-list"></div>
+          </div>
+
+          <div class="card detail-pane">
+            <div id="sb-empty" class="empty-state muted">Select a sandbox on the left or create a new one.</div>
+            <div id="sb-detail" class="hidden">
+              <div class="detail-head">
+                <div>
+                  <div class="mono title-id" id="detail-id"></div>
+                  <div class="muted small" id="detail-meta"></div>
+                </div>
+                <div class="btn-row">
+                  <button class="btn btn-ghost small" data-action="start">Start</button>
+                  <button class="btn btn-ghost small" data-action="pause">Pause</button>
+                  <button class="btn btn-ghost small" data-action="resume">Resume</button>
+                  <button class="btn btn-ghost small" data-action="stop">Stop</button>
+                  <button class="btn btn-danger small" data-action="remove">Delete</button>
+                </div>
+              </div>
+
+              <div class="tabs">
+                <button class="tab active" data-tab="exec">Exec</button>
+                <button class="tab" data-tab="files">Files</button>
+                <button class="tab" data-tab="checkpoints">Checkpoints &amp; Fork</button>
+                <button class="tab" data-tab="preview">Preview / CDP</button>
+              </div>
+
+              <div id="tab-exec" class="tab-panel">
+                <form id="exec-form" class="row-form">
+                  <input id="exec-cmd" class="input mono grow" placeholder="python3 -c 'print(6 * 7)' or ls -la" required>
+                  <button type="submit" class="btn btn-primary">Run</button>
+                </form>
+                <pre id="exec-out" class="terminal muted">Command output appears here.</pre>
+              </div>
+
+              <div id="tab-files" class="tab-panel hidden">
+                <div class="row-form">
+                  <input id="file-path" class="input mono grow" value="." placeholder="Relative workspace path">
+                  <button id="btn-list-tree" class="btn btn-ghost" type="button">List</button>
+                  <button id="btn-read-file" class="btn btn-ghost" type="button">Read</button>
+                </div>
+                <div id="file-tree" class="file-tree"></div>
+                <textarea id="file-editor" class="textarea mono" rows="10" placeholder="File contents (UTF-8)…"></textarea>
+                <div class="btn-row end">
+                  <button id="btn-save-file" class="btn btn-primary" type="button">Save File</button>
+                </div>
+              </div>
+
+              <div id="tab-checkpoints" class="tab-panel hidden">
+                <div class="row-form">
+                  <input id="cp-name" class="input grow" placeholder="Checkpoint name (optional)">
+                  <button id="btn-create-cp" class="btn btn-primary" type="button">Create Checkpoint</button>
+                  <button id="btn-fork-sb" class="btn btn-ghost" type="button">Fork ×1</button>
+                </div>
+                <div id="cp-list" class="cp-list"></div>
+              </div>
+
+              <div id="tab-preview" class="tab-panel hidden">
+                <div class="row-form">
+                  <input id="preview-port" class="input mono" type="number" min="1" max="65535" value="9222" style="width:120px">
+                  <button id="btn-open-preview" class="btn btn-primary" type="button">Issue Preview / CDP URL</button>
+                </div>
+                <pre id="preview-out" class="terminal muted">Port 9222 returns both HTTP and WebSocket CDP URLs when preview gateway is enabled.</pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Rollouts -->
+      <section id="view-rollouts" class="view hidden">
+        <div class="card">
+          <div class="card-head">
+            <h3>RL Rollout Batch</h3>
+            <span class="muted small">Inspect, batch-execute, or destroy cross-node checkpoint rollout batches</span>
+          </div>
+          <div class="row-form">
+            <input id="rollout-id" class="input mono grow" placeholder="Rollout batch ID (24-char hex)">
+            <button id="btn-rollout-load" class="btn btn-primary" type="button">Inspect</button>
+            <button id="btn-rollout-destroy" class="btn btn-danger" type="button">Destroy</button>
+          </div>
+          <div class="row-form" style="margin-top:10px">
+            <input id="rollout-cmd" class="input mono grow" placeholder="Batch command (e.g. pytest -q)">
+            <button id="btn-rollout-exec" class="btn btn-ghost" type="button">Exec Across Batch</button>
+          </div>
+          <pre id="rollout-out" class="terminal muted">Enter a rollout batch ID to inspect or run commands across all children.</pre>
+        </div>
+      </section>
+
+      <!-- Nodes & Usage -->
+      <section id="view-nodes" class="view hidden">
+        <div class="card">
+          <div class="card-head">
+            <h3>Worker Nodes</h3>
+            <span class="muted small">Registered compute capacity and drivers</span>
+          </div>
+          <div id="nodes-table-wrap"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>Tenant Usage</h3>
+            <span class="muted small">Recent vCPU, memory, and disk metering</span>
+          </div>
+          <div id="usage-table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- Connect -->
+      <section id="view-connect" class="view hidden">
+        <div class="card">
+          <div class="card-head">
+            <h3>Python SDK</h3>
+            <button class="btn btn-ghost small copy-btn" data-copy="snippet-py">Copy</button>
+          </div>
+          <pre id="snippet-py" class="terminal"></pre>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>TypeScript SDK</h3>
+            <button class="btn btn-ghost small copy-btn" data-copy="snippet-ts">Copy</button>
+          </div>
+          <pre id="snippet-ts" class="terminal"></pre>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>MCP Client Configuration</h3>
+            <button class="btn btn-ghost small copy-btn" data-copy="snippet-mcp">Copy</button>
+          </div>
+          <pre id="snippet-mcp" class="terminal"></pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Create Sandbox Modal -->
+  <div id="create-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="card-head">
+        <h3>Create Sandbox</h3>
+        <button id="btn-close-create" class="btn btn-ghost small">Close</button>
+      </div>
+      <form id="create-form">
+        <label class="field">
+          <span>Driver</span>
+          <select id="c-driver" class="input">
+            <option value="">Default (server/host auto)</option>
+            <option value="container">container (Linux namespaces)</option>
+            <option value="microvm">microvm (Firecracker)</option>
+            <option value="native">native (macOS Seatbelt)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>OCI Image (optional)</span>
+          <input id="c-image" class="input mono" placeholder="e.g. alpine:latest or python:3.12-slim">
+        </label>
+        <div class="row-2">
+          <label class="field">
+            <span>Network</span>
+            <select id="c-network" class="input">
+              <option value="none">none (offline)</option>
+              <option value="egress">egress (filtered proxy)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Storage Profile (optional)</span>
+            <input id="c-storage" class="input mono" placeholder="local / nfs / s3">
+          </label>
+        </div>
+        <div class="row-2">
+          <label class="field">
+            <span>Workspace ID (optional)</span>
+            <input id="c-workspace" class="input mono" placeholder="my-project">
+          </label>
+          <label class="field">
+            <span>Memory (MiB, optional)</span>
+            <input id="c-memory" class="input mono" type="number" min="64" placeholder="1024">
+          </label>
+        </div>
+        <div class="btn-row end">
+          <button type="button" id="btn-cancel-create" class="btn btn-ghost">Cancel</button>
+          <button type="submit" class="btn btn-primary">Launch</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/console/app.js"></script>
+</body>
+</html>

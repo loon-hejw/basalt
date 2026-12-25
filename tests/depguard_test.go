@@ -89,13 +89,16 @@ func TestBinaryDependencyBoundaries(t *testing.T) {
 }
 
 func TestMainBinaryAndSubmoduleBoundaries(t *testing.T) {
+	mainForbidden := []string{"k8s.io", "sigs.k8s.io/controller-runtime", "github.com/containerd/containerd", "github.com/containerd/ttrpc", "github.com/Code-Hex/vz"}
 	checkForbidden(t, []depRule{
-		{name: "basalt", platforms: allOS, arches: allArch, pkgs: []string{"./cmd/basalt"}, forbidden: []string{"k8s.io", "sigs.k8s.io/controller-runtime", "github.com/containerd/containerd", "github.com/containerd/ttrpc", "github.com/Code-Hex/vz"}},
+		{name: "basalt", platforms: allOS, arches: allArch, pkgs: []string{"./cmd/basalt"}, forbidden: mainForbidden},
+		{name: "basalt-sandbox", platforms: allOS, arches: allArch, pkgs: []string{"./cmd/basalt-sandbox"}, forbidden: mainForbidden},
+		{name: "basalt-ci", platforms: allOS, arches: allArch, pkgs: []string{"./cmd/basalt-ci"}, forbidden: mainForbidden},
 		{name: "basalt-microvm-oci", platforms: []string{"linux"}, arches: allArch, pkgs: []string{"./cmd/basalt-microvm-oci"}, forbidden: []string{"k8s.io", "sigs.k8s.io/controller-runtime", "github.com/containerd/containerd", "github.com/containerd/ttrpc", "github.com/lib/pq", "github.com/Code-Hex/vz", "go.opentelemetry.io/otel"}},
 		{name: "k8s-controller", dir: "../cmd/basalt-k8s-controller", platforms: []string{"linux"}, arches: []string{"arm64"}, pkgs: []string{"."}, forbidden: []string{"github.com/Code-Hex/vz", "github.com/containerd/containerd"}},
 		{name: "containerd-shim", dir: "../cmd/containerd-shim-basalt-v2", platforms: []string{"linux"}, arches: []string{"arm64"}, pkgs: []string{"."}, forbidden: []string{"k8s.io", "sigs.k8s.io/controller-runtime", "github.com/Code-Hex/vz", "go.opentelemetry.io/otel"}},
 		{name: "vz-helper", dir: "../cmd/basalt-vz-helper", cgo: "1", platforms: []string{"darwin"}, arches: []string{"arm64"}, pkgs: []string{"."}, forbidden: []string{"k8s.io", "sigs.k8s.io/controller-runtime", "github.com/containerd/containerd"}},
-		{name: "net-bridge", dir: "../cmd/basalt-net-bridge", platforms: []string{"linux"}, arches: []string{"arm64"}, pkgs: []string{"."}, forbidden: []string{"github.com/Code-Hex/vz", "github.com/containerd/containerd", "github.com/modelcontextprotocol/go-sdk"}},
+		{name: "slb", dir: "../cmd/basalt-net-bridge", platforms: []string{"linux"}, arches: []string{"arm64"}, pkgs: []string{"."}, forbidden: []string{"github.com/Code-Hex/vz", "github.com/containerd/containerd", "github.com/modelcontextprotocol/go-sdk"}},
 	})
 }
 

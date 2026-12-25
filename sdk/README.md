@@ -1,6 +1,6 @@
 # basalt 客户端
 
-Python 3.9+ 和 TypeScript（Node.js 20+）客户端支持通过控制面 HTTPS v1 API 或本地 Unix 套接字守护进程（`Client.local(...)` / `local://` / `unix://`）操作沙箱。以下示例从仓库根目录安装或打包。远程模式将 `BASALT_SERVER` 设为控制面的 HTTPS 地址，例如 `https://sandbox.example.com:8443`，将 `BASALT_TOKEN` 设为有 read、manage 和 execute 权限的令牌。示例中的 `nfs` 是部署时配置的存储名称。
+Python 3.9+ 和 TypeScript（Node.js 20+）客户端支持通过控制面 HTTPS v1 API、本地一键守护（`basalt-sandbox up` 暴露的 `http://127.0.0.1:8080`）或 Unix 套接字（`Client.local(...)` / `local://` / `unix://`）操作沙箱。以下示例从仓库根目录安装或打包。远程模式将 `BASALT_SERVER` 设为控制面的 HTTPS 地址，例如 `https://sandbox.example.com:8443`，将 `BASALT_TOKEN` 设为有 read、manage 和 execute 权限的令牌。示例中的 `nfs` 是部署时配置的存储名称。
 
 ## Python
 
@@ -101,17 +101,18 @@ with client.attach_process(sid, pid, offset=offset) as term:
 
 运行 Web 服务时，将端口加入策略的 `allow_preview_ports`，让服务监听同一个会话的 loopback，再通过 `client.preview_url(sid, port)` 或 `await client.previewUrl(sid, port)` 取得入口。在浏览器里打开该入口后，在控制面完成登录，页面和子资源会从该沙箱端口的专属域加载。[配置预览域与端口](../sandbox/POLICY.md)
 
-## 多模态与 RL 辅助模块
+## Browser-Use 与 RL Rollout 辅助模块
 
-两个 SDK 均导出面向浏览器、桌面与移动端智能体的高层封装；Python SDK 另提供面向 RL 批量 Rollout 的检查点克隆工具：
+两个 SDK 均提供面向浏览器代理与 RL 批量 Rollout 的端到端封装（与 `Client` 完全集成并通过单元测试验证）：
 
-- **Browser-Use（Python & TypeScript）**：`BrowserSession(client, sandbox_id, cdp_port=9222, novnc_port=6080)` 提供 CDP 连接信息与 noVNC 实时画面链接：
+- **Browser-Use（Python & TypeScript）**：`BrowserSession(client, sandbox_id, cdp_port=9222, novnc_port=6080)` 底层调用 `client.preview(sandbox_id, port)`，提供 CDP 连接信息与 noVNC 实时画面链接：
   - Python：`cdp_endpoints()`、`cdp_url()`、`cdp_ws_url()`、`connect_options(token=...)`、`live_view_url()`
   - TypeScript：`cdpEndpoints()`、`cdpConnectOptions(token?)`、`liveViewUrl()`
-- **Desktop / Mobile GUI（Python & TypeScript）**：
-  - `DesktopClient`：封装 `screenshot`、`click`、`drag`（Python）、`type_text` / `typeText`、`hotkey`、`ui_tree` / `uiTree`
-  - `MobileClient`（继承自 `DesktopClient`）：封装 `tap`、`swipe`、`install_apk` / `installAPK`、`launch_app` / `launchApp`、`set_gps` / `setGPS`
-- **RL Rollout（Python）**：`publish_checkpoint(client, checkpoint_id)`、`clone_checkpoint(client, checkpoint_id, count, ttl_seconds=300)` 与上下文管理器 `RolloutPool`（支持 `status()`、`exec_batch(args=..., commands=...)`、`destroy()`）。
+- **RL Rollout（Python & TypeScript）**：
+  - Python：`publish_checkpoint(client, checkpoint_id)`、`clone_checkpoint(client, checkpoint_id, count, ttl_seconds=300)` 与上下文管理器 `RolloutPool`（`status()`、`exec_batch(args=..., commands=...)`、`destroy()`）
+  - TypeScript：`publishCheckpoint(client, checkpointId)`、`cloneCheckpoint(client, checkpointId, count, ttlSeconds?)` 与 `RolloutPool`（`status()`、`execBatch(...)`、`destroy()`）
+
+> 桌面/移动端 GUI 助手（`basalt.gui` / `sdk/typescript/src/gui.ts`）属于实验态模块，不从 GA 顶层包导出。
 
 ## 端到端验证
 

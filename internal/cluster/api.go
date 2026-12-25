@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hejw/basalt/internal/console"
 	taskid "github.com/hejw/basalt/internal/core/id"
 	"github.com/hejw/basalt/internal/core/safefs"
 	"github.com/hejw/basalt/internal/core/taskstate"
@@ -107,6 +108,12 @@ func (s *server) registerRoutes(mux routeMux) {
 	}
 	s.registerProcessRoutes(handle)
 	s.registerPreviewRoutes(mux)
+	console.Register(mux, console.Meta{
+		Mode:         "cluster",
+		Version:      "0.2.0",
+		AuthRequired: true,
+		Capabilities: []string{"sandboxes", "checkpoints", "fork", "rollouts", "preview", "mcp", "usage"},
+	}, true)
 }
 
 func (s *server) availability(ctx context.Context, t *Task) error {

@@ -1,4 +1,4 @@
-"""Unified Desktop (Linux/Windows) and Mobile (Android) GUI automation helpers."""
+"""Experimental Desktop (Linux/Windows) and Mobile (Android) GUI automation helpers."""
 from __future__ import annotations
 import base64, json
 from dataclasses import dataclass

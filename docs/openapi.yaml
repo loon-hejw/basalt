@@ -7,6 +7,13 @@ security:
   - bearer: []
   - identityGateway: []
 paths:
+  /v1/meta:
+    get:
+      operationId: getMeta
+      summary: Return server mode, version, and Web Console metadata
+      security: []
+      responses:
+        '200': {description: Server metadata}
   /v1/checkpoints/{id}/publish:
     parameters:
       - name: id

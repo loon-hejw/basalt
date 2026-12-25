@@ -124,3 +124,40 @@ test("checkpoints, rewind, memory fork, and local client transport", async () =>
   await client.runCode(id, "console.log(42)", {language: "node", timeoutSeconds: 15});
   assert.deepEqual(seen[5][2], {op: "exec", args: ["node", "-e", "console.log(42)"], timeout_seconds: 15});
 });
+
+test("loopback http, BrowserSession, and RolloutPool work end-to-end", async () => {
+  const { BrowserSession, RolloutPool, publishCheckpoint, cloneCheckpoint } = await import("../typescript/dist/index.js");
+  assert.doesNotThrow(() => new Client("http://127.0.0.1:8080"));
+  assert.throws(() => new Client("http://example.com"), TypeError);
+
+  const id = "aaaaaaaaaaaaaaaaaaaaaaaa", cp = "111111111111111111111111", batch = "222222222222222222222222";
+  const seen = [];
+  const transport = async (url, init) => {
+    seen.push([init.method, String(url), init.body ? JSON.parse(init.body) : null]);
+    if (String(url).endsWith("/preview/9222")) return Response.json({ url: "https://ctl/p/9222/", cdp_http_url: "https://cdp.test", cdp_ws_url: "wss://cdp.test" });
+    if (String(url).endsWith("/preview/6080")) return Response.json({ url: "https://ctl/p/6080/" });
+    if (String(url).endsWith("/publish")) return Response.json({ checkpoint_id: cp, published: true });
+    if (String(url).endsWith("/clone")) return Response.json({ id: batch, checkpoint_id: cp, state: "ready", children: [id] }, { status: 201 });
+    if (String(url).endsWith("/exec")) return Response.json({ batch_id: batch, results: { [id]: { exit_code: 0, stdout: "ok\n" } } });
+    if (init.method === "DELETE" && String(url).endsWith("/rollouts/" + batch)) return new Response(null, { status: 204 });
+    return Response.json({ id: batch, checkpoint_id: cp, state: "ready", children: [id] });
+  };
+
+  const client = new Client("https://controller.test", "secret-tok", transport);
+  const bs = new BrowserSession(client, id);
+  const opts = await bs.cdpConnectOptions();
+  assert.equal(opts.endpointURL, "https://cdp.test");
+  assert.equal(opts.headers.Authorization, "Bearer secret-tok");
+  assert.equal(await bs.liveViewUrl(), "https://ctl/p/6080/");
+
+  const pub = await publishCheckpoint(client, cp);
+  assert.equal(pub.published, true);
+  const pool = await cloneCheckpoint(client, cp, 1, 60, "rk-ts");
+  assert.ok(pool instanceof RolloutPool);
+  assert.equal((await pool.status()).state, "ready");
+  const execRes = await pool.execBatch({ args: ["echo", "ok"] });
+  assert.equal(execRes.results[id].exit_code, 0);
+  await pool.destroy();
+  assert.equal(seen[seen.length - 1][0], "DELETE");
+  assert.equal(seen[seen.length - 1][1], `https://controller.test/v1/rollouts/${batch}`);
+});

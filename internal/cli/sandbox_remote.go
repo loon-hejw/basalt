@@ -74,7 +74,7 @@ func remoteSandbox(ctx context.Context, args []string, streams driver.JobIO) (bo
 				return false, nil
 			}
 		}
-	case "--server", "--ca", "--client-config", "claim", "release", "ps", "logs", "preview", "pause", "resume", "checkpoint", "checkpoints", "rewind", "usage":
+	case "--server", "--ca", "--client-config", "claim", "release", "ps", "logs", "preview", "pause", "resume", "checkpoint", "checkpoints", "rewind", "rollout", "usage":
 	default:
 		return false, nil
 	}
@@ -112,9 +112,12 @@ func remoteSandbox(ctx context.Context, args []string, streams driver.JobIO) (bo
 
 func runRemoteSandbox(ctx context.Context, client *cluster.Remote, args []string, streams driver.JobIO) error {
 	if len(args) == 0 {
-		return errors.New("expected claim, release, fork, merge, ps, logs, preview, pause, resume, checkpoint, checkpoints, rewind or usage")
+		return errors.New("expected claim, release, fork, merge, ps, logs, preview, pause, resume, checkpoint, checkpoints, rewind, rollout or usage")
 	}
 	op := args[0]
+	if op == "rollout" {
+		return runRemoteRollout(ctx, client, args[1:], streams)
+	}
 	fs := flag.NewFlagSet(op, flag.ContinueOnError)
 	fs.SetOutput(streams.Stderr)
 	var key, project, after, from, until, tenant, cpName, fromCP, forkMode string
@@ -268,6 +271,86 @@ func runRemoteSandbox(ctx context.Context, client *cluster.Remote, args []string
 		}
 	}
 	if err != nil {
+		return err
+	}
+	return json.NewEncoder(streams.Stdout).Encode(result)
+}
+
+func runRemoteRollout(ctx context.Context, client *cluster.Remote, args []string, streams driver.JobIO) error {
+	const usage = "usage: rollout publish <checkpoint-id> | clone <checkpoint-id> --count N [--ttl 300] | status <batch-id> | exec <batch-id> [--timeout 120] -- CMD... | destroy <batch-id>"
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	sub := args[0]
+	fs := flag.NewFlagSet("rollout "+sub, flag.ContinueOnError)
+	fs.SetOutput(streams.Stderr)
+	var key string
+	count, ttl, timeout := 1, 300, 120
+	switch sub {
+	case "clone":
+		fs.IntVar(&count, "count", 1, "number of rollout children (1..10000)")
+		fs.IntVar(&ttl, "ttl", 300, "rollout TTL in seconds")
+		fs.StringVar(&key, "idempotency-key", "", "key to reuse when retrying this clone")
+	case "exec":
+		fs.IntVar(&timeout, "timeout", 120, "command timeout in seconds")
+	case "publish", "status", "destroy":
+	default:
+		return errors.New(usage)
+	}
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 || !id.Valid(fs.Arg(0)) {
+		return errors.New(usage)
+	}
+	targetID := fs.Arg(0)
+	var method, path string
+	var body any
+	switch sub {
+	case "publish":
+		if fs.NArg() != 1 {
+			return errors.New(usage)
+		}
+		method, path = http.MethodPost, "/checkpoints/"+targetID+"/publish"
+	case "clone":
+		if fs.NArg() != 1 || count < 1 || count > 10000 {
+			return errors.New(usage)
+		}
+		if key == "" {
+			var err error
+			if key, err = id.New(); err != nil {
+				return err
+			}
+			fmt.Fprintln(streams.Stderr, "Idempotency-Key:", key)
+		}
+		method, path = http.MethodPost, "/checkpoints/"+targetID+"/clone"
+		body = map[string]int{"count": count, "ttl_seconds": ttl}
+	case "status":
+		if fs.NArg() != 1 {
+			return errors.New(usage)
+		}
+		method, path = http.MethodGet, "/rollouts/"+targetID
+	case "exec":
+		cmdArgs := fs.Args()[1:]
+		if len(cmdArgs) > 0 && cmdArgs[0] == "--" {
+			cmdArgs = cmdArgs[1:]
+		}
+		if len(cmdArgs) == 0 {
+			return errors.New(usage)
+		}
+		method, path = http.MethodPost, "/rollouts/"+targetID+"/exec"
+		body = map[string]any{"args": cmdArgs, "timeout_seconds": timeout}
+	case "destroy":
+		if fs.NArg() != 1 {
+			return errors.New(usage)
+		}
+		if err := client.Request(ctx, http.MethodDelete, "/rollouts/"+targetID, "", nil, nil); err != nil {
+			return err
+		}
+		return json.NewEncoder(streams.Stdout).Encode(map[string]string{"destroyed": targetID})
+	}
+	var result json.RawMessage
+	if err := client.Request(ctx, method, path, key, body, &result); err != nil {
 		return err
 	}
 	return json.NewEncoder(streams.Stdout).Encode(result)

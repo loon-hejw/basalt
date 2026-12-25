@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/hejw/basalt/internal/cluster"
+	"github.com/hejw/basalt/internal/console"
 	"github.com/hejw/basalt/internal/core/id"
 	"github.com/hejw/basalt/internal/driver"
 	"github.com/hejw/basalt/internal/driver/local"
@@ -41,7 +42,7 @@ func TestValidateRunArgsAndFlags(t *testing.T) {
 	if validateRunArgs(nil, "") == nil || validateRunArgs(nil, "nginx:latest") != nil || validateRunArgs([]string{"echo", "hi"}, "") != nil {
 		t.Fatal("validateRunArgs mismatch")
 	}
-	runCmd, _, err := NewRootCommand(t.TempDir()).Find([]string{"run"})
+	runCmd, _, err := NewCIRootCommand(t.TempDir()).Find([]string{"container", "run"})
 	must(t, err)
 	if runCmd.Flags().Lookup("cap-add") == nil {
 		t.Fatal("missing --cap-add flag")
@@ -57,15 +58,15 @@ func TestValidateRunArgsAndFlags(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"host_publish", []string{"run", "--network", "host", "-p", "8080:80", "--image", "alpine:3.20", "--", "/bin/true"}, "port publishing requires bridge networking"},
-		{"priv_cap", []string{"run", "--privileged", "--cap-add", "NET_ADMIN", "--", "/bin/true"}, "--cap-add cannot be combined with --privileged"},
-		{"bad_cap", []string{"run", "--cap-add", "SYS_ADMIN", "--image", "alpine:3.20", "--", "/bin/true"}, "unsupported Linux capability"},
-		{"egress_cap", []string{"run", "--network", "egress", "--cap-add", "NET_RAW", "--image", "alpine:3.20", "--", "/bin/true"}, "egress runs are foreground sandbox jobs"},
-		{"macvlan_pub", []string{"run", "--network", "macvlan:eth0,10.242.0.21/24", "-p", "8080:80", "--image", "alpine:3.20", "--", "/bin/true"}, "port publishing requires bridge networking"},
-		{"macvlan_cidr", []string{"run", "--network", "macvlan:eth0,not-a-cidr", "--image", "alpine:3.20", "--", "/bin/true"}, "invalid macvlan IPv4 CIDR"},
+		{"host_publish", []string{"container", "run", "--network", "host", "-p", "8080:80", "--image", "alpine:3.20", "--", "/bin/true"}, "port publishing requires bridge networking"},
+		{"priv_cap", []string{"container", "run", "--privileged", "--cap-add", "NET_ADMIN", "--", "/bin/true"}, "--cap-add cannot be combined with --privileged"},
+		{"bad_cap", []string{"container", "run", "--cap-add", "SYS_ADMIN", "--image", "alpine:3.20", "--", "/bin/true"}, "unsupported Linux capability"},
+		{"egress_cap", []string{"container", "run", "--network", "egress", "--cap-add", "NET_RAW", "--image", "alpine:3.20", "--", "/bin/true"}, "egress runs are foreground sandbox jobs"},
+		{"macvlan_pub", []string{"container", "run", "--network", "macvlan:eth0,10.242.0.21/24", "-p", "8080:80", "--image", "alpine:3.20", "--", "/bin/true"}, "port publishing requires bridge networking"},
+		{"macvlan_cidr", []string{"container", "run", "--network", "macvlan:eth0,not-a-cidr", "--image", "alpine:3.20", "--", "/bin/true"}, "invalid macvlan IPv4 CIDR"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := NewRootCommand(t.TempDir())
+			root := NewCIRootCommand(t.TempDir())
 			root.PersistentPreRunE = nil
 			root.SetArgs(tc.args)
 			if err := root.Execute(); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -304,5 +305,64 @@ func TestRemoteSandboxCommands(t *testing.T) {
 	}
 	if out, _ = run("release", sid); !strings.Contains(out, "deleted") {
 		t.Fatalf("release %q", out)
+	}
+}
+
+func TestProductCLIsInitDoctorAndLocalConsoleMux(t *testing.T) {
+	// basalt-sandbox init
+	sbDir := filepath.Join(t.TempDir(), "sb-proj")
+	sbCmd := NewSandboxRootCommand(t.TempDir())
+	var out bytes.Buffer
+	sbCmd.SetOut(&out)
+	sbCmd.SetErr(&out)
+	sbCmd.SetArgs([]string{"init", "--template", "browser", "--dir", sbDir})
+	must(t, sbCmd.Execute())
+	if _, err := os.Stat(filepath.Join(sbDir, "Sandboxfile")); err != nil {
+		t.Fatalf("missing Sandboxfile: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sbDir, "policy.yaml")); err != nil {
+		t.Fatalf("missing policy.yaml: %v", err)
+	}
+
+	// basalt-ci init & doctor
+	ciOut := filepath.Join(t.TempDir(), "pipeline.yaml")
+	ciCmd := NewCIRootCommand(t.TempDir())
+	out.Reset()
+	ciCmd.SetOut(&out)
+	ciCmd.SetErr(&out)
+	ciCmd.SetArgs([]string{"init", "--lang", "go", "--out", ciOut})
+	must(t, ciCmd.Execute())
+	if _, err := os.Stat(ciOut); err != nil {
+		t.Fatalf("missing pipeline.yaml: %v", err)
+	}
+	ciCmd = NewCIRootCommand(t.TempDir())
+	out.Reset()
+	ciCmd.SetOut(&out)
+	ciCmd.SetErr(&out)
+	ciCmd.SetArgs([]string{"doctor"})
+	must(t, ciCmd.Execute())
+	if !strings.Contains(out.String(), "Basalt CI Host Doctor") {
+		t.Fatalf("unexpected doctor output: %s", out.String())
+	}
+
+	// local all-in-one mux (/healthz, /v1/meta, /v1/nodes, /v1/usage, /console/)
+	mux := newLocalV1Mux(nil, console.Meta{Mode: "local", Version: "0.2.0", Driver: "native", AuthRequired: false}, true)
+	for _, tc := range []struct {
+		path string
+		code int
+		want string
+	}{
+		{"/healthz", 200, ""},
+		{"/v1/meta", 200, `"mode":"local"`},
+		{"/v1/nodes", 200, `"id":"local"`},
+		{"/v1/usage", 200, `"tenant":"local"`},
+		{"/", 302, ""},
+		{"/console/", 200, "Basalt Sandbox Console"},
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != tc.code || (tc.want != "" && !strings.Contains(rec.Body.String(), tc.want)) {
+			t.Fatalf("%s: status=%d body=%q", tc.path, rec.Code, rec.Body.String())
+		}
 	}
 }

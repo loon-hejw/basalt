@@ -16,6 +16,10 @@ import (
 const linuxOnly = "linux_only"
 
 func Main() {
+	RunWithInit(NewRootCommand)
+}
+
+func RunWithInit(buildRoot func(root string) *cobra.Command) {
 	switch {
 	case dispatchSandboxInit(os.Args[1:]):
 	case ctr.IsInitProcess(os.Args):
@@ -23,7 +27,11 @@ func Main() {
 	case isSupervisor(os.Args[1:]):
 		exitOnError(runSupervisor(os.Args[1:]), "supervisor: ")
 	default:
-		exitOnError(Execute(), "error: ")
+		root, err := defaultStateRoot()
+		if err != nil {
+			exitOnError(err, "error: ")
+		}
+		exitOnError(buildRoot(root).Execute(), "error: ")
 	}
 }
 
@@ -39,29 +47,48 @@ func exitOnError(err error, prefix string) {
 	os.Exit(1)
 }
 
-func NewRootCommand(root string) *cobra.Command {
-	rootCmd := &cobra.Command{Use: "basalt", Short: "Manage containers, sandbox sessions and CI pipelines", SilenceUsage: true, SilenceErrors: true}
-	configurePlatform(rootCmd)
-	addOCI(rootCmd)
-	configureClassic(rootCmd, root)
-	addContainerCommands(rootCmd, root)
-	addImageCommands(rootCmd, root)
-	addPipelineCommands(rootCmd, root)
-	addSandboxCommands(rootCmd, root)
-	return rootCmd
-}
-
-func Execute() error {
+func defaultStateRoot() (string, error) {
 	root := storage.DefaultRoot
 	if runtime.GOOS == "darwin" {
 		root = ""
 	} else if runtime.GOOS == "linux" && os.Geteuid() != 0 {
 		var err error
 		if root, err = (local.Options{}).Root(); err != nil {
-			return err
+			return "", err
 		}
 	}
-	root = cmp.Or(os.Getenv("BASALT_ROOT"), root)
+	return cmp.Or(os.Getenv("BASALT_ROOT"), root), nil
+}
+
+func NewRootCommand(root string) *cobra.Command {
+	rootCmd := &cobra.Command{
+		Use:           "basalt",
+		Short:         "Basalt Cloud-Native & AI Product Suite (Sandbox, CI, Cluster)",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
+	configurePlatform(rootCmd)
+	addOCI(rootCmd)
+	configureClassic(rootCmd, root)
+
+	sandboxGroup := NewSandboxRootCommand(root)
+	sandboxGroup.Use = "sandbox"
+	sandboxGroup.Short = "AI Agent Sandbox Platform (up, init, create, exec, mcp, server, worker, router)"
+	rootCmd.AddCommand(sandboxGroup)
+
+	ciGroup := NewCIRootCommand(root)
+	ciGroup.Use = "ci"
+	ciGroup.Short = "Engineering CI/CD Runner (init, run, container, image, doctor)"
+	rootCmd.AddCommand(ciGroup)
+
+	return rootCmd
+}
+
+func Execute() error {
+	root, err := defaultStateRoot()
+	if err != nil {
+		return err
+	}
 	return NewRootCommand(root).Execute()
 }
 

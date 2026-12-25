@@ -18,6 +18,7 @@ import (
 	"github.com/hejw/basalt/cmd/basalt-net-bridge/internal/guard"
 	"github.com/hejw/basalt/cmd/basalt-net-bridge/internal/health"
 	"github.com/hejw/basalt/cmd/basalt-net-bridge/internal/serviceplane"
+	"github.com/hejw/basalt/cmd/basalt-net-bridge/internal/slb"
 	"github.com/hejw/basalt/cmd/basalt-net-bridge/internal/vnode"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -27,15 +28,122 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
+
+const slbUsage = `Basalt SLB — Kubernetes Front-end External Load Balancer & Virtual Network Node
+
+Usage:
+  basalt-slb init   [--vip IP] [--interface IFACE] [--vnode NAME] [--cni auto|...] [--out DIR]
+  basalt-slb check  --config FILE
+  basalt-slb doctor [--config FILE]
+  basalt-slb status [--addr http://127.0.0.1:19090] [--json]
+  basalt-slb serve  --config FILE [--dry-run]
+  basalt-slb version`
 
 func run() error {
-	cfgPath := flag.String("config", "/etc/basalt-net-bridge/config.yaml", "path to basalt-net-bridge YAML config")
-	dryRun := flag.Bool("dry-run", false, "validate config and exit")
-	showVersion := flag.Bool("version", false, "print version and exit")
-	flag.Parse()
+	args := os.Args[1:]
+	if len(args) > 0 {
+		switch args[0] {
+		case "help", "-h", "--help":
+			fmt.Println(slbUsage)
+			return nil
+		case "version":
+			fmt.Println("basalt-slb", version)
+			return nil
+		case "init":
+			return runInit(args[1:])
+		case "check":
+			return runCheck(args[1:])
+		case "doctor":
+			return runDoctor(args[1:])
+		case "status":
+			return runStatus(args[1:])
+		case "serve":
+			return runServe(args[1:])
+		}
+	}
+	return runServe(args)
+}
+
+func runInit(args []string) error {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	var opts slb.InitOptions
+	fs.StringVar(&opts.VIP, "vip", "10.216.8.88", "Keepalived virtual IP address")
+	fs.StringVar(&opts.Interface, "interface", "eth0", "host network interface for VRRP/VIP")
+	fs.StringVar(&opts.VNodeName, "vnode", "basalt-slb-1", "Kubernetes virtual node name")
+	fs.StringVar(&opts.PublicIP, "public-ip", "10.216.8.11", "SLB node routable host IP")
+	fs.StringVar(&opts.ReturnCIDR, "return-cidr", "10.42.254.0/25", "dedicated return CIDR for this SLB node")
+	fs.StringVar(&opts.ReturnIP, "return-ip", "10.42.254.1", "source return IP within return-cidr")
+	fs.StringVar(&opts.CNIDriver, "cni", "auto", "CNI driver (auto, flannel-vxlan, calico-vxlan, bgp-bird, wireguard, cilium-external, kubeovn-gateway)")
+	fs.StringVar(&opts.Kubeconfig, "kubeconfig", "/etc/basalt-slb/kubeconfig", "kubeconfig path on the SLB node")
+	fs.StringVar(&opts.HealthAddr, "health-addr", "127.0.0.1:19090", "health/metrics listen address")
+	fs.StringVar(&opts.OutDir, "out", "./slb-bundle", "output directory for generated SLB files")
+	fs.BoolVar(&opts.Force, "force", false, "overwrite existing files")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	written, err := slb.GenerateBundle(opts)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Generated Basalt SLB bundle in %s:\n", opts.OutDir)
+	for _, f := range written {
+		fmt.Printf("  - %s\n", f)
+	}
+	return nil
+}
+
+func runCheck(args []string) error {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	cfgPath := fs.String("config", "/etc/basalt-slb/slb.yaml", "path to SLB YAML config")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	hostSubnets, _ := guard.DiscoverHostSubnets(cfg.CNI.VXLAN.Interface, cfg.ServicePlane.IPVS.DummyInterface, cfg.CNI.WireGuard.Interface)
+	if _, err := guard.New(cfg.Scope, hostSubnets); err != nil {
+		return err
+	}
+	fmt.Printf("config valid: vnode=%s driver=%s rtprot=%d\n", cfg.VirtualNode.Name, cfg.CNI.Driver, cfg.Scope.RouteProtocol)
+	return nil
+}
+
+func runDoctor(args []string) error {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	cfgPath := fs.String("config", "", "optional path to SLB YAML config")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	return slb.RunDoctor(os.Stdout, *cfgPath)
+}
+
+func runStatus(args []string) error {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	addr := fs.String("addr", "http://127.0.0.1:19090", "running basalt-slb health listen address")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	st, err := slb.FetchStatus(context.Background(), *addr, nil)
+	if err != nil {
+		return err
+	}
+	return slb.WriteStatus(os.Stdout, st, *asJSON)
+}
+
+func runServe(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	cfgPath := fs.String("config", "/etc/basalt-slb/slb.yaml", "path to basalt-slb YAML config")
+	dryRun := fs.Bool("dry-run", false, "validate config and exit")
+	showVersion := fs.Bool("version", false, "print version and exit")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 	if *showVersion {
-		fmt.Println("basalt-net-bridge", version)
+		fmt.Println("basalt-slb", version)
 		return nil
 	}
 	cfg, err := config.Load(*cfgPath)

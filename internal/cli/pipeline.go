@@ -22,12 +22,11 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func addPipelineCommands(rootCmd *cobra.Command, root string) {
+func newPipelineSubcommands(root string) []*cobra.Command {
 	var drv, storageProf, netMode, server, ctxDir, policyPath string
 	var clusterTLS cluster.TLSFiles
 	var keepWS bool
 
-	pipelineCmd := &cobra.Command{Use: "pipeline", Short: "Run CI pipelines"}
 	runCmd := &cobra.Command{Use: "run <file.yaml>", Short: "Run a pipeline defined in a YAML file", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if server == "" && runtime.GOOS != "linux" && drv == driver.Container {
 			return ctr.ErrRequiresLinux
@@ -105,8 +104,9 @@ func addPipelineCommands(rootCmd *cobra.Command, root string) {
 	f.StringVar(&ctxDir, "context", "", "host source dir copied into the workspace (overrides the yaml context: field)")
 	f.BoolVar(&keepWS, "keep-workspace", false, "keep the run's workspace dir after finishing")
 
-	pipelineCmd.AddCommand(runCmd,
-		&cobra.Command{Use: "ls", Short: "List pipeline runs", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	return []*cobra.Command{
+		runCmd,
+		{Use: "ls", Short: "List pipeline runs", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 			base, err := backendOptions(root).Root()
 			if err != nil {
 				return err
@@ -122,7 +122,7 @@ func addPipelineCommands(rootCmd *cobra.Command, root string) {
 			}
 			return w.Flush()
 		}},
-		&cobra.Command{Use: "inspect <run-id>", Short: "Show a pipeline run record as JSON", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		{Use: "inspect <run-id>", Short: "Show a pipeline run record as JSON", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			base, err := backendOptions(root).Root()
 			if err != nil {
 				return err
@@ -138,7 +138,7 @@ func addPipelineCommands(rootCmd *cobra.Command, root string) {
 			fmt.Fprintln(cmd.OutOrStdout(), string(data))
 			return nil
 		}},
-		&cobra.Command{Use: "logs <run-id> [stage]", Short: "Show a pipeline run's per-stage logs", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, args []string) error {
+		{Use: "logs <run-id> [stage]", Short: "Show a pipeline run's per-stage logs", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, args []string) error {
 			base, err := backendOptions(root).Root()
 			if err != nil {
 				return err
@@ -172,6 +172,5 @@ func addPipelineCommands(rootCmd *cobra.Command, root string) {
 			}
 			return nil
 		}},
-	)
-	rootCmd.AddCommand(pipelineCmd)
+	}
 }

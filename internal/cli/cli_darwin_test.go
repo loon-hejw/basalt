@@ -16,10 +16,10 @@ import (
 )
 
 func TestMacLocalAndLinuxOnlyCommands(t *testing.T) {
-	rootCmd := NewRootCommand(t.TempDir())
-	for _, args := range [][]string{{"run"}, {"volume", "ls"}, {"pipeline", "run", "missing.yaml"}} {
-		rootCmd.SetArgs(args)
-		if err := rootCmd.Execute(); !errors.Is(err, runtime.ErrRequiresLinux) {
+	ciCmd := NewCIRootCommand(t.TempDir())
+	for _, args := range [][]string{{"container", "run"}, {"container", "volume", "ls"}, {"run", "missing.yaml"}} {
+		ciCmd.SetArgs(args)
+		if err := ciCmd.Execute(); !errors.Is(err, runtime.ErrRequiresLinux) {
 			t.Errorf("%v returned %v, want Linux host error", args, err)
 		}
 	}
@@ -28,7 +28,7 @@ func TestMacLocalAndLinuxOnlyCommands(t *testing.T) {
 	if store, err := openImageStore(""); err != nil || store.Root != filepath.Join(home, "Library", "Application Support", "basalt") {
 		t.Fatalf("macOS image store: %v, %v", store, err)
 	}
-	for _, args := range [][]string{{"images"}, {"image", "prune"}, {"sandbox", "--help"}, {"server", "--help"}, {"worker", "--help"}, {"__completeNoDesc", "run", "--net"}} {
+	for _, args := range [][]string{{"ci", "registry", "images"}, {"ci", "registry", "image", "prune"}, {"sandbox", "--help"}, {"sandbox", "server", "--help"}, {"sandbox", "worker", "--help"}, {"sandbox", "router", "--help"}} {
 		cmd := NewRootCommand("")
 		cmd.SetArgs(args)
 		cmd.SetOut(io.Discard)

@@ -47,7 +47,7 @@ export class Client {
   private readonly base: string;
   private readonly transport: typeof fetch;
 
-  constructor(url: string, private readonly token: string = "", transport?: typeof fetch, private readonly timeoutMs = 660_000) {
+  constructor(url: string, public readonly token: string = "", transport?: typeof fetch, private readonly timeoutMs = 660_000) {
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new RangeError("timeoutMs must be positive");
     const address = new URL(url);
     if (address.protocol === "local:" || address.protocol === "unix:") {
@@ -55,8 +55,9 @@ export class Client {
       this.transport = transport ?? createUnixFetch(address.protocol === "unix:" && address.pathname ? address.pathname : defaultLocalSocketPath());
       return;
     }
-    if (address.protocol !== "https:" || address.username || address.password || address.search || address.hash) {
-      throw new TypeError("controller URL must be HTTPS or local:///unix://");
+    const isLoopbackHTTP = address.protocol === "http:" && (address.hostname === "127.0.0.1" || address.hostname === "localhost" || address.hostname === "[::1]");
+    if ((!isLoopbackHTTP && address.protocol !== "https:") || address.username || address.password || address.search || address.hash) {
+      throw new TypeError("controller URL must be HTTPS, loopback HTTP, or local:///unix://");
     }
     this.base = url.replace(/\/+$/, "") + "/v1";
     this.transport = transport ?? fetch;
@@ -87,9 +88,12 @@ export class Client {
   }
 
   private async request<T>(method: string, path: string, body?: unknown, key?: string, signal?: AbortSignal): Promise<T> {
-    return (await this.send(method, path, body, key, signal)).json() as Promise<T>;
+    const resp = await this.send(method, path, body, key, signal);
+    if (resp.status === 204) return undefined as T;
+    const text = await resp.text();
+    return (text ? JSON.parse(text) : undefined) as T;
   }
-  private call<T>(id: string, body: unknown, signal?: AbortSignal) { return this.request<T>("POST", this.task(id) + "/call", body, undefined, signal); }
+  call<T = Record<string, unknown>>(id: string, body: unknown, signal?: AbortSignal) { return this.request<T>("POST", this.task(id) + "/call", body, undefined, signal); }
   private taskPost<T>(id: string, suffix: string, body?: unknown, key?: string, signal?: AbortSignal) { return this.request<T>("POST", this.task(id) + suffix, body, key, signal); }
 
   create(spec: SandboxSpec, key: string = crypto.randomUUID()) { return this.request<Task>("POST", "/sandboxes", spec, key); }
@@ -140,9 +144,31 @@ export class Client {
     const url = new URL(this.base + this.processPath(id, processId) + "/attach"); url.protocol = "wss:";
     return connectProcess(url, processId, this.token, offset, this.timeoutMs);
   }
-  async previewUrl(id: string, port: number) {
+  preview(id: string, port: number) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new RangeError("invalid preview port");
-    return (await this.taskPost<{url: string}>(id, "/preview/" + port)).url;
+    return this.taskPost<{ url: string; cdp_http_url?: string; cdp_ws_url?: string }>(id, "/preview/" + port);
+  }
+  async previewUrl(id: string, port: number) {
+    return (await this.preview(id, port)).url;
+  }
+  publishCheckpoint(checkpointId: string) {
+    return this.request<Record<string, unknown>>("POST", "/checkpoints/" + this.id(checkpointId) + "/publish");
+  }
+  cloneCheckpoint(checkpointId: string, count: number, ttlSeconds = 300, key: string = crypto.randomUUID()) {
+    return this.request<{ id: string; checkpoint_id: string; state: string; children: string[] }>(
+      "POST", "/checkpoints/" + this.id(checkpointId) + "/clone", { count, ttl_seconds: ttlSeconds }, key,
+    );
+  }
+  getRollout(batchId: string) {
+    return this.request<{ id: string; checkpoint_id: string; state: string; children: string[] }>("GET", "/rollouts/" + this.id(batchId));
+  }
+  execRollout(batchId: string, opts: { args?: string[]; commands?: Record<string, string[]>; timeoutSeconds?: number }) {
+    return this.request<Record<string, unknown>>("POST", "/rollouts/" + this.id(batchId) + "/exec", {
+      args: opts.args, commands: opts.commands, timeout_seconds: opts.timeoutSeconds ?? 120,
+    });
+  }
+  deleteRollout(batchId: string) {
+    return this.request<void>("DELETE", "/rollouts/" + this.id(batchId));
   }
   fork(id: string, count = 1, key: string = crypto.randomUUID(), opts?: { fromCheckpoint?: string; mode?: "disk" | "memory" }) {
     const body: Record<string, unknown> = { count };
@@ -224,5 +250,5 @@ export class Client {
 
 export { BrowserSession } from "./browser.js";
 export type { BrowserPreviewClient, CDPConnectOptions } from "./browser.js";
-export { DesktopClient, MobileClient } from "./gui.js";
-export type { GUICallClient } from "./gui.js";
+export { RolloutPool, cloneCheckpoint, publishCheckpoint } from "./rl.js";
+export type { RolloutBatch, RolloutClient } from "./rl.js";

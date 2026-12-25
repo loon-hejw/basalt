@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hejw/basalt/internal/console"
 	"github.com/hejw/basalt/internal/core/id"
 	"github.com/hejw/basalt/internal/core/storage"
 	"github.com/hejw/basalt/internal/core/taskstate"
@@ -25,6 +26,8 @@ import (
 	"github.com/hejw/basalt/internal/driver/local"
 	"github.com/hejw/basalt/internal/rpc"
 	"github.com/hejw/basalt/internal/sandboxfile"
+	"github.com/hejw/basalt/internal/tools"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type localProjectState struct {
@@ -216,6 +219,83 @@ func defaultLocalSocketPath() string {
 	return filepath.Join("/tmp", "basalt-local-"+strconv.Itoa(os.Getuid())+".sock")
 }
 
+func resolveLocalDriver(driverName string) string {
+	if driverName == "" || driverName == "auto" {
+		hasKVM, hasVZ := detectHostCapabilities()
+		return (&sandboxfile.File{}).ResolveDriver(runtime.GOOS, runtime.GOARCH, hasKVM, hasVZ)
+	}
+	return driverName
+}
+
+func sandboxUpAllInOne(ctx context.Context, driverName string, opts local.Options, args []string, streams driver.JobIO) error {
+	fs := flag.NewFlagSet("up", flag.ContinueOnError)
+	fs.SetOutput(streams.Stderr)
+	listen := fs.String("listen", "127.0.0.1:8080", "HTTP listen address for API and Web Console")
+	sock := fs.String("socket", defaultLocalSocketPath(), "Unix socket path for local SDK access")
+	drvFlag := fs.String("driver", cmp.Or(driverName, "auto"), "sandbox driver (auto, container, microvm, native)")
+	noUI := fs.Bool("no-ui", false, "disable the embedded Web Console")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	resolved := resolveLocalDriver(*drvFlag)
+	b, err := local.Open(resolved, opts)
+	if err != nil {
+		return err
+	}
+	_ = os.Remove(*sock)
+	if err := os.MkdirAll(filepath.Dir(*sock), 0700); err != nil {
+		return err
+	}
+	unixLn, err := net.Listen("unix", *sock)
+	if err != nil {
+		return err
+	}
+	defer func() { unixLn.Close(); _ = os.Remove(*sock) }()
+	if err := os.Chmod(*sock, 0600); err != nil {
+		return err
+	}
+	tcpLn, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	defer tcpLn.Close()
+
+	httpURL := "http://" + tcpLn.Addr().String()
+	meta := console.Meta{
+		Mode:         "local",
+		Version:      "0.2.0",
+		Driver:       resolved,
+		Socket:       *sock,
+		HTTPAddr:     httpURL,
+		AuthRequired: false,
+		Capabilities: []string{"sandboxes", "exec", "files", "fork", "mcp"},
+	}
+	srv := &http.Server{Handler: newLocalV1Mux(b, meta, !*noUI), ReadHeaderTimeout: 10 * time.Second}
+	errCh := make(chan error, 2)
+	go func() { errCh <- srv.Serve(unixLn) }()
+	go func() { errCh <- srv.Serve(tcpLn) }()
+	go func() {
+		<-ctx.Done()
+		stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(stop)
+	}()
+
+	fmt.Fprintf(streams.Stderr, "Basalt Sandbox (local mode) ready\n")
+	if !*noUI {
+		fmt.Fprintf(streams.Stderr, "  Web Console : %s/console/\n", httpURL)
+	}
+	fmt.Fprintf(streams.Stderr, "  HTTP API    : %s/v1\n", httpURL)
+	fmt.Fprintf(streams.Stderr, "  Unix Socket : unix://%s\n", *sock)
+	fmt.Fprintf(streams.Stderr, "  Driver      : %s\n", resolved)
+
+	err = <-errCh
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
 func sandboxServeLocal(ctx context.Context, driverName string, opts local.Options, args []string, streams driver.JobIO) error {
 	fs := flag.NewFlagSet("serve-local", flag.ContinueOnError)
 	fs.SetOutput(streams.Stderr)
@@ -223,10 +303,7 @@ func sandboxServeLocal(ctx context.Context, driverName string, opts local.Option
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if driverName == "" || driverName == "auto" {
-		hasKVM, hasVZ := detectHostCapabilities()
-		driverName = (&sandboxfile.File{}).ResolveDriver(runtime.GOOS, runtime.GOARCH, hasKVM, hasVZ)
-	}
+	driverName = resolveLocalDriver(driverName)
 	b, err := local.Open(driverName, opts)
 	if err != nil {
 		return err
@@ -243,7 +320,8 @@ func sandboxServeLocal(ctx context.Context, driverName string, opts local.Option
 	if err := os.Chmod(*sock, 0600); err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: newLocalV1Mux(b), ReadHeaderTimeout: 10 * time.Second}
+	meta := console.Meta{Mode: "local", Version: "0.2.0", Driver: driverName, Socket: *sock, AuthRequired: false}
+	srv := &http.Server{Handler: newLocalV1Mux(b, meta, false), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -257,7 +335,7 @@ func sandboxServeLocal(ctx context.Context, driverName string, opts local.Option
 	return nil
 }
 
-func newLocalV1Mux(b driver.Backend) *http.ServeMux {
+func newLocalV1Mux(b driver.Backend, meta console.Meta, serveUI bool) *http.ServeMux {
 	mux := http.NewServeMux()
 	reply := func(w http.ResponseWriter, code int, v any) {
 		w.Header().Set("Content-Type", "application/json")
@@ -272,6 +350,35 @@ func newLocalV1Mux(b driver.Backend) *http.ServeMux {
 		}
 		return true
 	}
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	console.Register(mux, meta, serveUI)
+	mux.HandleFunc("GET /v1/nodes", func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, 200, []map[string]any{{
+			"id":        "local",
+			"arch":      runtime.GOARCH,
+			"drivers":   []string{cmp.Or(meta.Driver, "auto")},
+			"last_seen": time.Now().UTC().Format(time.RFC3339),
+		}})
+	})
+	mux.HandleFunc("GET /v1/usage", func(w http.ResponseWriter, _ *http.Request) {
+		now := time.Now().UTC().Format(time.RFC3339)
+		reply(w, 200, map[string]any{"tenant": "local", "owner": "local", "from": now, "until": now, "items": []any{}})
+	})
+	serveLocalMCP := func(w http.ResponseWriter, r *http.Request) {
+		sid := r.PathValue("id")
+		inst, err := b.Inspect(r.Context(), sid)
+		if err != nil {
+			fail(w, 404, err)
+			return
+		}
+		mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
+			return tools.Server(func(ctx context.Context, req rpc.Request) (rpc.Result, error) {
+				return b.Call(ctx, sid, req)
+			}, inst.Spec.Workspace != nil, sid)
+		}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: rpc.MaxMessage}).ServeHTTP(w, r)
+	}
+	mux.HandleFunc("POST /v1/sandboxes/{id}/mcp", serveLocalMCP)
+	mux.HandleFunc("DELETE /v1/sandboxes/{id}/mcp", serveLocalMCP)
 	mux.HandleFunc("GET /v1/sandboxes", func(w http.ResponseWriter, r *http.Request) {
 		if list, err := b.List(r.Context()); err != nil {
 			fail(w, 500, err)
@@ -312,7 +419,10 @@ func newLocalV1Mux(b driver.Backend) *http.ServeMux {
 			reply(w, 202, map[string]string{"id": sid, "state": "deleted"})
 		}
 	})
-	for action, fn := range map[string]func(context.Context, string) error{"start": b.Start, "stop": b.Stop} {
+	for action, fn := range map[string]func(context.Context, string) error{
+		"start": func(ctx context.Context, sid string) error { return b.Start(ctx, sid) },
+		"stop":  func(ctx context.Context, sid string) error { return b.Stop(ctx, sid) },
+	} {
 		mux.HandleFunc("POST /v1/sandboxes/{id}/"+action, func(w http.ResponseWriter, r *http.Request) {
 			sid := r.PathValue("id")
 			if err := fn(r.Context(), sid); err != nil {
